@@ -92,11 +92,27 @@ jobs:
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep "^package: name='cz.courierledger' versionCode='20500' versionName='2.5.0'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
-          fingerprint() { "$tools/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}'; }
-          test -n "$(fingerprint "$apk")"
+          # Compare the public signer certificate, independent of the signer label
+          # (newer build tools include an SDK range in the label).
+          fingerprint() {
+            local info
+            info=$("$tools/apksigner" verify --print-certs "$1")
+            printf '%s\n' "$info" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {print tolower($NF)}' | sort -u
+          }
+          actual=$(fingerprint "$apk")
+          if [[ ! "$actual" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::Could not identify one certificate in new APK"
+            "$tools/apksigner" verify --print-certs "$apk" | cut -d: -f1
+            exit 1
+          fi
+          echo "KX verified public signing certificate $actual"
           for old in "$RUNNER_TEMP"/previous/*.apk; do
             if [[ -f "$old" ]]; then
-              test "$(fingerprint "$old")" = "$(fingerprint "$apk")"
+              expected=$(fingerprint "$old")
+              if [[ "$expected" != "$actual" ]]; then
+                echo "::error::Certificate does not match the previous release"
+                exit 1
+              fi
               echo "KX verified certificate matches v2.4.1"
             fi
           done
@@ -114,3 +130,53 @@ jobs:
       - name: Remove build configuration
         if: always()
         run: rm -f app/google-services.json "$RUNNER_TEMP/kx-key.jks"
+  upgrade:
+    if: github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android')
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 16
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: KurierX-2.5.0-Android
+      - name: Fetch previous installer without changing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download v2.4.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+      - name: Prepare disposable Android 34 device
+        run: |
+          set -euo pipefail
+          sudo chmod g+rw /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;default;x86_64" > "$RUNNER_TEMP/sdk.log"
+          echo no | avdmanager create avd --force --name kxverify --package 'system-images;android-34;default;x86_64'
+      - name: Install 2.4.1, update in place, check application startup offline
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          emulator -avd kxverify -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 160 adb wait-for-device
+          for n in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell input keyevent 82
+          launch() {
+            adb logcat -c
+            adb shell am start -W -n cz.courierledger/.MainActivity
+            sleep 7
+            adb shell pidof cz.courierledger || { adb logcat -d -b crash -t 45; exit 1; }
+            adb shell dumpsys activity activities | grep -E 'mResumedActivity.*cz.courierledger|topResumedActivity.*cz.courierledger'
+          }
+          old=$(find previous -type f -name '*.apk' | head -1)
+          adb install "$old"
+          launch
+          adb shell am force-stop cz.courierledger
+          adb install -r KurierX-2.5.0.apk
+          launch
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.0'
+          echo 'KX verified in-place upgrade and offline startup on Android 34'
