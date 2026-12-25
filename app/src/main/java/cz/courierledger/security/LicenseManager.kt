@@ -76,7 +76,20 @@ class LicenseManager(private val context: Context) {
     private val _state = MutableStateFlow<LicenseState>(LicenseState.Loading)
     val state: StateFlow<LicenseState> = _state.asStateFlow()
     private val lockPrefs = context.getSharedPreferences("kurierx_lock", Context.MODE_PRIVATE)
-    private val _locked = MutableStateFlow(lockPrefs.getBoolean("locked", false))
+    private val _locked = MutableStateFlow(lockPrefs.getBoolean("locked", false) || lockPrefs.getBoolean("exam", false))
+    // Persist before the trainee sees the first question. The live exam remains visible,
+    // but an activity restart or an unexpected loss of the role always gates the app.
+    fun startExamGuard():Boolean = PinManager(context).hasPin() &&
+        lockPrefs.edit().putBoolean("exam",true).commit()
+
+    fun finishExamGuard() {
+        if(!lockPrefs.edit().remove("exam").commit()) _locked.value=true
+    }
+
+    fun closeTraining() {
+        if(lockPrefs.getBoolean("exam",false)) _locked.value=true
+    }
+
     val locked = _locked.asStateFlow()
     private val _trainer = MutableStateFlow(false)
     val trainer = _trainer.asStateFlow()
@@ -89,7 +102,7 @@ class LicenseManager(private val context: Context) {
     }
 
     suspend fun unlock(pin: String) = withContext(Dispatchers.IO) {
-        check(state.value is LicenseState.Active)
+        check(state.value is LicenseState.Active || state.value==LicenseState.Owner)
         val now = System.currentTimeMillis()
         check(now >= lockPrefs.getLong("next",0L)) { "Подожди 30 секунд и повтори ввод" }
         if (!PinManager(context).verify(pin)) {
@@ -168,6 +181,16 @@ class LicenseManager(private val context: Context) {
                 return@addSnapshotListener
             }
             if (snap == null || !snap.exists()) {
+                if (prefs.getString("uid",null)==user.uid && prefs.contains("activationKeyId")) {
+                    if (snap?.metadata?.isFromCache == true) {
+                        _state.value=cachedStateOrError("Подключись к интернету для проверки лицензии")
+                        return@addSnapshotListener
+                    }
+                    // Do not rebind the same anonymous identity (and its records) after revocation.
+                    prefs.edit().putString("status","REVOKED").apply()
+                    _state.value=LicenseState.Blocked("REVOKED","Профиль удалён владельцем. Свяжись с ним для восстановления доступа.")
+                    return@addSnapshotListener
+                }
                 clearCachedProfile()
                 _state.value = LicenseState.NeedsActivation()
                 return@addSnapshotListener

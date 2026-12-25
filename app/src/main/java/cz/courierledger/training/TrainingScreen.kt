@@ -90,7 +90,7 @@ private enum class Page(val title: String) {
 }
 
 @Composable
-fun TrainingScreen(uid:String, owner:Boolean, initialName:String, onBack:()->Unit) {
+fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.courierledger.security.LicenseManager, onBack:()->Unit) {
     key(uid) {
         val context = LocalContext.current
         val store = remember { TrainingStore(context,uid) }
@@ -101,7 +101,7 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, onBack:()->Uni
         var exam by remember { mutableStateOf(false) }
         val selected = chosen?.let { store.entries[it] }
         LaunchedEffect(store) { store.open() }
-        DisposableEffect(store) { onDispose { store.detach() } }
+        DisposableEffect(store) { onDispose { manager.closeTraining();store.detach() } }
 
         fun back() {
             if (page == Page.LIST) onBack()
@@ -136,11 +136,13 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, onBack:()->Uni
             askPin=false
             val row=store.entries[selected.id]
             if (row!=null && row.score==null) {
-                if (row.variant==null) store.put(row.begin())
-                exam=true
+                if(manager.startExamGuard()) {
+                    if (row.variant==null) store.put(row.begin())
+                    exam=true
+                } else Toast.makeText(context,"Не удалось защитить вход. Повтори попытку.",Toast.LENGTH_LONG).show()
             }
         }
-        if (exam && selected?.variant!=null) ExamDialog(selected,store) { exam=false }
+        if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); exam=false }
     }
 }
 

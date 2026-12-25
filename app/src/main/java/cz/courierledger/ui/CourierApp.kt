@@ -1638,7 +1638,7 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
     when (page) {
         MorePage.TRAINING -> if(canTrain) cz.courierledger.training.TrainingScreen(
             profile?.uid ?: cz.courierledger.security.KURIERX_OWNER_UID,owner,
-            profile?.let { it.firstName+" "+it.lastName }.orEmpty()) { page=MorePage.MENU }
+            profile?.let { it.firstName+" "+it.lastName }.orEmpty(),licenseManager) { page=MorePage.MENU }
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
         MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })

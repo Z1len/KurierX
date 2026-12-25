@@ -21,6 +21,7 @@ object FrameReader {
     private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*)""")
     private val floorValue = Regex("""^(-?\d{1,3})[.]?(?:\s+.*)?$""")
     private val tipLabel = Regex("""(?iu)\bd[yýÿ][sšś58][kķ][oó0]\s*[:.]?\s*""")
+    private val emptyPrice = Regex("""(?iu)^cena\s*[:.]?\s*$""")
     private val money = Regex("""(?iu)^(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
     // Android's navigation buttons can appear as isolated OCR glyphs between
     // the tip label and its value. This relaxed rule is for previews only.
@@ -34,7 +35,7 @@ object FrameReader {
     private val spaces = Regex("""\s+""")
     private val rowNumber = Regex("""^(?:#?\d{1,3}[.)]?\s+|[AΔ]\s+(?=\p{L}+\s+\p{L}+))""")
     private val spacedSlash = Regex("""(\d)\s*/\s*(\d)""")
-    private val grid = Regex("""(?iu)zb[yýij]v.*zak[aáeé]zek|odjet[yý]ch\s*kol|odchylka od""")
+    private val grid = Regex("""(?iu)zb[yýij]v.*zak[aáeé]zek|odjet[yý]ch\s*kol|odchylka od|\bhistorie\s+zak[aá]zek\b""")
     private val visualHistory = Regex("""(?iu)doru[cč]eno\s*v\b.{0,30}?(?:\d{1,2}[. ]+\d{1,2}[. ]+\d{4}\s+)(\d{1,2}:\d{2})""")
     private val trailingControl = Regex("""\s+[>›»•|}\]]+.*$""")
     private val customer = Regex("""[\p{L}][\p{L}.'’\-]*(?:\s+[\p{L}][\p{L}.'’\-]*){0,5}""")
@@ -137,7 +138,7 @@ object FrameReader {
             words.take(words.size/2) == words.drop(words.size/2))
             words.take(words.size/2).joinToString(" ") else main
         return s.takeIf { it.length in 2..70 && !exclude.containsMatchIn(it) && customer.matches(it) &&
-            it.count(Char::isLetter) >= 2 && !it.equals("Praha",true) } ?: ""
+            it.count(Char::isLetter) >= 2 && !it.equals("Praha",true) }?.replaceFirstChar { it.titlecase() } ?: ""
     }
 
     private fun bags(lines: List<String>): Int {
@@ -184,9 +185,14 @@ object FrameReader {
             val label = tipLabel.find(row) ?: continue
             // Never scan across arbitrary intervening labels. In particular
             // the price above the tip can also be 0,00 Kč on prepaid orders.
-            val value = row.substring(label.range.last + 1).trim().ifEmpty {
-                details.getOrNull(i+1).orEmpty().trim()
+            val inline = row.substring(label.range.last + 1).trim()
+            if (inline.isEmpty()) {
+                // In column-major output the first detached amount is the price.
+                if (emptyPrice.matches(details.getOrNull(i-1).orEmpty().trim())) continue
+                val following = details.getOrNull(i+2).orEmpty().trim()
+                if (money.containsMatchIn(following) || suggestedMoney.containsMatchIn(following)) continue
             }
+            val value = inline.ifEmpty { details.getOrNull(i+1).orEmpty().trim() }
             val amount = money.find(value) ?: if (!history) suggestedMoney.find(value) else null
             if (amount != null) return BigDecimal(amount.groupValues[1].replace(spaces,"").replace(',', '.'))
                 .movePointRight(2).longValueExact()

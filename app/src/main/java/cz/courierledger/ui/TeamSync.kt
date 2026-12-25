@@ -4,7 +4,8 @@ import android.content.Context
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
-import com.google.android.gms.tasks.Tasks
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import com.google.firebase.firestore.*
 import cz.courierledger.addresses.AddressHints
 import cz.courierledger.addresses.currentUid
@@ -12,7 +13,7 @@ import cz.courierledger.db.*
 import cz.courierledger.domain.CourierRepository
 import java.time.YearMonth
 import java.security.MessageDigest
-import java.util.concurrent.TimeUnit
+
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -22,7 +23,7 @@ internal data class PlanRequest(val id: String, val month: YearMonth)
 internal data class ShareBatch(val routes: List<RouteEntity>, val orders: List<SharedDelivery>,
     val blocks: List<CalendarEntryEntity>, val request: PlanRequest?) {
     fun completedBy(uid: String): PlanRequest? = request?.takeIf { req ->
-        blocks.any { it.accountUid==uid && it.source==DataSource.IMPORT && it.importRequestId==req.id &&
+        blocks.any { it.accountUid==uid && it.deletedAt==null && it.source==DataSource.IMPORT && it.importRequestId==req.id &&
             it.date.startsWith(req.month.toString()+"-") }
     }
 
@@ -63,7 +64,7 @@ internal fun TeamStatus(uid:String) {
 }
 
 // No plaintext copy of orders in preferences. Save a fingerprint only after server acknowledgement.
-private fun transmit(context:Context, uid:String, snapshot:ShareBatch) {
+private suspend fun transmit(context:Context, uid:String, snapshot:ShareBatch) {
     check(currentUid()==uid)
     val db=FirebaseFirestore.getInstance()
     val prefs=context.getSharedPreferences("team_index_"+AddressHints.account(uid),Context.MODE_PRIVATE)
@@ -79,6 +80,7 @@ private fun transmit(context:Context, uid:String, snapshot:ShareBatch) {
     }
     val root=db.collection("operations").document(uid)
     for(group in names.chunked(40)) {
+        currentCoroutineContext().ensureActive()
         check(currentUid()==uid)
         val change=prefs.edit()
         val batch=db.batch()
@@ -97,7 +99,21 @@ private fun transmit(context:Context, uid:String, snapshot:ShareBatch) {
                 "id" to done.id,"month" to done.month.toString(),"status" to "DONE",
                 "completedAt" to FieldValue.serverTimestamp()))
         }
-        Tasks.await(batch.commit(),35,TimeUnit.SECONDS)
+        // The SDK may persist a queued batch even if Android kills the app before the callback.
+        // Leave a durable marker so a later edit or deletion always supersedes that batch.
+        val sent=prefs.edit()
+        group.forEach { sent.putString(it,"pending") }
+        check(sent.commit())
+        currentCoroutineContext().ensureActive()
+        check(currentUid()==uid)
+        suspendCancellableCoroutine<Unit> { continuation ->
+            batch.commit().addOnCompleteListener { result ->
+                if(continuation.isActive) {
+                    if(result.isSuccessful) continuation.resume(Unit)
+                    else continuation.resumeWithException(result.exception ?: IllegalStateException("Нет связи"))
+                }
+            }
+        }
         check(change.commit())
     }
 }
@@ -112,8 +128,8 @@ internal fun TeamLink(repo:CourierRepository,uid:String,atHome:Boolean,
     var current by remember(uid){mutableStateOf<PlanRequest?>(null)}
     DisposableEffect(uid){
         val reg=FirebaseFirestore.getInstance().collection("teamRequests").document(uid)
-            .addSnapshotListener { doc,error ->
-                if(currentUid()==uid && error==null) current=runCatching {
+            .addSnapshotListener(MetadataChanges.INCLUDE) { doc,error ->
+                if(currentUid()==uid && error==null && doc?.metadata?.hasPendingWrites()!=true) current=runCatching {
                     if(doc?.getString("status")=="OPEN") PlanRequest(requireNotNull(doc.getString("id")),
                         YearMonth.parse(doc.getString("month"))) else null
                 }.getOrNull()
@@ -126,9 +142,10 @@ internal fun TeamLink(repo:CourierRepository,uid:String,atHome:Boolean,
         withContext(Dispatchers.IO) {
             combine(repo.dao.sharedRoutes(uid),repo.dao.sharedDeliveries(uid),repo.calendar,
                 snapshotFlow { request }) { routes, orders, blocks, req -> ShareBatch(routes,orders,blocks,req) }
-                .debounce(700).conflate().collect { data ->
+                .debounce(700).collectLatest { data ->
                     while(isActive && currentUid()==uid) {
                         try {
+                            sharingStatus.value=uid to "Ожидаем подтверждение сервера…"
                             transmit(context,uid,data)
                             sharingStatus.value=uid to "Рабочие данные синхронизированы"
                             break

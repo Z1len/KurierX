@@ -165,12 +165,25 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
         cz.courierledger.addresses.PrepareRouteMap(listOf(Warehouses.addresses.getValue(input.warehouse)) + rows.map { it.address })
     }
     if (shift != null && showBoard) {
+        val hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse))
+        val points = rows.mapNotNull { row ->
+            hints[row.address]?.point?.let { row.address.trim() to it }
+        }.toMap()
+        val token = input.planToken
+        LaunchedEffect(repo, shift.id, token, points) {
+            if (points.isNotEmpty()) {
+                kotlinx.coroutines.delay(240)
+                try { repo.trips.rememberPoints(shift.id,token,points) }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { error = "Не удалось сохранить точки карты на устройстве" }
+            }
+        }
         RouteBoard(input, draft != null, routeNo, error, saving, onFuel, onHome,
             onEdit = { editing = it },
             onPlan = { input.inList = false },
             onStart = { save { input.depart(repo.trips, shift.id) } },
             onDiscard = { confirmDiscard = true },
-            hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)),
+            hints = hints,
             scroll = routeScroll)
     } else Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(18.dp),

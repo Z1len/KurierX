@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-fuel-256-release
+  group: verify-kx-fuel-256-qa
   cancel-in-progress: true
 jobs:
   verify:
@@ -409,6 +409,25 @@ jobs:
           adb shell am start -W -n cz.courierledger/.ui.RouteGallery --ez moreScroll true
           python3 ci/check_scroll.py more
           shot more-back
+          tap 'Обучение / Как пользоваться'
+          shot guide
+          tap 'Далее'
+          shot guide-next
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          grep -q 'Встань в очередь' layout.xml
+          echo "KX checked illustrated guide and next page"
+          adb shell am force-stop cz.courierledger
+          adb shell am start -W -n cz.courierledger/.ui.RouteGallery --ez moreScroll true --ez previewOwner true
+          sleep 4
+          tap 'Школение'
+          shot training
+          tap 'Добавить ученика'
+          shot student
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          grep -q 'Имя и фамилия ученика' layout.xml
+          echo "KX checked training panel and student form"
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4

@@ -90,9 +90,20 @@ class OrderFieldsTest {
         assertEquals(4000L,checked.sumOf { it.tip!! })
     }
 
+    @Test fun tiltedHistoryHeadingWithDeviceNumberIsNotAnOrder() {
+        val text = "F15 LA . 41 85\nE Historie zakázek 12987\neva Vzor (Eva Vzor)\nSmyšlená 37\nDýško: 0,00 Kč\nTašky: A(4) - C(3) - F(0) - (7)"
+        val order = FrameReader.cards(OcrText(text,.95),false).single()
+        assertEquals("Eva Vzor",order.fullName)
+        assertEquals("Smyšlená 37",order.address)
+        assertEquals(7,order.bags)
+    }
+
     @Test fun acceptDetachedAmountAndProtectAgainstNeighbouringPrice() {
         fun plan(s: String) = FrameReader.cards(OcrText("Smyšlená 4\n$s",.95),false).single()
         assertEquals(2020L,plan("Cena: 123,00 Kč\nDýško:\n20, 20 K č").suggestedTip)
+        assertNull(plan("Cena:\nDýško:\n899,00 Kč\n20,00 Kč").suggestedTip)
+        assertNull(plan("Dýško:\n899,00 Kč\n20,00 Kč").suggestedTip)
+        assertNull(plan("Cena:\nDýško:\n899,00 Kč").suggestedTip)
         assertEquals(1500L,plan("Dyško: 15,00").suggestedTip)
         assertNull(plan("Cena: 99,00 Kč\nDýško:").suggestedTip)
         assertNull(plan("Dýško:\nCena: 99,00 Kč").suggestedTip)

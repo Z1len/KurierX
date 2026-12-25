@@ -197,7 +197,13 @@ class RouteGallery : ComponentActivity() {
             check(dao.dayOrders(date).isEmpty())
             check(runCatching { store.rememberReview(active,stops.reversed(),0,false) }.isFailure)
             check(TripStore.decode(checkNotNull(dao.draft(shift))) == stops)
-            store.discard(active)
+            store.rememberPoints(shift,active.token,mapOf(stops.first().address to Geo(50.01,14.01)))
+            store.rememberPoints(shift,"wrong-token",mapOf(stops.first().address to Geo(0.0,0.0)))
+            store.rememberReview(active,stops,0,true)
+            val checked = stops.map { it.copy(tip = 2000L) }
+            val savedId = TripStore(db).finish(active,checked)
+            val delivery = dao.ordersForRoute(savedId).first { it.rawAddress == stops.first().address }
+            check(delivery.latitude == 50.01 && delivery.longitude == 14.01)
             check(dao.draft(shift) == null)
             // Use an isolated preferences namespace for an activated courier.
             val addressStore = AddressStore.get(applicationContext,"gallery-user")
@@ -218,6 +224,7 @@ class RouteGallery : ComponentActivity() {
         val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
         suspend fun <T> opened(test: suspend (AppDatabase, TripStore) -> T): T {
             val db = Room.databaseBuilder(applicationContext, AppDatabase::class.java, name)
+                .addMigrations(AppDatabase.MIGRATION_4_5)
                 .openHelperFactory(SupportOpenHelperFactory(key.copyOf())).build()
             return try { test(db, TripStore(db)) } finally { db.close() }
         }
@@ -234,12 +241,24 @@ class RouteGallery : ComponentActivity() {
                     Warehouse.LIBOC, 8, 0L,
                     """[{"address":"Test 2","bags":3,"firstName":"Test","remainingKm":44,"selected":0,"review":false}]""")
                 dao.insertDraft(legacy)
+                dao.insertCalendar(cz.courierledger.db.CalendarEntryEntity(date=date,plannedStartMinutes=420,plannedRings=3))
+                // Simulate the populated schema from 2.5.5 in this disposable database only.
+                val old=db.openHelper.writableDatabase
+                for ((table,columns) in mapOf("calendar_entries" to listOf("accountUid","importRequestId"),
+                    "routes" to listOf("accountUid"),"orders" to listOf("deliveryFloor","deliveryWindow","latitude","longitude")))
+                    for(column in columns) old.execSQL("ALTER TABLE $table DROP COLUMN $column")
+                old.execSQL("PRAGMA user_version=4")
                 Triple(id, route, legacy)
             }
             suspend fun restored(store: TripStore): TripDraft =
                 checkNotNull(withTimeout(10_000L) { store.observe(shift).first() })
             val second = opened { db, store ->
                 val saved = restored(store)
+                check(db.openHelper.readableDatabase.version == 5)
+                check(db.courierDao().calendarForDate(date).single().accountUid==null)
+                check(db.courierDao().route(prior)?.accountUid==null)
+                check(db.courierDao().ordersForRoute(prior).single().tipHellers==1200L)
+                check(db.courierDao().sharedRoutes("unrelated-user").first().isEmpty())
                 check(saved == original && saved.preparing)
                 val resumed = TripInput(Warehouse.CHRASTANY, saved)
                 check(resumed.count == "8" && resumed.remainingKm == 44 && resumed.planToken == saved.token)
@@ -319,7 +338,7 @@ class RouteGallery : ComponentActivity() {
                 val order = dao.dayOrders(date).single()
                 check(order.routeId == prior && order.tipHellers == 1200L && order.packages == 2)
             }
-            "KX SQLCipher: restored v2.5.3 draft, resumed repeated start without timer reset, deleted, rejected stale actions, departed, discarded active trip, preserved shift and prior delivery"
+            "KX SQLCipher: migrated 4 to 5, retained calendar and 1200 minor units, old data unassigned, restored v2.5.3 draft, resumed repeated start without timer reset, deleted, rejected stale actions, departed, discarded active trip, preserved shift and prior delivery"
         } finally {
             key.fill(0)
             applicationContext.deleteDatabase(name)
@@ -393,16 +412,19 @@ class RouteGallery : ComponentActivity() {
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("moreScroll",false)) {
+            val asOwner = intent.getBooleanExtra("previewOwner", false)
             val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
             val repo = cz.courierledger.domain.CourierRepository(db,applicationContext)
             val manager = cz.courierledger.security.LicenseManager(applicationContext)
             setContent {
                 val position = androidx.compose.foundation.lazy.rememberLazyListState()
+                var guide by remember { mutableStateOf(false) }
                 MaterialTheme(colorScheme = AppDarkColors) {
                     Scaffold(bottomBar = { KurierNavigation(Tab.MORE) {} }) { pad ->
                         Box(Modifier.fillMaxSize().padding(pad)) {
-                            MoreScreen(repo, 0, false, manager, cz.courierledger.security.LicenseState.Loading,
-                                onDeveloperUnlocked = {}, onStartTutorial = {}, menuList = position)
+                            MoreScreen(repo, 0, false, manager, if(asOwner) cz.courierledger.security.LicenseState.Owner else cz.courierledger.security.LicenseState.Loading,
+                                onDeveloperUnlocked = {}, onStartTutorial = {guide=true}, menuList = position)
+                            if(guide) CourierGuide({guide=false},{guide=false})
                         }
                     }
                 }

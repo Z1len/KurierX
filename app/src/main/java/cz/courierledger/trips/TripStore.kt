@@ -1,6 +1,8 @@
 package cz.courierledger.trips
 
 import androidx.room.withTransaction
+import cz.courierledger.fuel.Geo
+import cz.courierledger.fuel.Finder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -84,7 +86,7 @@ class TripStore(private val db: AppDatabase) {
         }
         check(dao.activeShift()?.id == plan.shiftId) { "Смена изменилась" }
         val record = TripDraft(plan.shiftId, plan.token, plan.type, plan.warehouse,
-            plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm))
+            plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm, points = positions(stored)))
         if (stored == null) dao.insertDraft(record)
         else if (stored != record) check(dao.updateDraft(record) == 1)
         true
@@ -108,10 +110,27 @@ class TripStore(private val db: AppDatabase) {
             // Preserve identity as a saved plan becomes a trip. A delayed save or
             // discard still has to pass the preparing check inside its transaction.
             val record = TripDraft(shiftId, planToken ?: UUID.randomUUID().toString(), type, warehouse,
-                expected, System.currentTimeMillis(), encode(stops))
+                expected, System.currentTimeMillis(), encode(stops, points = positions(stored)))
             if (action == Departure.CREATE) dao.insertDraft(record)
             else check(dao.updateDraft(record) == 1)
         }
+
+    // A long run can outlive the geocoder cache or even the process.
+    // Patch a fresh row in the same transaction, never a camera or UI snapshot.
+    internal suspend fun rememberPoints(shiftId: Long, token: String, points: Map<String, Geo>) = db.withTransaction {
+        val current = dao.draft(shiftId) ?: return@withTransaction
+        if (current.token != token) return@withTransaction
+        val rows = JSONArray(current.stopsJson)
+        var changed = false
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val point = points[row.getString("address")] ?: continue
+            if (row.optDouble("lat") == point.lat && row.optDouble("lon") == point.lon) continue
+            row.put("lat",point.lat).put("lon",point.lon)
+            changed = true
+        }
+        if (changed) check(dao.saveReview(shiftId,token,rows.toString()) == 1)
+    }
 
     suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean): Unit = db.withTransaction {
         if (draft.preparing) return@withTransaction
@@ -120,7 +139,7 @@ class TripStore(private val db: AppDatabase) {
             refresh()
             return@withTransaction
         }
-        val data = encode(rows, selected, reviewing)
+        val data = encode(rows, selected, reviewing, points = positions(current))
         if (current.stopsJson == data) return@withTransaction
         // Never replace the departure addresses with the data we intend to verify at finish.
         rows.requireOriginalAddresses(decode(current))
@@ -147,11 +166,12 @@ class TripStore(private val db: AppDatabase) {
         val id = dao.insertRoute(RouteEntity(shiftId = shift.id, accountUid=cz.courierledger.addresses.currentUid(), routeDate = shift.date, routeType = draft.routeType,
             warehouse = draft.warehouse, reportedOrderCount = delivered.size, startedAt = draft.startedAt,
             finishedAt = now, confirmed = true, source = DataSource.USER_CORRECTION))
+        val points = positions(current)
         for (row in delivered) {
             val normalized = cz.courierledger.domain.AddressNormalizer.normalize(row.address)
             val customer = dao.insertCustomer(CustomerEntity(firstName = row.firstName.trim(), lastName = row.lastName.trim(),
                 displayAddress = row.address.trim(), normalizedAddress = normalized))
-            val point = cz.courierledger.fuel.Finder.cachedAddress(row.address)
+            val point = points[row.address.trim()] ?: Finder.cachedAddress(row.address)
             dao.insertOrder(row.toSavedOrder(id, customer, normalized).copy(latitude=point?.lat,longitude=point?.lon))
         }
         check(dao.clearDraft(shift.id, draft.token) == 1)
@@ -162,10 +182,28 @@ class TripStore(private val db: AppDatabase) {
     }
 
     companion object {
-        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false, remainingKm: Int? = null) = JSONArray().apply {
+        private fun positions(draft: TripDraft?): Map<String,Geo> = buildMap {
+            if (draft != null) {
+                val rows = JSONArray(draft.stopsJson)
+                for (i in 0 until rows.length()) {
+                    val row = rows.getJSONObject(i)
+                    val lat = row.optDouble("lat")
+                    val lon = row.optDouble("lon")
+                    if (lat in -90.0..90.0 && lon in -180.0..180.0)
+                        put(row.getString("address"),Geo(lat,lon))
+                }
+            }
+        }
+
+        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false, remainingKm: Int? = null,
+                           points: Map<String,Geo> = emptyMap()) = JSONArray().apply {
             rows.forEachIndexed { index, row ->
                 put(JSONObject().apply {
                     put("address", row.address.trim())
+                    (points[row.address.trim()] ?: Finder.cachedAddress(row.address))?.let {
+                        put("lat",it.lat)
+                        put("lon",it.lon)
+                    }
                     put("bags", row.bags)
                     if (row.floor.isNotBlank()) put("floor",row.floor)
                     row.suggestedTip?.let { put("suggestedTip",it) }

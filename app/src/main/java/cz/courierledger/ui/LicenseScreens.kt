@@ -37,7 +37,7 @@ fun KurierXLicenseGate(manager: LicenseManager, content: @Composable (LicenseSta
         LicenseState.Loading -> FullCenterMessage("KurierX", "Проверяем лицензию…")
         is LicenseState.NeedsActivation -> ActivationScreen(manager, s.message)
         is LicenseState.Active -> if (locked) ReturnByPin(manager) else content(s)
-        LicenseState.Owner -> content(s)
+        LicenseState.Owner -> if(locked) ReturnByPin(manager) else content(s)
         is LicenseState.Blocked -> BlockedLicenseScreen(s)
         is LicenseState.Error -> ErrorLicenseScreen(manager, s.message)
     }
