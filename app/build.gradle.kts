@@ -14,8 +14,8 @@ android {
         applicationId = "cz.courierledger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20504
-        versionName = "2.5.4"
+        versionCode = 20505
+        versionName = "2.5.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

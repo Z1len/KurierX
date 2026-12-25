@@ -5,14 +5,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-fuel-254
+  group: verify-kx-fuel-255
   cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.5 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,10 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/previous"
-          if gh release view v2.5.3 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
-            gh release download v2.5.3 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          if gh release view v2.5.4 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.5.4 -p '*.apk' -D "$RUNNER_TEMP/previous"
           else
-            echo "No published v2.5.3 APK found for comparison"
+            echo "No published v2.5.4 APK found for comparison"
           fi
       - name: Sign, verify and package the update
         if: env.PACKAGE_APK == 'true'
@@ -94,13 +94,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.4.apk
+          apk=KurierX-2.5.5.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20504' versionName='2.5.4'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20505' versionName='2.5.5'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -123,7 +123,7 @@ jobs:
                 echo "::error::Certificate does not match the previous release"
                 exit 1
               fi
-              echo "KX verified certificate matches v2.5.3"
+              echo "KX verified certificate matches v2.5.4"
             fi
           done
           sha256sum "$apk"
@@ -132,8 +132,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.4-Android
-          path: KurierX-2.5.4.apk
+          name: KurierX-2.5.5-Android
+          path: KurierX-2.5.5.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -143,7 +143,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android')
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.5 for Android')
     needs: verify
     permissions:
       contents: read
@@ -154,14 +154,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.4-Android
+          name: KurierX-2.5.5-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download v2.5.3 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
-          echo "0580ff582eee9984abff16c7734037e01b15467ad583585bee717d98755635a8  previous/KurierX-2.5.3.apk" | sha256sum --check
+          gh release download v2.5.4 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+          echo "686c0fb54ed2f1751fcba7a0ae4d1faceeb51586c02ae55c69f1379686a23572  previous/KurierX-2.5.4.apk" | sha256sum --check
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -181,7 +181,7 @@ jobs:
           echo "disk.dataPartition.size=2304M" >> "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-      - name: Install 2.5.3, update in place, check application startup offline
+      - name: Install 2.5.4, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -214,15 +214,15 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.3'
-          adb install -r KurierX-2.5.4.apk
-          launch
           adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.4'
+          adb install -r KurierX-2.5.5.apk
+          launch
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.5'
           echo 'KX verified in-place upgrade and offline startup on Android 34'
 
   gallery:
     if: >-
-      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android') ||
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.5 for Android') ||
       startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -314,6 +314,7 @@ jobs:
           done
           adb exec-out run-as cz.courierledger cat files/fixture.txt | tr -d '\r' > synthetic.txt
           cat synthetic.txt
+          grep -F 'KX jitter ML Kit:' synthetic.txt
           grep -Fx 'KX synthetic dashboard counter=18 cards=2 named=2 bags=[4, 4]' synthetic.txt
           shot() {
             sleep 2
@@ -406,7 +407,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.4-Screens
+          name: KurierX-2.5.5-Screens
           path: shots/*.png
           retention-days: 7
           if-no-files-found: warn

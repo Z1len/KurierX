@@ -49,6 +49,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import cz.courierledger.ocr.OcrLine
 import cz.courierledger.ocr.OcrText
+import cz.courierledger.trips.ListCapture
 import cz.courierledger.trips.LocatedCard
 import cz.courierledger.trips.RouteCheck
 import cz.courierledger.trips.ScanVotes
@@ -65,15 +66,16 @@ private val panel = Color(0xFF21252B)
 private data class Capture(val frame: OcrText, val width: Int, val height: Int, val glare: List<Patch>,
                            val counterBox:OcrLine?,
                            val cards: List<LocatedCard>, val count: Int?)
-private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet())
+private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet(),
+                            val hidden: Set<Int> = emptySet(), val uncertain: Boolean = false)
 
 @Composable
 internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>, onStop: () -> Unit) {
     val haptic = LocalHapticFeedback.current
-    val votes = remember { ScanVotes() }
-    val names = remember { RouteCheck.NameEvidence() }
     val history = input.history
     val counter = !input.inList
+    val votes = remember(input, history, counter) { ScanVotes() }
+    val listCapture = remember(input, history, counter) { ListCapture() }
     val expected = input.count.toIntOrNull() ?: 0
     val progress = if (history) input.rows.count { it.tip != null || it.cancelled } else input.rows.size
     val hint = when {
@@ -103,24 +105,29 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             Feedback(hint, shot.count?.let { "Zbýv. zakázek  ·  $it" } ?: "Ищу счётчик")
         } else {
             val cards = shot.cards.map { it.card }
-            if (!history) names.observe(cards)
-            val accepted = votes.cards(cards,history)
             val before = input.rows
-            val after = if (history) RouteCheck.reconcile(before,accepted,earlier) else RouteCheck.extend(before,accepted,expected,names)
-            val changed = after.indices.filter { after[it] != before.getOrNull(it) }
-            if (changed.isNotEmpty()) {
+            val reading = if (history) null else listCapture.read(before,shot.cards,expected,shot.width,shot.height)
+            val after = reading?.rows ?: RouteCheck.reconcile(before,votes.cards(cards,true),earlier)
+            val added = after.size > before.size
+            if (after != before) {
                 input.rows = after
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (history || added) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 noChange = 0
             } else noChange++
-            val slots = RouteCheck.visibleSlots(after,cards,history)
+            val slots = reading?.slots ?: RouteCheck.visibleSlots(after,cards,true)
             val done = cards.indices.filter { slots[it] != null }.toSet()
-            val active = cards.indices.firstOrNull { it !in done }
-            val focus = active?.let { cards[it] } ?: cards.lastOrNull()
+            val hidden = reading?.hidden.orEmpty()
+            val held = reading?.uncertain.orEmpty()
+            val active = cards.indices.firstOrNull { it !in done && it !in hidden && it !in held }
+                ?: held.keys.firstOrNull()
+            val suspect = active?.let { held[it] }
+            val focusIndex = active ?: cards.indices.lastOrNull { it !in hidden }
+            val focus = focusIndex?.let { cards[it] }
             val complete = after.size == expected && (!history || after.all { it.tip != null || it.cancelled })
             val conflict = active != null && RouteCheck.addressSeen(after,cards[active]) &&
                 (complete || noChange >= 3)
             val message = when {
+                suspect != null -> "Похож на №${suspect+1}. Повтор не добавлен. Если заказ другой, покажи обе карточки вместе."
                 conflict && history -> "Сверь клиента и карго вручную. Данные не совпали."
                 conflict -> "Один адрес? Покажи обе карточки вместе или проверь заказ вручную."
                 active != null && complete -> "Список заполнен. Проверь заказ в оранжевой рамке."
@@ -135,18 +142,24 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 else -> hint
             }
             val current = if (focus == null) {
-                if (complete) "✓ Все $expected заказов" else "Ищу заказы"
+                when {
+                    complete -> "✓ Все $expected заказов"
+                    !history && after.isNotEmpty() -> "Сохранено ${after.size} из $expected · ищу заказы"
+                    else -> "Ищу заказы"
+                }
             } else {
-                val slot = slots.lastOrNull()
+                val slot = focusIndex?.let { slots[it] }
                 val label = when {
+                    suspect != null -> "Сверь №${suspect+1}"
                     conflict -> "Проверить"
                     active != null -> "Считываю"
+                    slot != null && !history && !added -> "✓ Уже учтён №${slot+1}"
                     slot != null -> "✓ №${slot+1}"
                     else -> "✓"
                 }
                 "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${bagLabel(focus.bags)} пак."
             }
-            Feedback(message,current,done)
+            Feedback(message,current,done,hidden,suspect != null)
         }
     }
 }
@@ -285,6 +298,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         val dx = (size.width - scale*shot.width)/2
                         val dy = (size.height - scale*shot.height)/2
                         shot.cards.forEachIndexed { index, located ->
+                            if (index in notice.hidden) return@forEachIndexed
                             val box = located.box
                             val ok = index in notice.done
                             val tint = if (ok) mint else orange
@@ -338,7 +352,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     shot == null -> hint
                     shot.glare.isNotEmpty() -> if (torch) "Блик в жёлтой рамке. Выключи фонарик."
                         else "Блик в жёлтой рамке. Чуть поверни рабочий телефон."
-                    list && progress == expected -> notice.hint
+                    notice.uncertain || list && progress == expected -> notice.hint
                     shot.frame.lines.isEmpty() || shot.frame.confidence < .55 ->
                         "Коснись текста для фокусировки. Убери блики и держи телефон ровно."
                     shot.cards.isEmpty() && shot.frame.lines.size > 4 && shot.frame.lines.map { it.height }.average() < 15 ->
@@ -347,7 +361,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         "Отодвинь телефон, чтобы края экрана вошли в кадр."
                     else -> notice.hint
                 }
-                Text(notice.current, color=if (notice.done.isNotEmpty()) mint else orange,
+                Text(notice.current, color=if (notice.done.isNotEmpty() && !notice.uncertain) mint else orange,
                     fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                 Text(advice, color=Color.White,fontSize=14.sp,lineHeight=18.sp,minLines=2)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {

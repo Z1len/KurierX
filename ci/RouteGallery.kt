@@ -16,6 +16,9 @@ import cz.courierledger.db.Warehouse
 import cz.courierledger.fuel.Geo
 import cz.courierledger.fuel.Warehouses
 import cz.courierledger.ocr.OcrEngine
+import cz.courierledger.ocr.ScreenReader
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import cz.courierledger.trips.*
 import java.io.File
 import androidx.room.Room
@@ -64,12 +67,90 @@ class RouteGallery : ComponentActivity() {
         val ocr = OcrEngine(this).recognize(Uri.fromFile(test))
         test.delete()
         val cards = FrameReader.cards(ocr,false)
+        val jitter = try { jitterFixture(b) } finally { b.recycle() }
         return buildString {
+            appendLine(jitter)
+            appendLine(reacquireFixture())
             appendLine("KX synthetic dashboard counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
             appendLine("Names: ${cards.map { it.fullName }}")
             appendLine("Addresses: ${cards.map { it.address }}")
             appendLine("Times: ${cards.map { it.window }}")
             appendLine("Raw fixture: " + ocr.text.replace("\n", " | "))
+        }
+    }
+
+    // Put the same noisy detections through the old frame-only path and the
+    // current live reader. Keep ample spare slots to expose any false additions.
+    private fun reacquireFixture(): String {
+        val votes = ScanVotes()
+        val names = RouteCheck.NameEvidence()
+        val live = ListCapture()
+        val original = Card("Smyšlená 123/4, Testov 10000", 3, firstName="Eva", lastName="Vzorová")
+        val versions = listOf(original, original.copy(address="Smyštená 123/4, Testov 10000"),
+            original.copy(address="Smyšlená 123/4, Testov 10008"),
+            original.copy(address="Smyšlená 128/4, Testov 10000"))
+        var old = emptyList<Stop>()
+        var current = emptyList<Stop>()
+        fun observe(c: Card?, x: Int) {
+            val cards = listOfNotNull(c)
+            names.observe(cards)
+            old = RouteCheck.extend(old, votes.cards(cards,false), 18, names)
+            val located = cards.map { LocatedCard(it, cz.courierledger.ocr.OcrLine(it.address,
+                100+x, 600, 800+x, 858, .93f)) }
+            current = live.read(current, located, 18, 1080, 1920).rows
+        }
+        repeat(3) { observe(original,0) }
+        repeat(24) { n ->
+            repeat(6) { observe(null,0) }
+            for (dx in listOf(-55,70,-35,12)) observe(versions[n % versions.size],dx)
+            check(current == listOf(original.stop())) { "False addition at cycle $n" }
+        }
+        check(old.size == 4)
+        return "KX dedup replay: 24 reacquisitions of one customer, old=${old.size}, new=${current.size}"
+    }
+
+    // Sample the real camera OCR at three horizontal offsets without scrolling.
+    // Replay the detections through the same list session, including losses longer
+    // than the four-frame voting window. The route has room for 16 false positives.
+    private suspend fun jitterFixture(screen: Bitmap): String = withContext(Dispatchers.IO) {
+        val width = screen.width
+        val height = screen.height
+        val client = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        val reader = ScreenReader(client)
+        val frame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(frame)
+        val session = ListCapture()
+        var rows = emptyList<Stop>()
+        val counts = mutableListOf<Int>()
+        fun feed(cards: List<LocatedCard>, times: Int) {
+            repeat(times) {
+                rows = session.read(rows, cards, 18, width, height).rows
+                check(rows.size <= 2) { "Duplicate after ${counts.size} sightings: ${rows.size} rows" }
+            }
+        }
+        try {
+            frame.eraseColor(0xff141922.toInt())
+            val lost = reader.read(frame, wantList = true).cards
+            check(lost.isEmpty())
+            val samples = listOf(0, -24, 24).map { dx ->
+                frame.eraseColor(0xff141922.toInt())
+                canvas.drawBitmap(screen, dx.toFloat(), 0f, null)
+                reader.read(frame, wantList = true).cards
+            }
+            check(samples.all { it.size == 2 }) { "Expected two detections per offset: ${samples.map { it.size }}" }
+            for ((i, cards) in listOf(0, 1, 2, 1, 0).map { samples[it] }.withIndex()) {
+                if (i > 0) feed(lost, 6)
+                feed(cards, 4)
+                counts += rows.size
+                check(rows.size == 2) { "Lost a customer at sighting ${i+1}: $counts" }
+                check("35/2" in rows[0].address && "36/2" in rows[1].address) {
+                    "Unexpected saved customers: ${rows.map { it.address }}"
+                }
+            }
+            "KX jitter ML Kit: offsets=0,-24,+24px, 4 gaps x 6 blank frames, saved=$counts, expected=18"
+        } finally {
+            frame.recycle()
+            client.close()
         }
     }
 

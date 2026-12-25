@@ -19,6 +19,7 @@ data class Stop(
 ) {
     val key = AddressHints.canonical(address)
     val fullName get() = "$firstName $lastName".trim()
+    internal val personKey = AddressHints.canonical(fullName)
     internal val streetKey = if (',' in address) AddressHints.canonical(address.substringBefore(',')) else key
     internal val withoutPostal = if (key.substringAfterLast(' ').let { it.length == 5 && it.all(Char::isDigit) })
         key.substringBeforeLast(' ') else key
@@ -159,14 +160,14 @@ object RouteCheck {
     fun repeats(stops: List<Stop>): Set<String> = stops.map { it.key }.filter { it.isNotBlank() }
         .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
 
-    private fun matches(a: Stop,b: Stop): Boolean {
+    internal fun matches(a: Stop,b: Stop): Boolean {
         if (a.key == b.key) return true
         // A city or postcode may be clipped at an edge of the frame. Never
         // merge two different complete localities on the basis of street alone.
         return a.streetKey == b.key || b.streetKey == a.key || a.withoutPostal == b.key || b.withoutPostal == a.key
     }
 
-    private fun nameKey(stop: Stop) = AddressHints.canonical(stop.fullName)
+    private fun nameKey(stop: Stop) = stop.personKey
 
     // One observation per actual frame, never per retry, inferred name or cropped card.
     // Keep this evidence only while the list camera is open.
@@ -187,7 +188,7 @@ object RouteCheck {
     }
 
     // One misspelling, a transposition or a clipped surname is not another order.
-    private fun distinctPeople(a: Stop, b: Stop): Boolean {
+    internal fun distinctPeople(a: Stop, b: Stop): Boolean {
         val x = nameKey(a)
         val y = nameKey(b)
         if (x == y || x.contains(y) || y.contains(x) ||
