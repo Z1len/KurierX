@@ -61,7 +61,7 @@ fun MoreMenuPanel(
     onShifts: () -> Unit,
     onBonuses: () -> Unit,
     onPenalties: () -> Unit,
-    onFuel: () -> Unit,
+    onDaily: () -> Unit,
     onAdvances: () -> Unit,
     onSalary: () -> Unit,
     onGoals: () -> Unit,
@@ -114,7 +114,7 @@ fun MoreMenuPanel(
         item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Смены", "Все смены и их параметры", onShifts) }
         item { MoreMenuRow(Icons.Rounded.Redeem, "Бонусы и компенсации", "Бонусы, компенсации и доплаты", onBonuses) }
         item { MoreMenuRow(Icons.Rounded.WarningAmber, "Штрафы", "Просмотр и добавление штрафов", onPenalties) }
-        item { MoreMenuRow(Icons.Rounded.LocalGasStation, "Дизель и авторасходы", "Расходы на топливо и поездки", onFuel) }
+        item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Сверка с Rohlík", "Суточные итоги и финансовый сканер", onDaily) }
         item { MoreMenuRow(Icons.Rounded.AccountBalanceWallet, "Авансы", "Полученные авансы и возвраты", onAdvances) }
 
         item { MoreSectionDivider() }

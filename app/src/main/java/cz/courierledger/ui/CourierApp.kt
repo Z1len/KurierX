@@ -31,7 +31,14 @@ import androidx.compose.material3.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Route
+import androidx.compose.material.icons.rounded.LocalGasStation
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -84,15 +91,17 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 enum class Tab(val title: String) {
-    HOME("Главная"), CALENDAR("Календарь"), STATS("Статистика"), SCANNER("Сканер"), MORE("Ещё")
+    HOME("Смена"), TRIP("Трасса"), FINDER("FuelFinder"), STATS("Отчёты"), MORE("Ещё"), CALENDAR("Календарь")
 }
 
 private val AppDarkColors = darkColorScheme(
-    primary = androidx.compose.ui.graphics.Color(0xFF8BC34A),
-    secondary = androidx.compose.ui.graphics.Color(0xFFB7D87A),
-    surface = androidx.compose.ui.graphics.Color(0xFF181A1D),
-    surfaceVariant = androidx.compose.ui.graphics.Color(0xFF22252A),
-    background = androidx.compose.ui.graphics.Color(0xFF101214)
+    primary = Color(0xFFFF6B36), onPrimary = Color(0xFF100D0C),
+    primaryContainer = Color(0xFF46251B), onPrimaryContainer = Color(0xFFFFD8C8),
+    secondary = Color(0xFFFF9569), secondaryContainer = Color(0xFF43241B),
+    tertiary = Color(0xFFFFC060), error = Color(0xFFFF7882),
+    surface = Color(0xFF191C22), surfaceVariant = Color(0xFF22262D),
+    onSurface = Color(0xFFF6F7FA), onSurfaceVariant = Color(0xFFA8B0BD),
+    background = Color(0xFF0B0D11), onBackground = Color(0xFFF6F7FA)
 )
 
 @Composable
@@ -100,7 +109,9 @@ fun CourierApp(repo: CourierRepository) {
     val context = LocalContext.current
     val licenseManager = remember { LicenseManager(context.applicationContext) }
     MaterialTheme(colorScheme = AppDarkColors) {
-        KurierXLicenseGate(licenseManager) { licenseState ->
+        var showIntro by rememberSaveable { mutableStateOf(AppSettings(context).showLaunch) }
+        if (showIntro) KurierLaunch { showIntro = false }
+        else KurierXLicenseGate(licenseManager) { licenseState ->
             CourierMainApp(repo, licenseManager, licenseState)
         }
     }
@@ -112,7 +123,11 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     val featureStore = remember { KurierXFeatureStore(context) }
     val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
     val state by vm.state.collectAsState()
-    var tab by remember { mutableStateOf(Tab.HOME) }
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    val shiftId = state.activeShift?.id ?: -1L
+    val draft by remember(shiftId) { repo.trips.observe(shiftId) }.collectAsState(initial = null)
+    val input = remember(shiftId, draft?.token) { TripInput(AppSettings(context).defaultWarehouse, draft) }
+    var fuelAddress by remember { mutableStateOf("") }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }
     var forceDeveloperAuth by remember { mutableStateOf(false) }
@@ -136,24 +151,29 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                NavigationBar {
-                    Tab.entries.forEach { item ->
+                NavigationBar(containerColor = Color(0xFF111419)) {
+                    Tab.entries.filterNot { it == Tab.CALENDAR }.forEach { item ->
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = {
                                 if (item == Tab.MORE) moreResetKey++
+                                if (item == Tab.FINDER) fuelAddress = ""
                                 tab = item
                             },
                             icon = {
-                                when (item) {
-                                    Tab.HOME -> Text("⌂", fontSize = 28.sp, lineHeight = 28.sp)
-                                    Tab.CALENDAR -> Icon(Icons.Rounded.CalendarMonth, contentDescription = item.title)
-                                    Tab.STATS -> Icon(Icons.Rounded.BarChart, contentDescription = item.title)
-                                    Tab.SCANNER -> Icon(Icons.Rounded.QrCodeScanner, contentDescription = item.title)
-                                    Tab.MORE -> Text("•••", style = MaterialTheme.typography.titleMedium)
+                                val symbol = when (item) {
+                                    Tab.HOME -> Icons.Rounded.Dashboard
+                                    Tab.TRIP -> Icons.Rounded.Route
+                                    Tab.FINDER -> Icons.Rounded.LocalGasStation
+                                    Tab.STATS -> Icons.Rounded.BarChart
+                                    Tab.CALENDAR -> Icons.Rounded.CalendarMonth
+                                    Tab.MORE -> Icons.Rounded.MoreHoriz
                                 }
+                                Icon(symbol, contentDescription = null)
                             },
-                            label = { Text(item.title) }
+                            colors = NavigationBarItemDefaults.colors(selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary, indicatorColor = Color(0xFF301D17)),
+                            label = { Text(item.title, maxLines = 1, fontSize = 10.sp, overflow = TextOverflow.Ellipsis) }
                         )
                     }
                 }
@@ -161,10 +181,15 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (tab) {
-                    Tab.HOME -> HomeScreen(repo, state, vm, developerUnlocked, onOpenScanner = { tab = Tab.SCANNER }, onRequireDeveloper = requestDeveloperAuth)
+                    Tab.HOME -> HomeScreen(repo, state, vm, developerUnlocked,
+                        onOpenScanner = { tab = Tab.TRIP }, onRequireDeveloper = requestDeveloperAuth,
+                        onCalendar = { tab = Tab.CALENDAR }, onFuel = { fuelAddress = ""; tab = Tab.FINDER },
+                        openTrip = draft != null)
                     Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
                     Tab.STATS -> StatsScreen(repo)
-                    Tab.SCANNER -> ScannerScreen(repo, onRouteSaved = { tab = Tab.HOME })
+                    Tab.FINDER -> key(fuelAddress) { FinderScreen(fuelAddress) }
+                    Tab.TRIP -> TripScreen(repo, state.activeShift, draft, input,
+                        onFuel = { fuelAddress = it; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
                     Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, forceDeveloperAuth, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onDeveloperAuthConsumed = { forceDeveloperAuth = false }, onStartTutorial = { showTutorial = true })
                 }
             }
@@ -200,7 +225,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
 }
 
 @Composable
-private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onOpenScanner: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onOpenScanner: () -> Unit, onRequireDeveloper: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, openTrip: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val featureStore = remember { KurierXFeatureStore(context) }
@@ -209,11 +234,6 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
     var partialComment by remember { mutableStateOf("") }
     var showPlanDialog by remember { mutableStateOf(false) }
     var planInput by remember { mutableStateOf("4") }
-    var showMorningOdoDialog by remember { mutableStateOf(false) }
-    var showQueueOdoDialog by remember { mutableStateOf(false) }
-    var showClosingOdoDialog by remember { mutableStateOf(false) }
-    var odometerInput by remember { mutableStateOf("") }
-    var pendingCloseComment by remember { mutableStateOf<String?>(null) }
     var homeGoalProgress by remember { mutableStateOf<cz.courierledger.domain.GoalProgress?>(null) }
     val goals by repo.goals.collectAsState(initial = emptyList())
     val dataRevision by repo.dataRevision.collectAsState()
@@ -238,34 +258,31 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Image(
-                    painter = painterResource(R.drawable.kurierx_icon),
-                    contentDescription = "KurierX",
-                    modifier = Modifier.size(48.dp)
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "Kurier",
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontWeight = FontWeight.Black,
-                            fontFamily = FontFamily.SansSerif,
-                            letterSpacing = 0.3.sp
-                        )
-                    )
-                    Text(
-                        "X",
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontWeight = FontWeight.Black,
-                            fontFamily = FontFamily.SansSerif,
-                            letterSpacing = 0.3.sp
-                        ),
-                        color = MaterialTheme.colorScheme.primary
-                    )
+            val today = LocalDate.now()
+            val plan = state.calendar.filter { it.date == today.toString() }.minByOrNull { it.plannedStartMinutes }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                CourierWordmark()
+                Spacer(Modifier.weight(1f))
+                Text(today.format(DateTimeFormatter.ofPattern("EEE, d MMMM", Locale("ru"))),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                IconButton(onClick = onCalendar) { Icon(Icons.Rounded.CalendarMonth, "Календарь смен") }
+            }
+            Text(if (shift == null) "Моя смена" else if (openTrip) "Трасса в пути" else "Смена идёт",
+                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Box(Modifier.fillMaxWidth().aspectRatio(2.45f)) {
+                Image(painterResource(R.drawable.kx_van), contentDescription = null,
+                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(
+                    MaterialTheme.colorScheme.background, Color(0x880B0D11), Color.Transparent, Color.Transparent))))
+                Column(Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
+                    Text(if (shift == null) "НАЧАЛО СМЕНЫ" else "В ОЧЕРЕДИ С",
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val time = shift?.startedAt?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
+                        .format(DateTimeFormatter.ofPattern("HH:mm")) } ?: plan?.let {
+                        "%02d:%02d".format(it.plannedStartMinutes / 60, it.plannedStartMinutes % 60) } ?: "—"
+                    Text(time, fontSize = 40.sp, fontWeight = FontWeight.Black)
+                    Text(warehouseLabel(plan?.warehouse ?: AppSettings(context).defaultWarehouse),
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -327,46 +344,58 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
         item {
             ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Заработок по обработанным трассам", style = MaterialTheme.typography.labelLarge)
-                    Text(formatKc(state.routeGrossHellers), style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${state.factualOrders} фактических заказов · чаевые ${formatKc(state.tipsHellers)}",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text("Итог учитывает трассы, бонусы / компенсации, штрафы, дизель и авансы.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-
-        item {
-            if (shift == null) {
-                ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Смена не начата", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                        val todayPlan = state.calendar.filter { it.date == LocalDate.now().toString() }.sortedBy { it.plannedStartMinutes }
-                        if (todayPlan.isEmpty()) {
-                            Text("На сегодня график не импортирован.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            Text("План на сегодня", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            todayPlan.forEach { entry ->
-                                Text(calendarEntryCompact(entry), color = calendarEntryColor(entry), fontWeight = FontWeight.SemiBold)
+                    val current = state.displayShift?.date == LocalDate.now().toString() || shift != null
+                    val rings = if (current) state.completedRings else 0
+                    val planned = if (current) state.displayShift?.plannedRings ?: 0 else
+                        state.calendar.filter { it.date == LocalDate.now().toString() }.sumOf { it.plannedRings }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Кольца за смену", fontWeight = FontWeight.SemiBold)
+                        Text("$rings / ${planned.takeIf { it > 0 } ?: "—"}", fontWeight = FontWeight.Bold)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        repeat(planned.coerceIn(1,20)) { i ->
+                            Box(Modifier.weight(1f).height(7.dp).background(
+                                if (i < rings) MaterialTheme.colorScheme.primary else Color(0xFF343940), RoundedCornerShape(3.dp)))
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        listOf("Начислено" to formatKc(if (current) state.routeGrossHellers else 0L),
+                            "Заказов" to (if (current) state.factualOrders else 0).toString(),
+                            "Чаевые" to formatKc(if (current) state.tipsHellers else 0L)).forEach { (name, value) ->
+                            Column {
+                                Text(value, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                                Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text("Всего ${todayPlan.sumOf { it.plannedRings }} колечек", fontWeight = FontWeight.Medium)
-                        }
-                        Text("Рабочее время начнётся только после входа в очередь.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        val morning = featureStore.pendingMorningOdometer(LocalDate.now())
-                        OutlinedButton(onClick = { odometerInput = morning?.let { "%.1f".format(Locale.US, it) }.orEmpty(); showMorningOdoDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text(if (morning == null) "Внести утренний спидометр" else "Утренний спидометр: %.1f км".format(morning))
-                        }
-                        Button(onClick = { odometerInput = ""; showQueueOdoDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Přihlásit se do fronty")
                         }
                     }
                 }
+            }
+        }
+        item {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = onFuel, modifier = Modifier.weight(1f).height(54.dp)) {
+                    Icon(Icons.Rounded.LocalGasStation,null)
+                    Text(" FuelFinder")
+                }
+                OutlinedButton(onClick = onCalendar, modifier = Modifier.weight(1f).height(54.dp)) {
+                    Icon(Icons.Rounded.CalendarMonth,null)
+                    Text(" График")
+                }
+            }
+        }
+        item {
+            if (shift == null) {
+                Text("Нажми при входе в очередь Rohlík", modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                Button(onClick = { vm.startShift() }, modifier = Modifier.fillMaxWidth().height(56.dp),
+                    shape = RoundedCornerShape(15.dp)) { Text("Встать в очередь", fontWeight = FontWeight.Bold) }
             } else {
-                ActiveShiftCard(state, onOpenScanner, onEditPlan = { planInput = (shift.plannedRings.takeIf { it > 0 } ?: 4).toString(); showPlanDialog = true }) {
+                ActiveShiftCard(state, onOpenScanner, openTrip, onEditPlan = {
+                    planInput = (shift.plannedRings.takeIf { it > 0 } ?: 4).toString()
+                    showPlanDialog = true
+                }) {
                     if (state.completedRings < shift.plannedRings) showPartialDialog = true
-                    else { pendingCloseComment = null; odometerInput = ""; showClosingOdoDialog = true }
+                    else vm.closeShift(null)
                 }
             }
         }
@@ -395,7 +424,7 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
             }
         }
 
-        if (state.activeRoutes.isNotEmpty()) {
+        if (state.activeRoutes.isNotEmpty() && (shift != null || state.displayShift?.date == LocalDate.now().toString())) {
             item { Text("Закрытые трассы", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
             items(state.routeSummaries, key = { it.route.id }) { summary -> RouteCard(summary, onClick = { selectedRouteId = summary.route.id }) }
         }
@@ -467,11 +496,9 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
                 Button(
                     enabled = partialComment.isNotBlank(),
                     onClick = {
-                        pendingCloseComment = partialComment.trim()
+                        vm.closeShift(partialComment.trim())
                         partialComment = ""
                         showPartialDialog = false
-                        odometerInput = ""
-                        showClosingOdoDialog = true
                     }
                 ) { Text("Закрыть смену") }
             },
@@ -479,51 +506,10 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
         )
     }
 
-    if (showMorningOdoDialog) {
-        OdometerDialog(
-            title = "Утренний спидометр",
-            value = odometerInput,
-            onValue = { odometerInput = it },
-            onDismiss = { showMorningOdoDialog = false },
-            onConfirm = { km -> featureStore.setPendingMorningOdometer(LocalDate.now(), km); showMorningOdoDialog = false }
-        )
-    }
-    if (showQueueOdoDialog) {
-        OdometerDialog(
-            title = "Спидометр при входе в очередь",
-            value = odometerInput,
-            onValue = { odometerInput = it },
-            onDismiss = { showQueueOdoDialog = false },
-            onConfirm = { km ->
-                scope.launch {
-                    runCatching {
-                        val id = repo.startShift(LocalDate.now())
-                        featureStore.consumePendingMorningOdometer(LocalDate.now())?.let { featureStore.setMorningOdometer(id, it) }
-                        featureStore.setQueueOdometer(id, km)
-                    }.onFailure { /* ViewModel/Room will surface operational errors elsewhere. */ }
-                    showQueueOdoDialog = false
-                }
-            }
-        )
-    }
-    if (showClosingOdoDialog && shift != null) {
-        OdometerDialog(
-            title = "Спидометр при закрытии смены",
-            value = odometerInput,
-            onValue = { odometerInput = it },
-            onDismiss = { showClosingOdoDialog = false },
-            onConfirm = { km ->
-                featureStore.setClosingOdometer(shift.id, km)
-                vm.closeShift(pendingCloseComment)
-                pendingCloseComment = null
-                showClosingOdoDialog = false
-            }
-        )
-    }
 }
 
 @Composable
-private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, onEditPlan: () -> Unit, onClose: () -> Unit) {
+private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openTrip: Boolean, onEditPlan: () -> Unit, onClose: () -> Unit) {
     val shift = state.activeShift ?: return
     val start = shift.startedAt?.let {
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -548,8 +534,8 @@ private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, onEdi
                 Text("План смены ещё не импортирован из календаря.", color = MaterialTheme.colorScheme.tertiary)
                 OutlinedButton(onClick = onEditPlan, modifier = Modifier.fillMaxWidth()) { Text("Задать план вручную") }
             }
-            Button(onClick = onOpenScanner, modifier = Modifier.fillMaxWidth()) { Text("Добавить закрытую трассу") }
-            OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Закрыть текущую смену") }
+            Button(onClick = onOpenScanner, modifier = Modifier.fillMaxWidth()) { Text(if (openTrip) "Вернуться к трассе" else "Новая трасса после загрузки") }
+            if (!openTrip) OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Закрыть смену") }
         }
     }
 }
@@ -572,7 +558,7 @@ private fun RouteCard(summary: RouteUiSummary, onClick: () -> Unit) {
                 if (summary.clients > 0) Text(formatKc(summary.grossHellers), fontWeight = FontWeight.Bold)
             }
             if (summary.clients == 0) {
-                Text("Заказники ещё не обработаны · по сообщению: ${route.reportedOrderCount ?: "?"} заказов", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Заказы ещё не обработаны · план ${route.reportedOrderCount ?: "?"} заказов", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Text("${summary.clients} клиентов → ${summary.factualOrders} фактических заказов", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (summary.mergedGroups > 0) Text("🔗 Объединённых групп: ${summary.mergedGroups}", color = MaterialTheme.colorScheme.primary)
@@ -601,7 +587,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
     var mileageInput by remember { mutableStateOf(featureStore.routeKm(summary.route.id)?.let { "%.1f".format(Locale.US, it) }.orEmpty()) }
     var mileageRevision by remember { mutableIntStateOf(0) }
 
-    val groupsById = activeGroups.associateBy { it.id }
+    val repeated = customers.map { it.normalizedAddress }.filter { it.isNotBlank() }.groupingBy { it }.eachCount()
     val mergedRows = customers.filter { it.mergeGroupId != null }.groupBy { it.mergeGroupId!! }
     val standalone = customers.filter { it.mergeGroupId == null }
 
@@ -623,7 +609,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Фактических заказов: ${summary.factualOrders}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text("Клиентов: ${summary.clients}")
-                    Text("Объединённых групп: ${summary.mergedGroups}")
+                    if (summary.mergedGroups > 0) Text("Архивных объединений  ·  ${summary.mergedGroups}")
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     Text("Базовая оплата: ${formatKc(summary.baseHellers)}")
                     if (summary.regionBonusHellers != 0L) Text("Region: ${formatSignedKc(summary.regionBonusHellers)}")
@@ -711,6 +697,8 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
         item { Text("Клиенты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
             items(standalone, key = { "order-${it.orderId}" }) { row ->
                 ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
+                    if ((repeated[row.normalizedAddress] ?: 0) > 1)
+                        Text("Один адрес · отдельная ставка", Modifier.padding(start = 14.dp, top = 10.dp), color = Color(0xFF92C2FF))
                     CustomerLine(
                         row,
                         modifier = Modifier.padding(14.dp),
@@ -748,7 +736,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                 scope.launch {
                     runCatching { repo.updateCustomerOrder(row.orderId, first, last, address, packages, tipHellers) }
                         .onSuccess {
-                            actionMessage = "✓ Клиент сохранён. Объединения и сумма трассы пересчитаны."
+                            actionMessage = "✓ Изменения сохранены."
                             editingRow = null
                         }
                         .onFailure { actionMessage = "Не удалось сохранить клиента: ${it.message}" }
@@ -1494,7 +1482,7 @@ private fun StatsScreen(repo: CourierRepository) {
                         Text("Финансы за выбранный период", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Трассы ${formatKc(money.routeGross.hellers)}")
                         Text("Бонусы / компенсации ${formatSignedKc(money.bonuses.hellers)}")
-                        Text("Штрафы −${formatKc(money.penalties.hellers)} · дизель −${formatKc(money.diesel.hellers)}")
+                        Text("Штрафы −${formatKc(money.penalties.hellers)}")
                         HorizontalDivider()
                         Text("Начислено: ${formatKc(money.accrued.hellers)}", fontWeight = FontWeight.SemiBold)
                         Text("Чистый заработок: ${formatKc(money.net.hellers)}", fontWeight = FontWeight.SemiBold)
@@ -1654,7 +1642,7 @@ private fun DeveloperRequiredDialog(onDismiss: () -> Unit, onGo: () -> Unit) {
     )
 }
 
-private enum class MorePage { MENU, ACCOUNT, CONTROL, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, FUEL, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
+private enum class MorePage { MENU, ACCOUNT, CONTROL, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
 private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, forceDeveloperAuth: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onDeveloperAuthConsumed: () -> Unit, onStartTutorial: () -> Unit) {
@@ -1671,7 +1659,7 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
         MorePage.BONUSES -> FinancialEntriesScreen(repo, FinancialType.BONUS, "Бонусы / компенсации", onBack = { page = MorePage.MENU })
         MorePage.PENALTIES -> FinancialEntriesScreen(repo, FinancialType.PENALTY, "Штрафы", onBack = { page = MorePage.MENU })
         MorePage.ADVANCES -> AdvancesScreen(repo, onBack = { page = MorePage.MENU })
-        MorePage.FUEL -> FuelScreen(repo, onBack = { page = MorePage.MENU })
+        MorePage.DAILY -> ScannerScreen(repo)
         MorePage.SALARY -> SalaryScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.GOALS -> GoalsScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.BACKUPS -> BackupsScreen(onBack = { page = MorePage.MENU })
@@ -1687,7 +1675,7 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
                 onShifts = { page = MorePage.SHIFTS },
                 onBonuses = { page = MorePage.BONUSES },
                 onPenalties = { page = MorePage.PENALTIES },
-                onFuel = { page = MorePage.FUEL },
+                onDaily = { page = MorePage.DAILY },
                 onAdvances = { page = MorePage.ADVANCES },
                 onSalary = { page = MorePage.SALARY },
                 onGoals = { page = MorePage.GOALS },
@@ -1993,81 +1981,6 @@ private fun AdvanceDialog(existing: AdvanceEntity?, onDismiss: () -> Unit, onSav
         confirmButton = { Button(enabled = parsedAmount != null && parsedAmount > 0 && parsedDate != null, onClick = { onSave(parsedAmount!!, parsedDate!!, comment.ifBlank { null }) }) { Text("Сохранить") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
     )
-}
-
-@Composable
-private fun FuelScreen(repo: CourierRepository, onBack: () -> Unit) {
-    val context = LocalContext.current
-    val settings = remember { AppSettings(context) }
-    val featureStore = remember { KurierXFeatureStore(context) }
-    val shifts by repo.dao.observeShifts().collectAsState(initial = emptyList())
-    val routes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
-    val scope = rememberCoroutineScope()
-    var month by remember { mutableStateOf(YearMonth.now().toString()) }
-    var consumption by remember { mutableStateOf(settings.fuelConsumptionLPer100Km.toString()) }
-    var price by remember { mutableStateOf(settings.lastDieselPriceKc.takeIf { it > 0 }?.toString().orEmpty()) }
-    var feedback by remember { mutableStateOf<String?>(null) }
-
-    val ym = runCatching { YearMonth.parse(month) }.getOrNull()
-    val monthShifts = if (ym == null) emptyList() else shifts.filter { runCatching { YearMonth.from(LocalDate.parse(it.date)) == ym }.getOrDefault(false) }
-    val routeByShift = routes.groupBy { it.shiftId }
-    val breakdowns = monthShifts.map { shift ->
-        val sr = routeByShift[shift.id].orEmpty()
-        val wh = sr.firstOrNull()?.warehouse ?: settings.defaultWarehouse
-        val expectedRoundTrip = settings.warehouseDistanceKm(wh)?.times(2.0)
-        featureStore.mileageBreakdown(shift.id, sr.map { it.id }, expectedRoundTrip)
-    }
-    val totalActual = breakdowns.mapNotNull { it.totalActualKm }.sum()
-    val totalRoutes = breakdowns.sumOf { it.routeKm }
-    val totalCommute = breakdowns.mapNotNull { it.homeWorkHomeKm }.sum()
-    val totalOutside = breakdowns.mapNotNull { it.outsideRouteKm }.sum()
-    val cons = consumption.replace(',','.').toDoubleOrNull()?.takeIf { it > 0 }
-    val dieselPrice = price.replace(',','.').toDoubleOrNull()?.takeIf { it >= 0 }
-    val liters = if (cons != null) totalActual * cons / 100.0 else null
-    val cost = if (liters != null && dieselPrice != null) liters * dieselPrice else null
-
-    LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { AppBackHeader("Дизель", "Фактический пробег и автоматический перерасчёт", onBack) }
-        item {
-            ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(month, { month = it.take(7) }, label = { Text("Месяц YYYY-MM") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(consumption, { consumption = it.filter { ch -> ch.isDigit() || ch==',' || ch=='.' }.take(6) }, label={Text("Расход, л/100 км")}, singleLine=true, modifier=Modifier.fillMaxWidth())
-                    OutlinedTextField(price, { price = it.filter { ch -> ch.isDigit() || ch==',' || ch=='.' }.take(8) }, label={Text("Цена дизеля, Kč/л")}, singleLine=true, modifier=Modifier.fillMaxWidth())
-                    HorizontalDivider()
-                    SalaryStatLine("Километраж трасс", "%.1f км".format(totalRoutes))
-                    SalaryStatLine("Дорога дом → работа → дом", "%.1f км".format(totalCommute))
-                    SalaryStatLine("Перерасход мимо трасс", "%.1f км".format(totalOutside))
-                    SalaryStatLine("Общий фактический пробег", "%.1f км".format(totalActual), true)
-                    SalaryStatLine("Рассчитанные литры", liters?.let { "%.2f л".format(it) } ?: "—")
-                    SalaryStatLine("Стоимость дизеля", cost?.let { "%.2f Kč".format(it) } ?: "—", true)
-                    Text("Формула: литры = км × расход / 100; стоимость = литры × цена. Дорога дом–работа учитывается отдельно и не попадает в перерасход.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(enabled = ym != null && cons != null && dieselPrice != null && cost != null, modifier=Modifier.fillMaxWidth(), onClick={
-                        settings.fuelConsumptionLPer100Km = cons!!
-                        settings.lastDieselPriceKc = dieselPrice!!
-                        scope.launch {
-                            runCatching { repo.setFuelExpense(ym!!, (cost!! * 100).toLong()) }
-                                .onSuccess { feedback="✓ Расчёт сохранён и связан со статистикой" }
-                                .onFailure { feedback=it.message }
-                        }
-                    }) { Text("Сохранить рассчитанный расход") }
-                    feedback?.let { Text(it, color=if(it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
-                }
-            }
-        }
-        if (monthShifts.isEmpty()) item { Text("За выбранный месяц смены не найдены.", color=MaterialTheme.colorScheme.onSurfaceVariant) }
-        else items(monthShifts, key={it.id}) { shift ->
-            val sr = routeByShift[shift.id].orEmpty()
-            val wh = sr.firstOrNull()?.warehouse ?: settings.defaultWarehouse
-            val b = featureStore.mileageBreakdown(shift.id, sr.map { it.id }, settings.warehouseDistanceKm(wh)?.times(2.0))
-            ElevatedCard(Modifier.fillMaxWidth(), shape=RoundedCornerShape(16.dp)) {
-                Column(Modifier.padding(12.dp), verticalArrangement=Arrangement.spacedBy(3.dp)) {
-                    Text(formatDate(shift.date), fontWeight=FontWeight.SemiBold)
-                    Text("Трассы %.1f км · дом↔работа %s · вне трасс %s · факт %s".format(b.routeKm, b.homeWorkHomeKm?.let { "%.1f км".format(it) } ?: "—", b.outsideRouteKm?.let { "%.1f км".format(it) } ?: "—", b.totalActualKm?.let { "%.1f км".format(it) } ?: "—"), style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
 }
 
 private data class SalaryMonthUi(
@@ -2857,9 +2770,9 @@ private fun SettingsScreen(onBack: () -> Unit) {
     var provider by remember { mutableStateOf(settings.mapProvider) }
     var defaultWarehouse by remember { mutableStateOf(settings.defaultWarehouse) }
     var homeAddress by remember { mutableStateOf(settings.homeAddress) }
-    var consumption by remember { mutableStateOf(settings.fuelConsumptionLPer100Km.toString()) }
     var homeMessage by remember { mutableStateOf<String?>(null) }
-    var fuelMessage by remember { mutableStateOf<String?>(null) }
+    var loadingDistance by remember { mutableStateOf(false) }
+    var showLaunch by remember { mutableStateOf(settings.showLaunch) }
     val fuelEstimator = remember { cz.courierledger.fuel.FuelEstimator(context) }
     var indexInfo by remember { mutableStateOf(streetIndex.info()) }
     var syncing by remember { mutableStateOf(false) }
@@ -2888,15 +2801,41 @@ private fun SettingsScreen(onBack: () -> Unit) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text("Дом и автоматический дизель",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
-                    OutlinedTextField(homeAddress,{homeAddress=it.take(180)},label={Text("Адрес проживания")},modifier=Modifier.fillMaxWidth())
-                    OutlinedTextField(consumption,{consumption=it.filter{ch->ch.isDigit()||ch=='.'||ch==','}.take(5)},label={Text("Расход автомобиля, л/100 км")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                    Button(modifier=Modifier.fillMaxWidth(),onClick={scope.launch{homeMessage="Проверяю RÚIAN и расстояния…";runCatching{withContext(Dispatchers.IO){val c=consumption.replace(',','.').toDoubleOrNull()?:error("Укажи расход");settings.fuelConsumptionLPer100Km=c;val check=fuelEstimator.validateAndGeocodeHome(homeAddress);if(check.validStreet==false) error("Улица не найдена в RÚIAN");val lat=check.lat?:error(check.message);val lon=check.lon?:error(check.message);settings.homeAddress=homeAddress.trim();settings.homeLat=lat;settings.homeLon=lon;val d=fuelEstimator.refreshDistances(lat,lon);require(d.isNotEmpty()){"Адрес сохранён, но маршрутные расстояния пока не получены"};d}}.onSuccess{d->homeMessage="✓ Адрес сохранён · "+d.entries.joinToString(" · "){"${warehouseLabel(it.key)} %.1f км".format(it.value)}}.onFailure{homeMessage=it.message}}}){Text("Проверить адрес и расстояния")}
-                    OutlinedButton(modifier=Modifier.fillMaxWidth(),onClick={scope.launch{fuelMessage="Получаю цену дизеля с ČEPRO…";runCatching{withContext(Dispatchers.IO){fuelEstimator.refreshOfficialDieselPrice() ?: error("Официальная страница ČEPRO сейчас не отдала цены. Оставлена последняя известная цена.")}}.onSuccess{fuelMessage="✓ Средняя цена дизеля: %.2f Kč/л".format(it)}.onFailure{fuelMessage=it.message}}}){Text("Обновить цену ČEPRO")}
-                    val cached=settings.lastDieselPriceKc
-                    Text(if(cached>0)"Последняя известная цена: %.2f Kč/л".format(cached) else "Цена ещё не получена. Пока используется ручной расход из меню Дизель.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    homeMessage?.let{Text(it,color=if(it.startsWith("✓"))MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)}
-                    fuelMessage?.let{Text(it,color=if(it.startsWith("✓"))MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)}
+                    Text("Дом и склад",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+                    OutlinedTextField(homeAddress,{ homeAddress=it.take(180); homeMessage=null },
+                        label={Text("Домашний адрес")},modifier=Modifier.fillMaxWidth(), enabled = !loadingDistance)
+                    if (homeAddress.trim() == settings.homeAddress) {
+                        settings.warehouseDistanceKm(defaultWarehouse)?.let {
+                            Text("В одну сторону  %.1f км  ·  Туда и обратно  %.1f км".format(it, it*2))
+                        }
+                    }
+                    Text("Сохраняем путь от дома до склада. Для расчёта передаём координаты в OSRM.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(enabled = !loadingDistance && homeAddress.isNotBlank(), modifier=Modifier.fillMaxWidth(),onClick={
+                        val requested = homeAddress.trim()
+                        loadingDistance = true
+                        scope.launch {
+                            homeMessage = "Рассчитываю расстояние…"
+                            runCatching { withContext(Dispatchers.IO) {
+                                val check = fuelEstimator.validateAndGeocodeHome(requested)
+                                val lat = check.lat ?: error("Проверь адрес и подключение к интернету")
+                                val lon = check.lon ?: error("Не удалось определить долготу")
+                                val distances = fuelEstimator.refreshDistances(lat,lon)
+                                require(distances.isNotEmpty()) { "Не удалось построить маршрут. Попробуй позже." }
+                                settings.saveHome(requested,lat,lon,distances)
+                                distances
+                            } }.onSuccess { distances ->
+                                homeMessage = if (defaultWarehouse in distances) "✓ Адрес сохранён"
+                                    else "Для выбранного склада пока нет маршрута"
+                            }.onFailure { homeMessage = it.message }
+                            loadingDistance = false
+                        }
+                    }) { Text("Сохранить и рассчитать") }
+                    homeMessage?.let { Text(it) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Заставка при запуске", Modifier.weight(1f))
+                        Switch(showLaunch, {showLaunch = it; settings.showLaunch = it})
+                    }
                 }
             }
         }
@@ -3098,35 +3037,6 @@ private fun normalizeFinanceDate(raw: String?): String? {
 }
 
 @Composable
-private fun OdometerDialog(
-    title: String,
-    value: String,
-    onValue: (String) -> Unit,
-    onDismiss: () -> Unit,
-    onConfirm: (Double) -> Unit
-) {
-    val parsed = value.replace(',', '.').toDoubleOrNull()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Укажи текущее значение одометра. Оно используется только для расчёта фактического пробега.")
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }.take(10)) },
-                    label = { Text("Показание, км") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = { Button(enabled = parsed != null && parsed >= 0, onClick = { onConfirm(parsed!!) }) { Text("Подтвердить") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
-    )
-}
-
-@Composable
 private fun MileageInputDialog(
     title: String,
     value: String,
@@ -3195,17 +3105,11 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
 }
 
 private val tutorialSteps = listOf(
-    "Главная" to "Здесь начинается и закрывается смена, виден текущий заработок и список закрытых трасс.",
-    "Зарплата" to "KurierX складывает доход по трассам, бонусы и компенсации, вычитает штрафы, дизель и авансы.",
-    "Трассы" to "Нажми «Добавить закрытую трассу», проверь OCR, выбери тип трассы и склад. После сохранения можно добавить клиентов и километраж.",
-    "Заказы и точка отсчёта" to "Первый подтверждённый скрин накопительной статистики становится точкой отсчёта. Например 10 000 → 10 127 означает 127 новых заказов.",
-    "OCR" to "Сканер ничего финансового не сохраняет автоматически. После распознавания проверь карточки и только потом нажми «Добавить / Подтвердить».",
-    "Штрафы и бонусы" to "Можно выбрать несколько полных скриншотов сразу. Подозрительные дубликаты приложение покажет перед сохранением.",
-    "Километраж" to "У каждой трассы свой километраж. После первого сохранения обычный режим только показывает значение; изменение закрытой трассы доступно через Developer Mode.",
-    "Спидометр" to "До очереди можно внести утреннее показание. При входе в очередь и закрытии смены приложение отдельно запрашивает одометр.",
-    "Дизель" to "Фактический пробег делится на трассы, дом↔работа и километраж вне трасс. Литры = км × расход / 100, стоимость = литры × цена дизеля.",
-    "Статистика и настройки" to "Статистика, зарплата, дизель, клиенты и прочие разделы находятся во вкладке «Ещё». Домашний адрес и расход автомобиля — в Настройках.",
-    "Developer Mode" to "Расширенный режим защищён PIN/биометрией и нужен для критических изменений: точки отсчёта, тарифов, закрытых трасс и служебных параметров."
+    "Смена" to "Нажми «Встать в очередь» в момент входа в очередь Rohlík. График открывается по значку календаря.",
+    "Новая трасса" to "После загрузки считай Zbýv. zakázek. Выбери тип трассы и плавно пролистай весь список перед камерой.",
+    "FuelFinder" to "Найди АЗС рядом или по пути. Во время трассы выбери доставку и нажми «АЗС по пути».",
+    "Возврат" to "Открой активную трассу и сверь её с Historie zakázek. Каждую доставку на один адрес считаем отдельно.",
+    "Сверка" to "После суточного обновления зайди в «Ещё» и открой «Сверка с Rohlík». Показания сравниваются с предыдущим снимком."
 )
 
 @Composable

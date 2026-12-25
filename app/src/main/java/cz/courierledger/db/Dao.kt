@@ -32,6 +32,14 @@ data class RouteCustomerRow(
 
 @Dao
 interface CourierDao {
+    @Query("SELECT * FROM trip_drafts WHERE shiftId = :shiftId")
+    fun watchDraft(shiftId: Long): Flow<TripDraft?>
+    @Query("SELECT * FROM trip_drafts WHERE shiftId = :shiftId")
+    suspend fun draft(shiftId: Long): TripDraft?
+    @Insert suspend fun insertDraft(row: TripDraft)
+    @Query("DELETE FROM trip_drafts WHERE shiftId = :shiftId AND token = :token")
+    suspend fun clearDraft(shiftId: Long, token: String): Int
+
     @Insert suspend fun insertCalendar(v: CalendarEntryEntity): Long
     @Insert suspend fun insertCalendars(v: List<CalendarEntryEntity>): List<Long>
     @Update suspend fun updateCalendar(v: CalendarEntryEntity)

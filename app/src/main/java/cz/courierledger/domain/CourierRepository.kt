@@ -2,7 +2,6 @@ package cz.courierledger.domain
 
 import androidx.room.withTransaction
 import android.content.Context
-import cz.courierledger.fuel.FuelEstimator
 import cz.courierledger.settings.AppSettings
 import cz.courierledger.db.*
 import kotlinx.coroutines.flow.Flow
@@ -15,8 +14,8 @@ import java.time.YearMonth
 
 class CourierRepository(private val db: AppDatabase, private val context: Context) {
     private val settings = AppSettings(context)
-    private val fuelEstimator = FuelEstimator(context)
     val dao = db.courierDao()
+    val trips = cz.courierledger.trips.TripStore(db)
     val activeShift: Flow<ShiftEntity?> = dao.observeActiveShift()
     val calendar: Flow<List<CalendarEntryEntity>> = dao.observeCalendar()
     val notifications: Flow<List<AppNotificationEntity>> = dao.observeNotifications()
@@ -111,6 +110,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     suspend fun closeShift(shiftId: Long, comment: String?): ReconciliationResult = db.withTransaction {
         val shift = dao.activeShift() ?: error("No active shift")
         require(shift.id == shiftId)
+        require(dao.draft(shiftId) == null) { "Сначала заверши активную трассу" }
         val check = ReconciliationEngine(dao).checkShift(shift)
         val rings = dao.routesForShift(shiftId).sumOf { EarningsCalculator.rings(it.routeType) }
         val partial = rings < shift.plannedRings
@@ -247,7 +247,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         require(packages >= 0) { "Количество пакетов не может быть отрицательным" }
         require(tipHellers >= 0) { "Чаевые не могут быть отрицательными" }
 
-        val routeId = db.withTransaction {
+        db.withTransaction {
             val order = dao.order(orderId) ?: error("Заказ #$orderId не найден")
             require(order.deletedAt == null) { "Заказ уже удалён" }
             require(dao.activeRoute(order.routeId) != null) { "Трасса удалена или относится к удалённой смене" }
@@ -295,9 +295,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
                     source = DataSource.USER_CORRECTION
                 )
             )
-            order.routeId
         }
-        MergeEngine(db).mergeExactAddresses(routeId)
         touchData()
     }
 
@@ -376,26 +374,9 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         dao.audit(AuditLogEntity(action="SHIFT_TIME_EDIT",entityType="Shift",entityId=shiftId.toString(),oldValue="${shift.startedAt}..${shift.endedAt}",newValue="$startedAt..$endedAt",source=DataSource.USER_CORRECTION))
     }
 
-    suspend fun autoFuelEstimate(month:YearMonth): cz.courierledger.fuel.FuelEstimate? {
-        val existing=dao.fuel(month.toString())
-        if(existing?.source==DataSource.USER_CORRECTION) return null
-        val from=month.atDay(1).toString(); val to=month.atEndOfMonth().toString()
-        val shifts=dao.observeShifts().first().filter { it.date in from..to }.associateBy { it.date }
-        val calendar=dao.calendarBetween(from,to).groupBy { it.date }
-        val workDates=(shifts.keys+calendar.keys).distinct().sorted()
-        val warehouses=workDates.map { date ->
-            shifts[date]?.let { dao.routesForShift(it.id).firstOrNull()?.warehouse }
-                ?: calendar[date]?.minByOrNull { it.plannedStartMinutes }?.warehouse
-                ?: settings.defaultWarehouse
-        }
-        return fuelEstimator.estimate(warehouses)
-    }
-
-    private suspend fun effectiveMonthlyFuel(month:YearMonth):Long {
-        val manual=dao.fuel(month.toString())
-        if(manual!=null) return manual.amountHellers
-        return autoFuelEstimate(month)?.amountHellers ?: 350_000L
-    }
+    // Retain explicit entries from earlier releases. No synthetic fuel charge.
+    private suspend fun effectiveMonthlyFuel(month: YearMonth): Long =
+        dao.fuel(month.toString())?.amountHellers ?: 0L
 
     suspend fun periodStatistics(from: LocalDate?, to: LocalDate?): PeriodStatistics {
         val histories = shiftHistorySummaries().filter { summary ->
@@ -424,6 +405,11 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     suspend fun saveStatisticsSnapshot(cumulativeOrders: Int, cumulativeTipsHellers: Long?, rawText: String, photoId: Long?): StatisticsSnapshotComparison = db.withTransaction {
         require(cumulativeOrders >= 0) { "Количество заказов не может быть отрицательным" }
         require(cumulativeTipsHellers == null || cumulativeTipsHellers >= 0) { "Чаевые не могут быть отрицательными" }
+        val zone = java.time.ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        require(dao.latestSnapshots().none {
+            java.time.Instant.ofEpochMilli(it.capturedAt).atZone(zone).toLocalDate() == today
+        }) { "Суточная статистика уже сохранена. Следующая сверка после обновления завтра." }
         val current = StatisticsSnapshotEntity(
             capturedAt = System.currentTimeMillis(),
             cumulativeOrders = cumulativeOrders,
@@ -499,29 +485,6 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         }
     }
 
-    suspend fun mergeExactAddresses(routeId: Long): Int {
-        val merged = MergeEngine(db).mergeExactAddresses(routeId)
-        refreshLowOrderBonusReminder(routeId)
-        return merged
-    }
-
-    private suspend fun refreshLowOrderBonusReminder(routeId: Long) = db.withTransaction {
-        val route = dao.route(routeId) ?: return@withTransaction
-        if (route.deletedAt != null) return@withTransaction
-        val raw = dao.rawOrderCount(routeId)
-        val factual = dao.factualOrderCount(routeId)
-        val qualifies = raw >= 8 && factual <= 4 && factual * 10 <= raw * 4
-        if (!qualifies) return@withTransaction
-        if (dao.activeNotificationFor("LOW_ORDER_BONUS", "Route", routeId) == null) {
-            dao.insertNotification(AppNotificationEntity(
-                kind = "LOW_ORDER_BONUS",
-                title = "Возможен бонус / компенсация",
-                message = "Трасса #$routeId: исходных заказов $raw, фактических $factual. Проверь с координатором; деньги автоматически не начисляются.",
-                linkedEntityType = "Route", linkedEntityId = routeId
-            ))
-        }
-    }
-
     suspend fun dismissNotification(id: Long) = dao.dismissNotification(id)
 
     suspend fun restoreRouteFromTrash(route: RouteEntity) {
@@ -543,7 +506,6 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
             dao.restoreOrder(order.id,deletedAt)
             dao.audit(AuditLogEntity(action="ORDER_RESTORE",entityType="Order",entityId=order.id.toString(),oldValue="deletedAt=$deletedAt",newValue="active",source=DataSource.USER_CORRECTION))
         }
-        MergeEngine(db).mergeExactAddresses(order.routeId)
         touchData()
     }
 

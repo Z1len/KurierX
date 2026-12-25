@@ -36,22 +36,12 @@ class ReconciliationEngine(private val dao: CourierDao) {
                 items += CheckItem(
                     reported == raw,
                     "Количество в трассе #${route.id}",
-                    "Сообщение о трассе: $reported, карточек заказников: $raw"
+                    "План Zbýv. zakázek $reported, выполнено $raw"
                 )
             }
         }
 
-        val snapshots = dao.latestSnapshots().sortedBy { it.capturedAt }
-        if (snapshots.size == 2) {
-            val delta = snapshots[1].cumulativeOrders - snapshots[0].cumulativeOrders
-            val routeOrders = routes.sumOf { dao.factualOrderCount(it.id) }
-            items += CheckItem(
-                delta == routeOrders,
-                "Статистика курьера",
-                "Прирост $delta, фактических заказов по трассам $routeOrders"
-            )
-        }
-
+        // Daily totals are checked by saveStatisticsSnapshot after the daily refresh.
         return ReconciliationResult(items)
     }
 }

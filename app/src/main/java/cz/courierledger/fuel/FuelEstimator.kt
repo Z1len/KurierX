@@ -45,7 +45,6 @@ class FuelEstimator(private val context: Context) {
         return Warehouses.addresses.mapNotNull { (wh,address) ->
             val w=runCatching { geocoder.getFromLocationName(address,1)?.firstOrNull() }.getOrNull() ?: return@mapNotNull null
             val km=routeKm(homeLat,homeLon,w.latitude,w.longitude) ?: return@mapNotNull null
-            settings.setWarehouseDistanceKm(wh,km)
             wh to km
         }.toMap()
     }
@@ -57,7 +56,8 @@ class FuelEstimator(private val context: Context) {
         return try {
             if(c.responseCode !in 200..299) return null
             val text=c.inputStream.bufferedReader().readText()
-            Regex("\\\"distance\\\"\\s*:\\s*([0-9.]+)").find(text)?.groupValues?.get(1)?.toDoubleOrNull()?.div(1000.0)
+            org.json.JSONObject(text).optJSONArray("routes")?.optJSONObject(0)
+                ?.optDouble("distance")?.takeIf { it.isFinite() && it >= 0.0 }?.div(1000.0)
         } finally { c.disconnect() }
     }
 

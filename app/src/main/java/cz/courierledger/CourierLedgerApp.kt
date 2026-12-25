@@ -38,9 +38,6 @@ class CourierLedgerApp : Application() {
             "ruian_streets_monthly", ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<RuianSyncWorker>(30, TimeUnit.DAYS).setConstraints(network).build()
         )
-        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
-            "cepro_diesel_price_daily", ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<cz.courierledger.fuel.FuelPriceWorker>(24, TimeUnit.HOURS).setConstraints(network).build()
-        )
+        WorkManager.getInstance(this).cancelUniqueWork("cepro_diesel_price_daily")
     }
 }

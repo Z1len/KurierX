@@ -135,3 +135,17 @@ data class AuditLogEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val
 
 @Entity(tableName = "app_notifications", indices=[Index("active"), Index("createdAt")])
 data class AppNotificationEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val kind: String, val title: String, val message: String, val createdAt: Long = System.currentTimeMillis(), val active: Boolean = true, val linkedEntityType: String? = null, val linkedEntityId: Long? = null)
+
+@Entity(tableName = "trip_drafts", foreignKeys = [ForeignKey(
+    entity = ShiftEntity::class, parentColumns = ["id"], childColumns = ["shiftId"],
+    onDelete = ForeignKey.CASCADE
+)])
+data class TripDraft(
+    @PrimaryKey val shiftId: Long,
+    val token: String,
+    val routeType: RouteType,
+    val warehouse: Warehouse,
+    val expected: Int,
+    val startedAt: Long,
+    val stopsJson: String
+)

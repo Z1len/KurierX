@@ -15,8 +15,8 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         OrderEntity::class, MergeGroupEntity::class, StatisticsSnapshotEntity::class, FinancialEntryEntity::class,
         AdvanceEntity::class, FuelExpenseEntity::class, RateRuleEntity::class, SalaryPaymentEntity::class,
         GoalEntity::class, SourcePhotoEntity::class, OcrResultEntity::class, AuditLogEntity::class,
-        AppNotificationEntity::class],
-    version = 2,
+        AppNotificationEntity::class, TripDraft::class],
+    version = 3,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -30,6 +30,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""CREATE TABLE IF NOT EXISTS trip_drafts (
+                    shiftId INTEGER NOT NULL PRIMARY KEY, token TEXT NOT NULL, routeType TEXT NOT NULL,
+                    warehouse TEXT NOT NULL, expected INTEGER NOT NULL, startedAt INTEGER NOT NULL,
+                    stopsJson TEXT NOT NULL, FOREIGN KEY(shiftId) REFERENCES shifts(id)
+                    ON UPDATE NO ACTION ON DELETE CASCADE
+                )""")
+            }
+        }
+
         @Volatile private var instance: AppDatabase? = null
         fun get(context: Context, keys: DatabaseKeyManager): AppDatabase = instance ?: synchronized(this) {
             instance ?: run {
@@ -37,7 +48,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val factory = SupportOpenHelperFactory(keys.getOrCreateDatabasePassphrase())
                 Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "courier-ledger.db")
                     .openHelperFactory(factory)
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

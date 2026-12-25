@@ -29,17 +29,14 @@ object OcrParsers {
 
     fun route(text: String, baseConfidence: Double): RouteParse {
         val lower = text.lowercase()
-        val orders = Regex("(?:objedn[aá]v(?:ek|ky)|orders?)\\D{0,12}(\\d{1,3})", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex("\\b(\\d{1,3})\\s*(?:objedn[aá]vek|orders?)", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)?.toIntOrNull()
+        val orders = cz.courierledger.trips.RouteCheck.expected(text)
         val wh = when {
             "chrášť" in lower || "chrast" in lower -> Warehouse.CHRASTANY
             "počern" in lower || "pocern" in lower -> Warehouse.HORNI_POCERNICE
             "liboc" in lower || "libeň" in lower || "liben" in lower -> Warehouse.LIBOC
             else -> null
         }
-        val id = Regex("(?:trasa|route|tour|id)\\s*[:#]?\\s*([A-Z0-9_-]{3,})", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
-        val confidence = baseConfidence * listOf(orders, dateRegex.find(text), timeRegex.find(text)).count { it != null } / 3.0
-        return RouteParse(orders, dateRegex.find(text)?.value, timeRegex.find(text)?.value, wh, id, confidence.coerceIn(0.0, 1.0))
+        return RouteParse(orders, null, null, wh, null, if (orders == null) 0.0 else baseConfidence)
     }
 
     fun statistics(text: String, baseConfidence: Double): StatisticsParse {
@@ -502,7 +499,7 @@ object OcrParsers {
                 confidence = confidence.coerceIn(0.0, 1.0)
             )
         }
-        return out.distinctBy { Triple((it.firstName + " " + it.lastName).lowercase(), it.normalizedAddress, it.tipHellers to it.packages) }
+        return out
     }
 
     private fun parseRohlikHistory(text: String, baseConfidence: Double): List<CustomerParse> {
@@ -584,13 +581,7 @@ object OcrParsers {
             )
         }
 
-        return out.distinctBy {
-            Triple(
-                (it.firstName + " " + it.lastName).lowercase(),
-                it.normalizedAddress,
-                it.tipHellers to it.packages
-            )
-        }
+        return out
     }
 
     private fun parseCustomersGeneric(text: String, baseConfidence: Double): List<CustomerParse> {
@@ -618,7 +609,7 @@ object OcrParsers {
                 i = addressIndex + 1
             } else i++
         }
-        return results.distinctBy { Triple((it.firstName + " " + it.lastName).lowercase(), it.normalizedAddress, it.tipHellers to it.packages) }
+        return results
     }
 
     private fun extractLabeledMoney(lines: List<String>, vararg labels: String): Long? {
