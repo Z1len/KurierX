@@ -22,6 +22,7 @@ const collections={
 }
 const groups=['months','rings','records','reports','points']
 let data={},failed=[],api=null,view='home',f,visible,users,keys,addresses,pages={},ordersBy={},busy=false
+let aggregate='day'
 let mapView, toastTimer,idleTimer,lastActivity=Date.now(),exiting=false
 const timeZone='Europe/Prague'
 const today=(d=new Date())=>d.toLocaleDateString('sv-SE',{timeZone})
@@ -73,6 +74,9 @@ function modal(title,body,wide=false) {
   detail.scrollTop=0
 }
 detail.addEventListener('close',()=>{
+  // The dialog close event runs in a later animation frame. A different
+  // dialog may already own the same DOM node after a quick response.
+  if(detail.open || exiting)return
   mapView?.stop()
   mapView=null
   $('#dialogBody').replaceChildren()
@@ -143,7 +147,8 @@ function init() {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>${label}</button>`).join('')
   $('#period').innerHTML=['Сегодня','7 дней','Этот месяц','Все даты'].map((t,i)=>btn('period',t,i)).join('')+
     '<input aria-label="Выбрать месяц" id="month" type="month">'
-  $('#q').oninput=()=>{pages={};render()}
+  let searchTimer
+  $('#q').oninput=()=>{clearTimeout(searchTimer);pages={};searchTimer=setTimeout(render,90)}
   for(const key of ['uid','from','to']) $('#'+key).onchange=()=>{
     if(key!=='uid')$('#month').value=''
     pages={}
@@ -153,6 +158,7 @@ function init() {
 }
 function setMonth(v) {
   const [y,m]=v.split('-').map(Number)
+  if (v && (!Number.isInteger(y) || !Number.isInteger(m) || m<1 || m>12))return notify('Выбери месяц')
   $('#from').value=v?v+'-01':''
   $('#to').value=v?v+'-'+new Date(Date.UTC(y,m,0)).getUTCDate():''
   $('#month').value=v
@@ -189,6 +195,7 @@ function updateIndex() {
 }
 async function sync() {
   $('#stamp').textContent='Синхронизация…'
+  if(!users)$('#body').innerHTML=blank('Загружаем данные курьеров…')
   $('[data-act=sync]').disabled=true
   const next={},errors=[]
   const queue=Object.keys(collections)
@@ -249,6 +256,7 @@ function summary() {
 function daily() {
   const days=new Map()
   function day(date) {
+    if (aggregate==='month') date=date.slice(0,7)
     if(!days.has(date))days.set(date,{date,count:0,total:0,blocks:0,rings:0})
     return days.get(date)
   }
@@ -257,10 +265,12 @@ function daily() {
   for (const r of visible.rings)day(r.date).rings++
   if (!days.size) return box('Динамика',blank('Нет данных за выбранный период. Проверь фильтры и синхронизацию.'))
   const list=[...days.values()].sort(ordering.new[1]),sample=list.slice(0,31).reverse(), peak=Math.max(1,...sample.map(r=>r.count))
-  const chart=`<div class="chart">${sample.map(r=>`<button data-act="day" data-id="${h(r.date)}" title="${h(date(r.date))} · ${money(r.total)}" class="bar" style="height:${r.count/peak*80}%"><span>${r.count}</span></button>`).join('')}</div>
+  const chart=`<div class="chart">${sample.map(r=>`<button data-act="${aggregate}" data-id="${h(r.date)}" title="${h(date(r.date))} · ${money(r.total)}" class="bar" style="height:${r.count/peak*80}%"><span>${r.count}</span></button>`).join('')}</div>
     <div class="spread"><small>${h(date(sample[0].date))}</small><small>${h(date(sample.at(-1).date))}</small></div>`
-  return box('Заказы по дням',chart,badge('Последние '+sample.length+' дней с данными'))+
-    listing('day','По дням',list,['Дата','Блоки','Кольца','Заказы','Чаевые'],r=>[btn('day',date(r.date),r.date,'link'),r.blocks,r.rings,r.count,money(r.total)],['new','old','cash','count'])
+  const monthly=aggregate==='month'
+  const controls='<div class="row">'+btn('aggregate','Дни','day',monthly?'':'active')+btn('aggregate','Месяцы','month',monthly?'active':'')+'</div>'
+  return box('Динамика заказов',chart,controls)+
+    listing(aggregate,monthly?'По месяцам':'По дням',list,[monthly?'Месяц':'Дата','Блоки','Кольца','Заказы','Чаевые'],r=>[btn(aggregate,date(r.date),r.date,'link'),r.blocks,r.rings,r.count,money(r.total)],['new','old','cash','count'])
 }
 function people() {
   return listing('users','Курьеры',visible.people,['Курьер','Статус','Блоки','Кольца','Заказы','Чаевые','Доступ'],u=>[
@@ -274,7 +284,13 @@ function rings() {
   ],['new','old','cash','count'])
 }
 function orders() {
-  return listing('orders','Заказы',visible.orders,['Дата','Курьер','Клиент','Пакеты','Чаевые','Кольцо'],o=>[
+  const paid=visible.orders.filter(o=>Number.isSafeInteger(o.tipHellers))
+  const withTip=paid.filter(o=>o.tipHellers>0)
+  const amount=sum(paid,'tipHellers')
+  const average=paid.length?money(Math.round(amount/paid.length)):'—'
+  const biggest=paid.length?money(paid.reduce((max,o)=>Math.max(max,o.tipHellers),0)):'—'
+  const tips=paid.length?'<div class="row">'+badge('С чаевыми · '+withTip.length,'positive')+badge('Без чаевых · '+(paid.length-withTip.length))+badge('В среднем на заказ · '+average)+badge('Максимум · '+biggest,'orange')+'</div>':''
+  return tips+listing('orders','Заказы',visible.orders,['Дата','Курьер','Клиент','Пакеты','Чаевые','Кольцо'],o=>[
     h(date(o.date)),personLink(o.uid),`<b>${h(o.name || 'Без имени')}</b>${o.cargo?'<small>Карго '+h(o.cargo)+'</small>':''}${o.hash?btn('address',o.address,o.hash,'link'):'<small>'+h(o.address)+'</small>'}`,h(o.packages>0?o.packages:'?'),money(o.tipHellers),ringLink(o.ring)
   ],['new','old','cash','bags'])
 }
@@ -440,6 +456,10 @@ function render() {
   $('#period').hidden=!dated
   for(const el of $$('nav button'))el.classList.toggle('active',el.dataset.id===view)
   $('#page').textContent=sections[view][0]
+  const current=today()
+  const week=today(new Date(Date.parse(current+'T12:00Z')-6*86400000))
+  const active=f.to===current&&f.from===current?'0':f.to===current&&f.from===week?'1':$('#month').value===current.slice(0,7)?'2':!f.to&&!f.from?'3':''
+  for(const node of $$('#period button'))node.classList.toggle('active',node.dataset.id===active)
   const warnings=[]
   if(failed.length)warnings.push('Часть разделов недоступна. Итоги неполные. Проверь подключение и серверные права для разделов '+failed.map(k=>collections[k]).join(', ')+'.')
   if(dated && f.from && f.to && f.from>f.to)warnings.push('Начальная дата позже конечной.')
@@ -464,10 +484,13 @@ async function commit(task) {
   if(form)form.inert=true
   try {
     const value=await task()
-    detail.close()
+    if (exiting)return
+    // Keep the dialog open when swapping a creation form for its new key.
+    // Avoid a close/reopen race and reveal the key before refreshing tables.
+    if(value?.displayKey)reveal(value)
+    else detail.close()
     await sync()
-    if(value?.displayKey) reveal(value)
-    else notify('Сохранено')
+    if(!value?.displayKey && !exiting)notify('Сохранено')
   }catch(e){notify(describe(e))}
   finally {if(form)form.inert=false;busy=false}
 }
@@ -487,6 +510,10 @@ function act(action,id) {
       for(const field of ['uid','q','from','to','month'])$('#'+field).value=''
       pages={}
       return render()
+    case 'aggregate':aggregate=id;return render()
+    case 'month':
+      setMonth(id)
+      return navigate('rings')
     case 'day':
       $('#from').value=$('#to').value=id
       $('#month').value=''
@@ -500,7 +527,7 @@ function act(action,id) {
     case 'person':return personDetails(uid)
     case 'ring':return ringDetails(id)
     case 'stop':return pick(+id,true)
-    case 'forms':return formSettings()
+    case 'forms':if(failed.includes('trainingConfig'))return notify('Проверь доступ к материалам');return formSettings()
     case 'address':return addressDetails(id)
     case 'open-address':
       return modal('Найти адрес или создать заметку',`<form data-save="address">

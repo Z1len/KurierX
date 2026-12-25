@@ -82,6 +82,9 @@ def run(browser, w, height):
 
     def click(action):
         el('[data-act="' + action + '"]:visible').first.click()
+        if action == "close":
+            expect(el("dialog")).not_to_be_visible()
+            expect(el("#dialogBody > *")).to_have_count(0)
 
     def tab(key):
         el('nav [data-id="' + key + '"]').click()
@@ -90,13 +93,16 @@ def run(browser, w, height):
     def submit(form):
         el('dialog form[data-save="' + form + '"] button:not([type=button])').click()
         expect(el("dialog")).not_to_be_visible()
+        expect(el('#dialogBody > *')).to_have_count(0)
+        expect(el('[data-act=sync]')).to_be_enabled()
 
     def signin(user):
         el('#auth [name=email]').fill(user + "@example.test")
         el('#auth [name=password]').fill("synthetic")
         el('#auth button').click()
 
-    assert el("#config").count() == 0
+    expect(el("#auth button")).to_be_enabled()
+    expect(el("#config")).to_have_count(0)
     signin("courier")
     expect(el('#fail')).to_contain_text("только владельцу")
     expect(el('#panel')).not_to_be_visible()
@@ -143,7 +149,9 @@ def run(browser, w, height):
     click("issue")
     el('[name=trainer]').check()
     el('dialog form button').click()
-    expect(el("#value")).to_contain_text("KX-")
+    expect(el('[data-act=sync]')).to_be_enabled()
+    expect(el("dialog[open] #value")).to_contain_text("KX-")
+    expect(el("dialog[open] .badge.orange")).to_have_text("Školitel")
     click("close")
     tab("logs")
     expect(el('#body')).to_contain_text("Нет лифта")

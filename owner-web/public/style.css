@@ -26,14 +26,14 @@ label.check{display:flex;align-items:center;color:inherit;min-height:34px}
 input,select,textarea{width:100%;min-width:0;font-size:1rem;background:#0e1117;color:white}
 input[type=checkbox]{width:19px;min-height:19px;accent-color:var(--fire)}
 textarea{min-height:100px;resize:vertical}
-form,details[open],.stack,#body,#dialogBody{display:grid;gap:16px;min-width:0}
+form,details[open],.stack,#body,#dialogBody{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;min-width:0}
 details[open]>*{margin-top:8px}
 .brand{font-size:1.55rem;font-weight:900;white-space:nowrap;line-height:1.2;font-style:italic}
 .brand span{color:var(--fire)}
 .brand em,.kicker,th{font:700 .68rem/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.11em;color:var(--muted)}
 .brand em{margin-left:10px;color:var(--fire);position:relative;bottom:2px}
 .brand:before{content:'';display:inline-block;width:7px;height:18px;transform:skewX(-20deg);background:var(--fire);box-shadow:10px 0 #ff703d77;margin-right:18px}
-.card,.stat,dialog{background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:20px;min-width:0}
+.card,.stat,dialog{grid-template-columns:minmax(0,1fr);background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:20px;min-width:0}
 #login{min-height:100dvh;display:grid;place-items:center;padding:18px;background:radial-gradient(ellipse at 75% 15%,#4a1f16aa,transparent 58%),linear-gradient(135deg,#141b27,#0b0d11 68%)}
 #auth{width:min(100%,416px);padding:clamp(22px,6vw,36px);box-shadow:0 40px 90px #0005;border-top:2px solid var(--fire)}
 #auth h1{font-size:1.7rem;margin:10px 0}
@@ -82,7 +82,7 @@ tr:hover td{background:#f9faff03}
 td button{min-height:36px;font-size:.86rem}
 .nowrap{white-space:nowrap}
 .empty{text-align:center;padding:28px 8px;color:var(--muted)}
-.chart{height:160px;display:flex;gap:clamp(3px,.5vw,10px);align-items:end;overflow-x:auto;border-bottom:1px solid #404653;background:repeating-linear-gradient(0deg,#ffffff06,#ffffff06 1px,transparent 1px,transparent 40px)}
+.chart{max-width:100%;height:160px;display:flex;gap:clamp(3px,.5vw,10px);align-items:end;overflow-x:auto;border-bottom:1px solid #404653;background:repeating-linear-gradient(0deg,#ffffff06,#ffffff06 1px,transparent 1px,transparent 40px)}
 .bar{flex:1;min-width:24px;background:linear-gradient(0deg,#ac431d,#ff8353);border-radius:5px 5px 0 0;position:relative;cursor:pointer;border:none;padding:0;min-height:2px}
 .bar span{font-size:.76rem;position:absolute;bottom:100%;left:0;right:0;text-align:center;padding-bottom:5px}
 dialog{background:#141820;width:min(94vw,740px);max-width:98vw;max-height:92dvh;color:inherit;padding:22px;overscroll-behavior:contain}
@@ -91,7 +91,7 @@ dialog::backdrop{background:#050608c9;backdrop-filter:blur(4px)}
 body:has(dialog[open]){overflow:hidden}
 dialog .top{position:sticky;top:-23px;background:#141820;z-index:5;padding-block:10px;border-bottom:1px solid var(--line)}
 dialog .top h2{flex:1}
-#toast{position:fixed;bottom:26px;left:50%;transform:translateX(-50%);border-radius:14px;background:#f2f4fa;color:#131820;padding:14px 20px;max-width:96vw;box-shadow:0 15px 40px #0008;z-index:10}
+#toast{pointer-events:none;position:fixed;bottom:26px;left:50%;transform:translateX(-50%);border-radius:14px;background:#f2f4fa;color:#131820;padding:14px 20px;max-width:96vw;box-shadow:0 15px 40px #0008;z-index:10}
 .stops{display:grid;gap:8px}
 .stop{display:flex;align-items:center;gap:12px;padding:13px;background:#1e242e;border:1px solid var(--line);border-radius:12px;text-align:left}
 .stop.active{border-color:#6aafff;color:white;background:#233249}
