@@ -46,6 +46,25 @@ class ScanPlanTest {
         assertFalse(plan.canSaveOver(draft.copy(startedAt = 123456789L)))
     }
 
+    private val saved = TripDraft(42L, "ongoing", RouteType.REGION, Warehouse.LIBOC, 18, 0L, "[]")
+
+    @Test fun matchingPlanPromotesOnlyTheVisibleDraft() {
+        assertEquals(Departure.CREATE, departure(42L, plan.token, null))
+        assertEquals(Departure.PROMOTE, departure(42L, plan.token, saved))
+        assertEquals(Departure.CONFLICT, departure(42L, "stale", saved))
+        assertEquals(Departure.CONFLICT, departure(42L, null, saved))
+        assertEquals(Departure.CONFLICT, departure(41L, plan.token, saved))
+    }
+
+    @Test fun repeatedDepartureOnlyResumesTheSameTrip() {
+        val active = saved.copy(startedAt = 123456789L)
+        assertEquals(Departure.RESUME, departure(42L, plan.token, active))
+        assertEquals(Departure.CONFLICT, departure(42L, null, active))
+        assertEquals(Departure.CONFLICT, departure(42L, "another", active))
+        assertEquals(Departure.CONFLICT, departure(41L, plan.token, active))
+        assertFalse(plan.canSaveOver(active))
+    }
+
     @Test fun clearingCountNeverMarksAPartialScanComplete() {
         val partial = plan.copy(rows = (1..5).map { Stop("Testovací $it", it) })
         assertEquals(18, partial.expected)

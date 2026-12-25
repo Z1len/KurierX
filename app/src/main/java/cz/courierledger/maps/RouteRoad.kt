@@ -46,7 +46,7 @@ internal object RouteRoad {
                     val url = "https://router.project-osrm.org/route/v1/driving/$coords?overview=simplified&geometries=geojson&steps=false"
                     awaitSlot()
                     val request = Request.Builder().url(url)
-                        .header("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)").build()
+                        .header("User-Agent","KurierX/${cz.courierledger.BuildConfig.VERSION_NAME} (Android; github.com/Z1len/KurierX)").build()
                     val body = network.newCall(request).readForMap { it.body?.string() } ?: return@withContext null
                     val path = JSONObject(body).getJSONArray("routes").getJSONObject(0)
                     meters += path.getDouble("distance")

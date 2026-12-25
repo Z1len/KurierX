@@ -182,28 +182,54 @@ class RouteGallery : ComponentActivity() {
                 val stale = TripInput(Warehouse.LIBOC, original)
                 val different = stops.map { it.copy(address = "Test 90") }
                 stale.rows = different
-                runCatching { store.start(shift, stale.type, stale.warehouse, different.size, different, stale.planToken) }
+                // An in-memory scan with a stale ID cannot hide or overwrite a different saved trip.
+                val resolver = TripInputs()
+                val visibleScan = resolver.bind(shift, Warehouse.LIBOC, original).input
+                visibleScan.rows = different
+                check(resolver.bind(shift, Warehouse.LIBOC, saved).input.rows == stops)
+                check(resolver.interrupted === visibleScan)
+                resolver.resolveInterruption(true)
+                check(resolver.interrupted === visibleScan)
+                check(!stale.persist(store, stale.snapshot(shift)))
+                check(runCatching { store.start(shift, stale.type, stale.warehouse, different.size,
+                    different, stale.planToken) }.exceptionOrNull() is DraftChanged)
                 check(db.courierDao().draft(shift) == saved)
-                runCatching { stale.discardPlan(store, shift) }
+                check(runCatching { stale.discardPlan(store, shift) }.exceptionOrNull() is DraftChanged)
                 check(db.courierDao().draft(shift) == saved)
-                store.start(shift, resumed.type, resumed.warehouse, resumed.count.toInt(),
-                    resumed.rows, resumed.planToken)
+                val inputs = TripInputs()
+                val visible = inputs.bind(shift, Warehouse.CHRASTANY, saved)
+                check(visible.active == null)
+                visible.input.depart(store, shift)
                 val started = restored(store)
                 check(!started.preparing && TripStore.decode(started) == stops)
                 // Keep the 2.5.3 screen at its prior snapshot after the SQL transaction.
                 val startError = runCatching { store.start(shift, resumed.type, resumed.warehouse,
                     stops.size, stops, resumed.planToken) }.exceptionOrNull()
                 val deleteError = runCatching { resumed.discardPlan(store, shift) }.exceptionOrNull()
-                check(startError?.message == "Сначала заверши предыдущую трассу")
-                check(deleteError?.message == "Трасса уже изменилась")
+                check(startError == null && started.token == saved.token)
+                check(deleteError is DraftChanged)
+                check(runCatching { store.discard(saved) }.exceptionOrNull() is DraftChanged)
+                val bound = inputs.bind(shift, Warehouse.CHRASTANY, restored(store))
+                check(bound.active == started && bound.input !== visible.input)
+                check(bound.input.rows == stops && inputs.interrupted == null)
+                check(inputs.bind(shift, Warehouse.CHRASTANY, started).input === bound.input)
                 check(db.courierDao().draft(shift) == started)
                 started
             }
             opened { db, store ->
                 val active = restored(store)
                 check(active == live)
+                val resolver = TripInputs()
+                val old = resolver.bind(shift, Warehouse.LIBOC, original)
+                check(resolver.bind(shift, Warehouse.LIBOC, active).active == active)
+                check(resolver.interrupted === old.input)
                 store.discard(active)
                 check(db.courierDao().draft(shift) == null)
+                val empty = resolver.bind(shift, Warehouse.LIBOC, null)
+                check(empty.active == null && empty.input.rows.isEmpty())
+                resolver.resolveInterruption(true)
+                check(empty.input.rows == old.input.rows && resolver.interrupted == null)
+                check(empty.input.planToken != original.token)
             }
             opened { db, store ->
                 val dao = db.courierDao()
@@ -212,7 +238,7 @@ class RouteGallery : ComponentActivity() {
                 val order = dao.dayOrders(date).single()
                 check(order.routeId == prior && order.tipHellers == 1200L && order.packages == 2)
             }
-            "KX SQLCipher reproduced v2.5.3 stale start and delete errors, restored 2.5.3 draft, deleted, rejected stale actions, departed, discarded active trip, preserved shift and prior delivery"
+            "KX SQLCipher: restored v2.5.3 draft, resumed repeated start without timer reset, deleted, rejected stale actions, departed, discarded active trip, preserved shift and prior delivery"
         } finally {
             key.fill(0)
             applicationContext.deleteDatabase(name)
@@ -237,8 +263,59 @@ class RouteGallery : ComponentActivity() {
         "KX FuelFinder local preview only (microseconds) " + times.joinToString()
     }
 
+    // Drive the shipping composables, not a local Boolean standing in for departure.
+    private fun draftScreen(mode: String) {
+        AddressStore.get(applicationContext,null).allowMaps(false)
+        val local = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+        val repo = cz.courierledger.domain.CourierRepository(local,applicationContext)
+        setContent {
+            val model: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
+            var shift by remember { mutableStateOf<ShiftEntity?>(null) }
+            var home by remember { mutableStateOf(true) }
+            LaunchedEffect(Unit) {
+                val id = repo.startShift(java.time.LocalDate.now())
+                val row = TripDraft(id, java.util.UUID.randomUUID().toString(), RouteType.OT,
+                    Warehouse.LIBOC, if (mode == "partial") 8 else 1, 0L,
+                    """[{"address":"Test 20","bags":3,"firstName":"Test","remainingKm":44,"selected":0,"review":false}]""")
+                repo.dao.insertDraft(row)
+                shift = repo.dao.activeShift()
+            }
+            MaterialTheme(colorScheme=AppDarkColors) {
+                val current = shift ?: return@MaterialTheme
+                val bound = rememberTripBinding(repo.trips, model.tripInputs, current.id, Warehouse.LIBOC)
+                    ?: return@MaterialTheme
+                val input = bound.input
+                LaunchedEffect(bound.active, input.rows) {
+                    if (bound.active != null) {
+                        check(repo.dao.draft(current.id)?.startedAt == bound.active.startedAt)
+                        File(filesDir,"kx-started").writeText("in-route")
+                    } else if (input.rows.isEmpty()) {
+                        kotlinx.coroutines.delay(750L)
+                        check(repo.dao.draft(current.id) == null)
+                        check(repo.dao.activeShift()?.id == current.id)
+                        check(repo.dao.routesForShift(current.id).isEmpty())
+                        File(filesDir,"kx-removed-" + mode).writeText("cleared")
+                    }
+                }
+                Scaffold { pad ->
+                    Box(Modifier.fillMaxSize().padding(pad)) {
+                        if (home) HomeScreen(repo,MainUiState(activeShift=current,displayShift=current),model,
+                            developerUnlocked=false, onBook={}, onOpenScanner={home=false}, onDeveloperUnlocked={},
+                            onCalendar={},onFuel={},input=input,activeTrip=bound.active)
+                        else TripScreen(repo,current,bound.active,input,{}, {home=true},1)
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val testDraft = intent.getStringExtra("draftLifecycle")
+        if (testDraft == "partial" || testDraft == "depart") {
+            draftScreen(testDraft)
+            return
+        }
         val fixturePin = intent.getStringExtra("fixturePin")
         if (fixturePin != null) {
             // Only available on a fresh synthetic debug emulator.

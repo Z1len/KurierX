@@ -1,6 +1,10 @@
 package cz.courierledger.trips
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.update
 import cz.courierledger.db.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,49 +43,82 @@ internal fun Stop.toSavedOrder(routeId: Long, customerId: Long, normalized: Stri
     cargo = cargo.trim().ifBlank { null }, source = DataSource.USER_CORRECTION
 )
 
+internal class DraftChanged : IllegalStateException(
+    "Трасса изменилась. Открываю сохранённый список."
+)
+
+// A retry of the same departure is a refresh, never a new ring or a timer reset.
+internal enum class Departure { CREATE, PROMOTE, RESUME, CONFLICT }
+
+internal fun departure(shiftId: Long, token: String?, stored: TripDraft?): Departure = when {
+    stored == null -> Departure.CREATE
+    stored.shiftId != shiftId || token == null || stored.token != token -> Departure.CONFLICT
+    stored.preparing -> Departure.PROMOTE
+    else -> Departure.RESUME
+}
+
 /** Drafts use the same encrypted Room database as shifts. They never enter payroll. */
 class TripStore(private val db: AppDatabase) {
     private val dao = db.courierDao()
 
-    fun observe(shiftId: Long) = dao.watchDraft(shiftId)
+    // A write can complete before Room delivers its invalidation. On every lifecycle
+    // change, rejection or return to the foreground re-subscribe for a fresh first row.
+    private val revision = MutableStateFlow(0L)
+    internal fun refresh() { revision.update { it + 1 } }
 
-    internal suspend fun savePlan(plan: ScanPlan): Unit = db.withTransaction {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observe(shiftId: Long) = revision.flatMapLatest { dao.watchDraft(shiftId) }
+        .distinctUntilChanged()
+
+    private suspend fun <T> change(block: suspend () -> T): T =
+        try { db.withTransaction { block() } } finally { refresh() }
+
+    internal suspend fun savePlan(plan: ScanPlan): Boolean = db.withTransaction {
         val stored = dao.draft(plan.shiftId)
         // A delayed camera snapshot can never replace a started trip or another scan.
-        if (!plan.canSaveOver(stored)) return@withTransaction
+        if (!plan.canSaveOver(stored)) return@withTransaction false
         if (plan.rows.isEmpty()) {
-            if (stored != null) dao.clearDraft(plan.shiftId, plan.token)
-            return@withTransaction
+            if (stored != null) check(dao.clearDraft(plan.shiftId, plan.token) == 1)
+            return@withTransaction true
         }
         check(dao.activeShift()?.id == plan.shiftId) { "Смена изменилась" }
         val record = TripDraft(plan.shiftId, plan.token, plan.type, plan.warehouse,
             plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm))
         if (stored == null) dao.insertDraft(record)
         else if (stored != record) check(dao.updateDraft(record) == 1)
-    }
+        true
+    }.also { saved -> if (!saved) refresh() }
 
-    internal suspend fun discardPlan(shiftId: Long, token: String): Unit = db.withTransaction {
-        val stored = dao.draft(shiftId) ?: return@withTransaction
-        check(stored.preparing && stored.token == token) { "Трасса уже изменилась" }
+    internal suspend fun discardPlan(shiftId: Long, token: String): Unit = change {
+        val stored = dao.draft(shiftId) ?: return@change
+        if (!stored.preparing || stored.token != token) throw DraftChanged()
         check(dao.clearDraft(shiftId, token) == 1)
     }
 
     suspend fun start(shiftId: Long, type: RouteType, warehouse: Warehouse, expected: Int, stops: List<Stop>,
-                      planToken: String? = null) =
-        db.withTransaction {
+                      planToken: String? = null): Unit =
+        change {
             require(dao.activeShift()?.id == shiftId) { "Смена изменилась" }
             val stored = dao.draft(shiftId)
-            require(stored == null || stored.preparing && stored.token == planToken) { "Сначала заверши предыдущую трассу" }
+            val action = departure(shiftId, planToken, stored)
+            if (action == Departure.CONFLICT) throw DraftChanged()
+            if (action == Departure.RESUME) return@change
             RouteCheck.validate(stops, expected, false)
-            if (stored != null) check(dao.clearDraft(shiftId, stored.token) == 1)
-            dao.insertDraft(TripDraft(shiftId, UUID.randomUUID().toString(), type, warehouse,
-                expected, System.currentTimeMillis(), encode(stops)))
+            // Preserve identity as a saved plan becomes a trip. A delayed save or
+            // discard still has to pass the preparing check inside its transaction.
+            val record = TripDraft(shiftId, planToken ?: UUID.randomUUID().toString(), type, warehouse,
+                expected, System.currentTimeMillis(), encode(stops))
+            if (action == Departure.CREATE) dao.insertDraft(record)
+            else check(dao.updateDraft(record) == 1)
         }
 
     suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean): Unit = db.withTransaction {
         if (draft.preparing) return@withTransaction
-        val current = dao.draft(draft.shiftId) ?: return@withTransaction
-        if (current.preparing || current.token != draft.token) return@withTransaction
+        val current = dao.draft(draft.shiftId)
+        if (current == null || current.preparing || current.token != draft.token) {
+            refresh()
+            return@withTransaction
+        }
         val data = encode(rows, selected, reviewing)
         if (current.stopsJson == data) return@withTransaction
         // Never replace the departure addresses with the data we intend to verify at finish.
@@ -89,11 +126,13 @@ class TripStore(private val db: AppDatabase) {
         check(dao.saveReview(current.shiftId, current.token, data) == 1) { "Трасса уже изменилась" }
     }
 
-    suspend fun discard(draft: TripDraft) = db.withTransaction {
-        check(dao.clearDraft(draft.shiftId, draft.token) == 1) { "Черновик уже изменён" }
+    suspend fun discard(draft: TripDraft) = change {
+        val current = dao.draft(draft.shiftId) ?: return@change
+        if (current.token != draft.token || current.startedAt != draft.startedAt) throw DraftChanged()
+        check(dao.clearDraft(draft.shiftId, draft.token) == 1)
     }
 
-    suspend fun finish(draft: TripDraft, checked: List<Stop>): Long = db.withTransaction {
+    suspend fun finish(draft: TripDraft, checked: List<Stop>): Long = change {
         val shift = dao.activeShift()
         check(shift != null && shift.id == draft.shiftId) { "Смена изменилась" }
         val current = dao.draft(shift.id)

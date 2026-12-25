@@ -53,7 +53,7 @@ private object Streets {
             peek(t)?.let { return@withPermit it }
             try {
                 val req = Request.Builder().url("https://tile.openstreetmap.org/${t.z}/${t.x}/${t.y}.png")
-                    .header("User-Agent","KurierX/2.5.3 (cz.courierledger; https://github.com/Z1len/KurierX)").build()
+                    .header("User-Agent","KurierX/${cz.courierledger.BuildConfig.VERSION_NAME} (cz.courierledger; https://github.com/Z1len/KurierX)").build()
                 client(context).newCall(req).readForMap { r ->
                     val bytes = r.body?.bytes() ?: return@readForMap null
                     val image = BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()

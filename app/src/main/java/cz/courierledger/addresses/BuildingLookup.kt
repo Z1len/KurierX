@@ -152,7 +152,7 @@ internal class BuildingLookup {
     private suspend fun post(url: String, body: String, timeout: Int): JSONObject {
         val data = body.toRequestBody("application/x-www-form-urlencoded".toMediaType())
         val request = Request.Builder().url(url).post(data)
-            .header("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)").build()
+            .header("User-Agent","KurierX/${cz.courierledger.BuildConfig.VERSION_NAME} (Android; github.com/Z1len/KurierX)").build()
         val call = network.newCall(request)
         call.timeout().timeout(timeout.toLong(),TimeUnit.MILLISECONDS)
         val raw = call.readForMap { it.body?.string() } ?: error("Нет ответа сервиса зданий")

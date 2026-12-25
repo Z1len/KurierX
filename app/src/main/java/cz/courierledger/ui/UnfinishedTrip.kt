@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDraft?,
                                input: TripInput, onOpen: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current.applicationContext
     var discard by remember(input) { mutableStateOf(false) }
     var deleting by remember(input) { mutableStateOf(false) }
     var error by remember(input) { mutableStateOf<String?>(null) }
@@ -71,7 +72,11 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
     if (discard) AlertDialog(
         onDismissRequest = { if (!deleting) discard = false },
         title = { Text("Удалить незакрытую трассу?") },
-        text = { Text(error ?: "Будет удалён текущий список из $count заказов. Закрытые трассы и начисления сохранятся.") },
+        text = {
+            val state = if (active == null) "До выезда" else "В пути"
+            val first = input.rows.firstOrNull()?.address.orEmpty()
+            Text(error ?: "$state · $count заказов\nПервый адрес — $first\n\nЗакрытые трассы и начисления сохранятся.")
+        },
         dismissButton = { TextButton(onClick = { discard = false }, enabled = !deleting) { Text("Назад") } },
         confirmButton = {
             TextButton(enabled = !deleting, onClick = {
@@ -81,7 +86,15 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
                         if (active != null) store.discard(active) else input.discardPlan(store, shiftId)
                         discard = false
                     } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = "Не удалось удалить трассу. Попробуй ещё раз." }
+                    catch (_: cz.courierledger.trips.DraftChanged) {
+                        discard = false
+                        android.widget.Toast.makeText(context,
+                            "Трасса изменилась. Проверь список и подтверди удаление заново.", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                    catch (_: Exception) {
+                        store.refresh()
+                        error = "Не удалось записать изменения. Проверь свободное место на телефоне. Данные приложения очищать не нужно."
+                    }
                     finally { deleting = false }
                 }
             }) { Text("Удалить", color = MaterialTheme.colorScheme.error) }

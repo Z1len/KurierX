@@ -5,14 +5,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-fuel
+  group: verify-kx-fuel-254
   cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,10 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/previous"
-          if gh release view v2.5.1 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
-            gh release download v2.5.1 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          if gh release view v2.5.3 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.5.3 -p '*.apk' -D "$RUNNER_TEMP/previous"
           else
-            echo "No published v2.5.1 APK found for comparison"
+            echo "No published v2.5.3 APK found for comparison"
           fi
       - name: Sign, verify and package the update
         if: env.PACKAGE_APK == 'true'
@@ -94,13 +94,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.3.apk
+          apk=KurierX-2.5.4.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20503' versionName='2.5.3'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20504' versionName='2.5.4'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -123,7 +123,7 @@ jobs:
                 echo "::error::Certificate does not match the previous release"
                 exit 1
               fi
-              echo "KX verified certificate matches v2.5.1"
+              echo "KX verified certificate matches v2.5.3"
             fi
           done
           sha256sum "$apk"
@@ -132,8 +132,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.3-Android
-          path: KurierX-2.5.3.apk
+          name: KurierX-2.5.4-Android
+          path: KurierX-2.5.4.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -143,7 +143,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android')
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android')
     needs: verify
     permissions:
       contents: read
@@ -154,19 +154,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.3-Android
+          name: KurierX-2.5.4-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download v2.5.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
-          # Where still available, test the exact signed intermediate build as well.
-          if gh run download 51833730241 --repo "$GITHUB_REPOSITORY" -n KurierX-2.5.2-Android -D intermediate; then
-            echo "37e289c59d3dcd49c218ee966c1c3274fe9a3d78fd008dec780f63e397c13667  intermediate/KurierX-2.5.2.apk" | sha256sum --check
-          else
-            echo "Prior test artifact unavailable. Testing the direct stable-to-new upgrade."
-          fi
+          gh release download v2.5.3 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+          echo "0580ff582eee9984abff16c7734037e01b15467ad583585bee717d98755635a8  previous/KurierX-2.5.3.apk" | sha256sum --check
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -186,7 +181,7 @@ jobs:
           echo "disk.dataPartition.size=2304M" >> "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-      - name: Install 2.5.1, update in place, check application startup offline
+      - name: Install 2.5.3, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -219,20 +214,15 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          if test -f intermediate/KurierX-2.5.2.apk; then
-            adb install -r intermediate/KurierX-2.5.2.apk
-            launch
-            adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.2'
-            adb shell am force-stop cz.courierledger
-          fi
-          adb install -r KurierX-2.5.3.apk
-          launch
           adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.3'
+          adb install -r KurierX-2.5.4.apk
+          launch
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.4'
           echo 'KX verified in-place upgrade and offline startup on Android 34'
 
   gallery:
     if: >-
-      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android') ||
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.4 for Android') ||
       startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -382,11 +372,41 @@ jobs:
           done
           adb shell run-as cz.courierledger cat files/pin-fixture | grep -q same-screen
           echo "KX checked inline PIN verification and return to the same screen"
+          await_marker() {
+            for n in {1..20}; do
+              if adb shell run-as cz.courierledger cat "files/$1" 2>/dev/null | grep -q "$2"; then return 0; fi
+              sleep 1
+            done
+            adb logcat -d -b crash -t 45
+            echo "::error::Failed draft lifecycle check $1"
+            exit 1
+          }
+          for mode in partial depart; do
+            adb shell am force-stop cz.courierledger
+            adb shell am start -W -n cz.courierledger/.ui.RouteGallery --es draftLifecycle "$mode"
+            sleep 4
+            shot "resume-$mode"
+            if [[ "$mode" == depart ]]; then
+              tap 'Вернуться к незаконченной трассе'
+              sleep 2
+              tap 'Начать трассу'
+              await_marker kx-started in-route
+              sleep 1
+              adb shell input keyevent 4
+              shot "live-home"
+            fi
+            tap 'Удалить трассу'
+            shot "confirm-$mode"
+            tap 'Удалить'
+            await_marker "kx-removed-$mode" cleared
+            shot "removed-$mode"
+            echo "KX checked confirmed deletion in production home UI without a PIN, mode=$mode"
+          done
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.3-Screens
+          name: KurierX-2.5.4-Screens
           path: shots/*.png
           retention-days: 7
           if-no-files-found: warn

@@ -72,28 +72,8 @@ class MainViewModel(private val repo: CourierRepository) : ViewModel() {
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, ReportsState())
 
-    // Retain unfinished edits across rotation without putting addresses or tips in a Bundle.
-    // The Room observer may emit a temporary null while the new Activity subscribes.
-    private var inputShift = -1L
-    private var preparing: TripInput? = null
-    private var reviewing: Pair<String, TripInput>? = null
-
-    internal fun tripInput(shiftId: Long, warehouse: Warehouse, draft: TripDraft?): TripInput {
-        if (inputShift != shiftId) {
-            inputShift = shiftId
-            preparing = null
-            reviewing = null
-        }
-        if (draft == null || draft.shiftId != shiftId)
-            return preparing ?: TripInput(warehouse, null).also { preparing = it }
-        if (draft.startedAt == 0L) {
-            return preparing?.takeIf { it.planToken == draft.token }
-                ?: TripInput(warehouse, draft).also { preparing = it }
-        }
-        preparing = null
-        return reviewing?.takeIf { it.first == draft.token }?.second
-            ?: TripInput(warehouse, draft).also { reviewing = draft.token to it }
-    }
+    // Retained across configuration changes. Customer data never goes in a Bundle.
+    internal val tripInputs = TripInputs()
 
     private val error = MutableStateFlow<String?>(null)
     private val lastReconciliation = MutableStateFlow<ReconciliationResult?>(null)

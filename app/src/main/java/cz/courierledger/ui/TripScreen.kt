@@ -42,6 +42,7 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     var planToken by mutableStateOf(draft?.token ?: UUID.randomUUID().toString())
         private set
     private val writes = Mutex()
+    private var promoted = false
     var editClients by mutableStateOf(false)
     var remainingKm by mutableStateOf(draft?.let(TripStore::remainingKm))
     var count by mutableStateOf(draft?.expected?.takeIf { it > 0 }?.toString().orEmpty())
@@ -56,8 +57,23 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
         count.toIntOrNull() ?: 0, rows, remainingKm)
 
-    suspend fun persist(store: TripStore, plan: ScanPlan) = writes.withLock {
-        if (plan.token == planToken) store.savePlan(plan)
+    suspend fun persist(store: TripStore, plan: ScanPlan): Boolean = writes.withLock {
+        if (promoted || plan.token != planToken) true else store.savePlan(plan)
+    }
+
+    suspend fun depart(store: TripStore, shiftId: Long) = writes.withLock {
+        // Serialize the last OCR snapshot with departure. Never queue another
+        // write from the old scanner after the trip has been closed.
+        if (promoted) {
+            store.refresh()
+            return@withLock
+        }
+        check(!departed)
+        val current = snapshot(shiftId)
+        withContext(NonCancellable) {
+            store.start(shiftId, current.type, current.warehouse, current.expected, current.rows, current.token)
+            promoted = true
+        }
     }
 
     suspend fun discardPlan(store: TripStore, shiftId: Long) = writes.withLock {
@@ -90,11 +106,11 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
 internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: TripDraft?, input: TripInput,
                        onFuel: (String) -> Unit, onHome: () -> Unit, routeNo: Int) {
     val scope = rememberCoroutineScope()
-    var scanning by remember(draft?.token) { mutableStateOf(false) }
-    var error by remember(draft?.token) { mutableStateOf<String?>(null) }
-    var confirmDiscard by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var editing by remember(draft?.token) { mutableStateOf<Int?>(null) }
+    var scanning by remember(input) { mutableStateOf(false) }
+    var error by remember(input) { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember(input) { mutableStateOf(false) }
+    var saving by remember(input) { mutableStateOf(false) }
+    var editing by remember(input) { mutableStateOf<Int?>(null) }
     val list = rememberLazyListState()
     var filter by remember(input, input.history) { mutableIntStateOf(0) }
     var historyReady by remember(input) { mutableStateOf(false) }
@@ -121,13 +137,19 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     BackHandler(enabled = scanning || history) {
         if (scanning) scanning = false else input.history = false
     }
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
     fun save(block: suspend () -> Unit) {
         if (saving) return
         saving = true
         scanning = false
         error = null
         scope.launch {
-            try { block() } catch (e: Exception) { error = e.message ?: "Не удалось сохранить" }
+            try { block() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: DraftChanged) {
+                android.widget.Toast.makeText(appContext, "Трасса изменилась. Проверь сохранённый список.", android.widget.Toast.LENGTH_LONG).show()
+            }
+            catch (e: Exception) { error = e.message ?: "Не удалось сохранить" }
             finally { saving = false }
         }
     }
@@ -145,7 +167,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
         RouteBoard(input, draft != null, routeNo, error, saving, onFuel, onHome,
             onEdit = { editing = it },
             onPlan = { input.inList = false },
-            onStart = { save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows,input.planToken) } },
+            onStart = { save { input.depart(repo.trips, shift.id) } },
             onDiscard = { confirmDiscard = true },
             hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)))
     } else Column(Modifier.fillMaxSize()) {
@@ -329,7 +351,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     if (history && rows.any { it.cancelled }) Text("Исключено отменённых заказов  ·  ${rows.count { it.cancelled }}")
                     if (progress != expected) Text("Проверь список. Сейчас $progress из $expected.", color = MaterialTheme.colorScheme.tertiary)
                     if (draft == null) Button(onClick = {
-                        save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows,input.planToken) }
+                        save { input.depart(repo.trips, shift.id) }
                     }, enabled = !saving && progress == expected, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                         Text("Начать трассу")
                     }

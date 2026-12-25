@@ -207,7 +207,7 @@ class Finder(private val context: Context) {
         RouteRoad.awaitSlot()
         currentCoroutineContext().ensureActive()
         val request = Request.Builder().url(link)
-            .header("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)").build()
+            .header("User-Agent","KurierX/${cz.courierledger.BuildConfig.VERSION_NAME} (Android; github.com/Z1len/KurierX)").build()
         val body = RouteRoad.network.newCall(request).readForMap { it.body?.string() }
             ?: error("Маршрутизация недоступна.")
         return JSONObject(body).also { check(it.optString("code") == "Ok") }

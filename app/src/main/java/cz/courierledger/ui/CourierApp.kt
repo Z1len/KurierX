@@ -121,32 +121,11 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     val state by vm.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     val shiftId = state.activeShift?.id ?: -1L
-    val draft by remember(shiftId) { repo.trips.observe(shiftId) }.collectAsState(initial = null)
     val baseWarehouse = state.calendar.filter { it.date == state.activeShift?.date }.minByOrNull { it.plannedStartMinutes }?.warehouse
         ?: AppSettings(context).defaultWarehouse
-    val storedTrip = draft?.takeIf { it.shiftId == shiftId }
-    val currentDraft = storedTrip?.takeIf { it.startedAt > 0L }
-    val input = remember(shiftId, storedTrip?.token, baseWarehouse) { vm.tripInput(shiftId, baseWarehouse, storedTrip) }
-    LaunchedEffect(shiftId, currentDraft?.token, input) {
-        if (shiftId < 0 || currentDraft != null) return@LaunchedEffect
-        snapshotFlow { input.snapshot(shiftId) }.collect { plan ->
-            try {
-                input.persist(repo.trips, plan)
-                input.persistenceError = false
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-              catch (_: Exception) { input.persistenceError = true }
-        }
-    }
-    LaunchedEffect(currentDraft?.token, input) {
-        val trip = currentDraft ?: return@LaunchedEffect
-        snapshotFlow { Triple(input.rows, input.selected, input.history) }.collect { (rows, selected, reviewing) ->
-            try {
-                repo.trips.rememberReview(trip,rows,selected,reviewing)
-                input.persistenceError = false
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-              catch (_: Exception) { input.persistenceError = true }
-        }
-    }
+    val trip = rememberTripBinding(repo.trips, vm.tripInputs, shiftId, baseWarehouse) ?: return
+    val currentDraft = trip.active
+    val input = trip.input
     var showAddresses by rememberSaveable { mutableStateOf(false) }
     var fromTrip by rememberSaveable { mutableStateOf(false) }
     var developerUnlocked by remember { mutableStateOf(false) }
