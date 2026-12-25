@@ -93,7 +93,8 @@ class LiveReaderTest {
     }
 
     @Test fun revisitingMiddleOfListFillsGapsAndMissingFields() {
-        val a = Card("Dubová 8",0)
+        // The clipped row did not include a count. An explicit zero would be final.
+        val a = Card("Dubová 8",UNKNOWN_BAGS)
         val b = Card("Polní 20",3)
         val c = Card("Lesní 14",2)
         val first = RouteCheck.extend(emptyList(),listOf(a,c),3)

@@ -40,12 +40,15 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.google.mlkit.vision.common.InputImage
+import android.graphics.Bitmap
+import android.graphics.Matrix
+import cz.courierledger.ocr.ScreenReader
+import cz.courierledger.ocr.Patch
+import cz.courierledger.trips.bagLabel
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import cz.courierledger.ocr.OcrLine
 import cz.courierledger.ocr.OcrText
-import cz.courierledger.trips.FrameReader
 import cz.courierledger.trips.LocatedCard
 import cz.courierledger.trips.RouteCheck
 import cz.courierledger.trips.ScanVotes
@@ -59,7 +62,8 @@ private val mint = Color(0xFF58E3B0)
 private val ink = Color(0xFF0C0E12)
 private val panel = Color(0xFF21252B)
 
-private data class Capture(val frame: OcrText, val width: Int, val height: Int, val overexposed: Boolean,
+private data class Capture(val frame: OcrText, val width: Int, val height: Int, val glare: List<Patch>,
+                           val counterBox:OcrLine?,
                            val cards: List<LocatedCard>, val count: Int?)
 private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet())
 
@@ -117,6 +121,8 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val complete = after.size == expected && (!history || after.all { it.tip != null || it.cancelled })
             val message = when {
                 complete && history -> "Сверка окончена. Проверь суммы и карго."
+                complete && after.any { !it.cancelled && it.bags < 0 } ->
+                    "Не все пакеты видны. Покажи Tašky целиком или впиши количество вручную."
                 complete -> "Готово. Проверь имена, адреса и пакеты."
                 cards.isEmpty() -> if (history) "Покажи всю строку Dýško с суммой и адрес выше." else "Покажи имя, адрес с номером дома и строку Tašky."
                 active != null && noChange > 12 -> if (history) "Неоднозначное совпадение. Проверь вручную." else "Останови прокрутку. Дождись зелёной рамки."
@@ -133,7 +139,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                     slot >= 0 -> "✓ №${slot+1}"
                     else -> "✓"
                 }
-                "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${focus.bags.takeIf { it > 0 } ?: "?"} пак."
+                "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${bagLabel(focus.bags)} пак."
             }
             Feedback(message,current,done)
         }
@@ -142,7 +148,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
 
 @Composable
 internal fun LiveReader(instruction: String, onFrame: (OcrText) -> Unit, onStop: () -> Unit) {
-    Scanner("Номер карго", "", instruction, false,false,0L,0,0,onStop) {
+    Scanner("Номер карго", "", instruction, false,false,0L,0,0,onStop,cargo=true) {
         onFrame(it.frame)
         Feedback(instruction,RouteCheck.readCargo(it.frame.text) ?: "Ищу Cargo")
     }
@@ -151,7 +157,7 @@ internal fun LiveReader(instruction: String, onFrame: (OcrText) -> Unit, onStop:
 @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 @Composable
 private fun Scanner(title: String, status: String, hint: String, list: Boolean, history: Boolean,
-                    startedAt: Long, progress: Int, expected: Int, onStop: () -> Unit, read: (Capture) -> Feedback) {
+                    startedAt: Long, progress: Int, expected: Int, onStop: () -> Unit, cargo:Boolean = false, read: (Capture) -> Feedback) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
     val currentRead by rememberUpdatedState(read)
@@ -181,6 +187,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
             val main = ContextCompat.getMainExecutor(context)
             val worker = scannerExecutor
             val client = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            val reader = ScreenReader(client)
             val future = ProcessCameraProvider.getInstance(context)
             val ratio = AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
             val resolution = ResolutionSelector.Builder().setAspectRatioStrategy(ratio).setResolutionStrategy(
@@ -198,46 +205,37 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     val source = future.get()
                     provider = source
                     view.setSurfaceProvider(preview.surfaceProvider)
-                    scanner.setAnalyzer(main) { proxy ->
-                        val image = proxy.image
-                        if (!open.get() || paused || image == null) { proxy.close(); return@setAnalyzer }
-                        val rotation = proxy.imageInfo.rotationDegrees
-                        val w = if (rotation % 180 == 0) proxy.width else proxy.height
-                        val h = if (rotation % 180 == 0) proxy.height else proxy.width
+                    // ML Kit, pixel conversion and zone analysis run off the UI thread.
+                    // Close the proxy only after analysis so CameraX drops stale frames.
+                    scanner.setAnalyzer(worker) { proxy ->
+                        var bitmap: Bitmap? = null
+                        var upright: Bitmap? = null
                         try {
-                            val y = proxy.planes.first().buffer
-                            val step = (y.limit() / 1200).coerceAtLeast(1)
-                            var bright = 0
-                            for (i in 0 until y.limit() step step) if ((y.get(i).toInt() and 255) > 243) bright++
-                            client.process(InputImage.fromMediaImage(image, rotation)).addOnCompleteListener(worker) { task ->
-                                try {
-                                    if (!open.get()) return@addOnCompleteListener
-                                    val result = task.result
-                                    val rows = result.textBlocks.flatMap { it.lines }.mapNotNull { line ->
-                                        val box = line.boundingBox ?: return@mapNotNull null
-                                        OcrLine(line.text, box.left, box.top, box.right, box.bottom, line.confidence.takeIf { it > 0f })
-                                    }
-                                    val confidence = rows.mapNotNull { it.confidence }.average()
-                                    val words = if (list) emptyList() else result.textBlocks.flatMap { it.lines }
-                                        .flatMap { it.elements }.mapNotNull { element ->
-                                            val b = element.boundingBox ?: return@mapNotNull null
-                                            OcrLine(element.text,b.left,b.top,b.right,b.bottom,element.confidence.takeIf { it > 0f })
-                                        }
-                                    val raw = OcrText(result.text, if (confidence.isNaN()) .7 else confidence, rows, words)
-                                    val shot = Capture(raw,w,h,bright > 85,
-                                        if (list) FrameReader.locate(raw,history,startedAt) else emptyList(),
-                                        if (list) null else RouteCheck.expected(raw))
-                                    main.execute {
-                                        if (open.get() && !paused) try {
-                                            last = shot
-                                            notice = currentRead(shot)
-                                            failures = 0
-                                        } catch (_: Exception) { fail() }
-                                    }
-                                } catch (_: Exception) { main.execute { fail() } }
-                                finally { proxy.close() }
+                            if (!open.get() || paused) return@setAnalyzer
+                            val sourceBitmap = proxy.toBitmap()
+                            bitmap = sourceBitmap
+                            val rotation = proxy.imageInfo.rotationDegrees
+                            val image = if (rotation == 0) sourceBitmap else Bitmap.createBitmap(
+                                sourceBitmap, 0, 0, sourceBitmap.width, sourceBitmap.height,
+                                Matrix().apply { setRotate(rotation.toFloat()) }, false)
+                            upright = image
+                            val result = reader.read(image, list, history, startedAt, !list && !cargo)
+                            val shot = Capture(result.text, image.width, image.height, result.glare,
+                                result.countBox, result.cards, result.count)
+                            main.execute {
+                                if (open.get() && !paused) try {
+                                    last = shot
+                                    notice = currentRead(shot)
+                                    failures = 0
+                                } catch (_: Exception) { fail() }
                             }
-                        } catch (_: Exception) { proxy.close(); fail() }
+                        } catch (_: Exception) {
+                            main.execute { fail() }
+                        } finally {
+                            if (upright !== bitmap) upright?.recycle()
+                            bitmap?.recycle()
+                            proxy.close()
+                        }
                     }
                     camera = source.bindToLifecycle(owner,CameraSelector.DEFAULT_BACK_CAMERA,view,scanner)
                 }.onFailure { problem = "Камера занята или недоступна. Закрой другие приложения с камерой." }
@@ -247,7 +245,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                 scanner.clearAnalyzer()
                 provider?.unbind(view,scanner)
                 camera = null
-                client.close()
+                worker.execute { client.close() }
             }
         }
     }
@@ -297,13 +295,18 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                                 drawLine(ink,dot + Offset(-1.dp.toPx(),4.dp.toPx()),dot + Offset(5.dp.toPx(),-4.dp.toPx()),2.dp.toPx())
                             } else drawCircle(ink,4.dp.toPx(),dot,style=Stroke(1.5.dp.toPx()))
                         }
-                        if (!list && shot.count != null) {
-                            shot.frame.elements.ifEmpty { shot.frame.lines }
-                                .filter { it.text.trim() == shot.count.toString() }.forEach { b ->
-                                drawRoundRect(mint,Offset(dx + b.left*scale-8f,dy + b.top*scale-8f),
-                                    androidx.compose.ui.geometry.Size((b.right-b.left)*scale+16f,b.height*scale+16f),
-                                    CornerRadius(8f),style=Stroke(2.dp.toPx()))
-                            }
+                        shot.counterBox?.let { b ->
+                            drawRoundRect(mint,Offset(dx + b.left*scale-8f,dy + b.top*scale-8f),
+                                androidx.compose.ui.geometry.Size((b.right-b.left)*scale+16f,b.height*scale+16f),
+                                CornerRadius(8f),style=Stroke(2.dp.toPx()))
+                        }
+                        for (patch in shot.glare) {
+                            val start = Offset(dx + patch.left * scale, dy + patch.top * scale)
+                            val area = androidx.compose.ui.geometry.Size((patch.right - patch.left) * scale,
+                                (patch.bottom - patch.top) * scale)
+                            val amber = Color(0xFFFFC047)
+                            drawRoundRect(amber.copy(alpha=.16f), start, area, CornerRadius(16f))
+                            drawRoundRect(amber, start, area, CornerRadius(16f),style=Stroke(2.dp.toPx()))
                         }
                     }
                     tap?.let { drawCircle(Color.White,27.dp.toPx(),it,style=Stroke(1.5.dp.toPx())) }
@@ -328,8 +331,9 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     problem != null -> problem.orEmpty()
                     paused -> "Поставь нужную карточку в кадр и продолжи."
                     shot == null -> hint
+                    shot.glare.isNotEmpty() -> if (torch) "Блик в жёлтой рамке. Выключи фонарик."
+                        else "Блик в жёлтой рамке. Чуть поверни рабочий телефон."
                     list && progress == expected -> notice.hint
-                    shot.overexposed && shot.cards.isEmpty() -> "Возможны блики. Выключи фонарик и слегка наклони экран."
                     shot.frame.lines.isEmpty() || shot.frame.confidence < .55 ->
                         "Коснись текста для фокусировки. Убери блики и держи телефон ровно."
                     shot.cards.isEmpty() && shot.frame.lines.size > 4 && shot.frame.lines.map { it.height }.average() < 15 ->

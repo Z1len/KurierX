@@ -4,6 +4,8 @@ import androidx.room.withTransaction
 import android.content.Context
 import cz.courierledger.settings.AppSettings
 import cz.courierledger.db.*
+import cz.courierledger.trips.UNKNOWN_BAGS
+import cz.courierledger.trips.bagLabel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +102,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     }
 
     suspend fun addCustomerOrder(routeId: Long, first: String, last: String, address: String, packages: Int, tipHellers: Long, photoId: Long?): Long = db.withTransaction {
+        require(packages >= UNKNOWN_BAGS) { "Проверь количество пакетов" }
         require(dao.activeRoute(routeId) != null) { "Трасса удалена или относится к удалённой смене" }
         val normalized = AddressNormalizer.normalize(address)
         val customerId = dao.insertCustomer(CustomerEntity(firstName=first,lastName=last,normalizedAddress=normalized,displayAddress=address))
@@ -245,7 +248,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         tipHellers: Long
     ) {
         require(address.isNotBlank()) { "Адрес не может быть пустым" }
-        require(packages >= 0) { "Количество пакетов не может быть отрицательным" }
+        require(packages >= UNKNOWN_BAGS) { "Проверь количество пакетов" }
         require(tipHellers >= 0) { "Чаевые не могут быть отрицательными" }
 
         db.withTransaction {
@@ -266,7 +269,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
                 }
             }
 
-            val oldValue = "${customer.firstName} ${customer.lastName} | ${order.rawAddress} | packages=${order.packages} | tip=${order.tipHellers}"
+            val oldValue = "${customer.firstName} ${customer.lastName} | ${order.rawAddress} | packages=${bagLabel(order.packages)} | tip=${order.tipHellers}"
             dao.updateCustomer(
                 customer.copy(
                     firstName = first.trim(),
@@ -285,7 +288,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
                     source = DataSource.USER_CORRECTION
                 )
             )
-            val newValue = "${first.trim()} ${last.trim()} | ${address.trim()} | packages=$packages | tip=$tipHellers"
+            val newValue = "${first.trim()} ${last.trim()} | ${address.trim()} | packages=${bagLabel(packages)} | tip=$tipHellers"
             dao.audit(
                 AuditLogEntity(
                     action = "ORDER_EDIT",

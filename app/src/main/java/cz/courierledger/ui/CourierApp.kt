@@ -20,6 +20,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -68,6 +70,9 @@ import cz.courierledger.ocr.FinancialRowParse
 import cz.courierledger.ruian.RuianStreetIndex
 import cz.courierledger.settings.AppSettings
 import cz.courierledger.settings.MapProvider
+import cz.courierledger.trips.bagInput
+import cz.courierledger.trips.bagLabel
+import cz.courierledger.trips.bagsFromInput
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -849,7 +854,7 @@ private fun CustomerLine(
             modifier = Modifier.fillMaxWidth().clickable(onClick = onAddress),
             color = MaterialTheme.colorScheme.primary
         )
-        Text("Пакеты ${row.packages} · чаевые ${formatKc(row.tipHellers)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        Text("Пакеты ${bagLabel(row.packages)} · чаевые ${formatKc(row.tipHellers)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -862,7 +867,7 @@ private fun EditCustomerDialog(
     var first by remember(row.orderId) { mutableStateOf(row.firstName) }
     var last by remember(row.orderId) { mutableStateOf(row.lastName) }
     var address by remember(row.orderId) { mutableStateOf(row.displayAddress) }
-    var packages by remember(row.orderId) { mutableStateOf(row.packages.toString()) }
+    var packages by remember(row.orderId) { mutableStateOf(bagInput(row.packages)) }
     var tip by remember(row.orderId) { mutableStateOf(hellersToInputKc(row.tipHellers)) }
 
     AlertDialog(
@@ -880,6 +885,8 @@ private fun EditCustomerDialog(
                         packages,
                         { packages = it.filter(Char::isDigit).take(3) },
                         label = { Text("Пакеты") },
+                        placeholder = { Text("?") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         singleLine = true
                     )
@@ -891,13 +898,15 @@ private fun EditCustomerDialog(
                         singleLine = true
                     )
                 }
+                if (packages.isBlank()) Text("Количество неизвестно. Если пакетов нет, введи 0.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 Text("После изменения адреса merge-группы этой трассы будут безопасно пересчитаны.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {
             Button(
                 enabled = address.isNotBlank(),
-                onClick = { onSave(first.trim(), last.trim(), address.trim(), packages.toIntOrNull() ?: 0, inputKcToHellers(tip)) }
+                onClick = { onSave(first.trim(), last.trim(), address.trim(), bagsFromInput(packages), inputKcToHellers(tip)) }
             ) { Text("Сохранить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
@@ -2430,7 +2439,7 @@ private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, o
                             Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(row.displayAddress, modifier = Modifier.fillMaxWidth().clickable { MapLauncher.openAddress(context, row.displayAddress, settings.mapProvider).onFailure { mapError = it.message ?: "Не удалось открыть карту" } }, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Пакеты ${row.packages} · чаевые ${formatKc(row.tipHellers)}", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Пакеты ${bagLabel(row.packages)} · чаевые ${formatKc(row.tipHellers)}", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 TextButton(onClick = { editingOrder = row }) { Text("Изменить") }
                                 TextButton(onClick = { if(developerUnlocked) deleteOrder=row else showDeveloperRequired=true }, colors=ButtonDefaults.textButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
                             }

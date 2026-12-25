@@ -33,6 +33,8 @@ import cz.courierledger.settings.AppSettings
 import cz.courierledger.settings.MapProvider
 import cz.courierledger.trips.RouteCheck
 import cz.courierledger.trips.Stop
+import cz.courierledger.trips.bagLabel
+import cz.courierledger.trips.bagTotal
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -83,7 +85,7 @@ private fun Metrics(vararg values:Pair<String,String>) {
         values.forEachIndexed { i,(value,title) ->
             if(i>0) VerticalDivider(Modifier.height(36.dp),color=lineColor)
             Column(Modifier.weight(1f).padding(start=if(i==0) 4.dp else 14.dp)) {
-                Text(value,fontWeight=FontWeight.Bold,fontSize=21.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(value,fontWeight=FontWeight.Bold,fontSize=21.sp,maxLines=if ('?' in value) 2 else 1,overflow=TextOverflow.Ellipsis)
                 Text(title,color=muted,fontSize=12.sp)
             }
         }
@@ -114,7 +116,7 @@ private fun StopLine(index:Int,stop:Stop,hint:RouteHint,repeat:Boolean,current:B
                 Text(stop.address,Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=15.sp,lineHeight=19.sp)
                 if(stop.window.isNotBlank()) Text(stop.window,fontSize=11.sp,fontWeight=FontWeight.Medium)
             }
-            Text(listOfNotNull(stop.fullName.takeIf{it.isNotBlank()}, if(stop.bags==0) "Пакеты —" else "${stop.bags} пак.",
+            Text(listOfNotNull(stop.fullName.takeIf{it.isNotBlank()}, "${bagLabel(stop.bags)} пак.",
                 stop.floor.takeIf{it.isNotBlank()}?.let { "Этаж · $it" }).joinToString("  ·  "),color=muted,fontSize=12.sp,lineHeight=16.sp)
             Text(hint.tags.sortedByDescending { it.caution }.joinToString("  ·  "){it.label}.ifBlank {
                 if(hint.loading) "Ищем адрес…" else "Нет отметок" },fontSize=12.sp,lineHeight=17.sp,
@@ -263,7 +265,8 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
         else -> "Маршрут · OSRM"
     }
     val routeTitle = "Трасса " + routeNo.toString().padStart(2,'0')
-    val sum = rows.sumOf { it.bags }
+    val sum = bagTotal(rows)
+    val missingBags = rows.indexOfFirst { !it.cancelled && it.bags < 0 }
     Column(Modifier.fillMaxSize().padding(horizontal=18.dp)) {
         when(panel) {
             Panel.OVERVIEW -> Header(routeTitle,::back,Icons.Rounded.FormatListBulleted,"Адреса трассы"){list(0)}
@@ -319,7 +322,7 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                             Badge((current+1).toString().padStart(2,'0'),if(hint.difficult) hot else accent)
                             Column(Modifier.weight(1f)) {
                                 Text(stop.address,fontSize=19.sp,fontWeight=FontWeight.Bold,lineHeight=23.sp)
-                                Text(listOf(stop.fullName,"${stop.bags} пак.",stop.window).filter {it.isNotBlank()}.joinToString("  ·  "),fontSize=13.sp,color=muted)
+                                Text(listOf(stop.fullName,"${bagLabel(stop.bags)} пак.",stop.window).filter {it.isNotBlank()}.joinToString("  ·  "),fontSize=13.sp,color=muted)
                             }
                             Icon(Icons.Rounded.ChevronRight,"Карточка")
                         }
@@ -331,9 +334,15 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         }
                     } else {
                         val distance = input.remainingKm?.let { "$it км" } ?: road?.let { String.format(Locale("ru"),"%.1f км",it.meters/1000) } ?: "—"
-                        Metrics(rows.size.toString() to "Заказов",sum.toString() to "Пакетов",distance to if(input.remainingKm!=null)"Rohlík" else "По дорогам")
+                        Metrics(rows.size.toString() to "Заказов",sum to "Пакетов",distance to if(input.remainingKm!=null)"Rohlík" else "По дорогам")
                     }
                     Column(Modifier.fillMaxWidth().clip(edge).background(panelColor).border(1.dp,lineColor,edge)) {
+                        if (missingBags >= 0) {
+                            Link(Icons.Rounded.Edit,"Уточнить пакеты","№${missingBags+1}",Color(0xFFFFC060)) {
+                                if (!saving) onEdit(missingBags)
+                            }
+                            HorizontalDivider(color=lineColor,modifier=Modifier.padding(horizontal=14.dp))
+                        }
                         Link(Icons.Rounded.WarningAmber,"Сложные адреса",problems.size.toString(),hot) {list(1)}
                         HorizontalDivider(color=lineColor,modifier=Modifier.padding(horizontal=14.dp))
                         Link(Icons.Rounded.ContentCopy,"Одинаковый адрес",same.size.toString(),blue) {list(2)}
@@ -362,7 +371,10 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                     Text(stop.address,fontWeight=FontWeight.Bold,fontSize=23.sp,lineHeight=27.sp)
                     Text(listOf(stop.fullName,stop.window).filter{ it.isNotBlank() }.joinToString("   ·   "),color=muted,fontSize=14.sp)
                     AddressPinMap(stop.address,hint,Modifier.fillMaxWidth().aspectRatio(1.75f))
-                    Metrics((pos+1).toString() to "Доставка",stop.bags.toString() to "Пакетов",stop.floor.ifBlank {"—"} to "Этаж")
+                    Metrics((pos+1).toString() to "Доставка",bagLabel(stop.bags) to "Пакетов",stop.floor.ifBlank {"—"} to "Этаж")
+                    if (stop.bags < 0 && !stop.cancelled) {
+                        TextButton(onClick = { onEdit(pos) }, enabled = !saving) { Text("Уточнить количество пакетов") }
+                    }
                     if(stop.floor.length>7) Text("Ориентир · ${stop.floor}",color=muted)
                     Text("Метки адреса",fontWeight=FontWeight.Bold,fontSize=19.sp)
                     Surface(shape=edge,color=panelColor,border=BorderStroke(1.dp,lineColor)) {

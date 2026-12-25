@@ -32,7 +32,15 @@ data class Card(val address: String, val bags: Int, val tip: Long? = null, val t
 }
 
 object RouteCheck {
-    private val label = Regex("""(?<![a-z])z\s*[b6]\s*[yvij]\s*[vw](?:a|ajicich)?[.,:·\s-]*z[a4]k[ae4]ze[kx](?![a-z])""")
+    // A clipped final v and y read as j are common in this narrow cell.
+    private const val LEFT = """z\s*[b6]\s*[yvij](?:\s*[vw](?:a|ajicich)?)?"""
+    private const val RIGHT = """z[a4]k[ae4]ze[kx]"""
+    private val label = Regex("""(?<![a-z])$LEFT[.,:·\s-]*$RIGHT(?![a-z])""")
+    private val firstWord = Regex("""$LEFT[.,:·-]?""")
+    private val secondWord = Regex("""$RIGHT[.:]?""")
+    private val completed = Regex("""\bodje[t7][yvij]?ch\s*k[o0][l1i]\b""")
+    private val warehouseLabel = Regex("""\bsklad\b""")
+    private val temperatureLabel = Regex("""\btep[l1i]ota\b""")
     private val digits = Regex("""[.:–—=|,\s-]*([0-9ilo]{1,3})(?![a-z0-9]|[.,:]\d)""")
     private fun plain(value: String) = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
         .replace(Regex("""\p{Mn}+"""), "").replace('\u00a0',' ')
@@ -43,72 +51,93 @@ object RouteCheck {
 
     fun expected(text: String): Int? {
         val input = plain(text)
-        val hits = label.findAll(input).mapNotNull { count(input.substring(it.range.last + 1)) }.toList()
+        val hits = label.findAll(input).mapNotNull {
+            val tail = input.substring(it.range.last + 1).trimStart().substringBefore('\n')
+            if (digits.matches(tail.trimEnd())) count(tail) else null
+        }.toList()
         if (hits.isNotEmpty()) return hits.distinct().singleOrNull()
         return input.lines().zipWithNext().mapNotNull { (above, below) ->
             if (label.matches(below.trim()) && digits.matches(above.trim())) count(above) else null
         }.distinct().singleOrNull()
     }
 
-    /** In the four-column dashboard the number of completed runs is one cell
-     * to the right of the number of stops. Match words to the cell, even when
-     * the text engine merged all four labels into one long line. */
+    // Estimate a substring's box only when ML Kit grouped several column labels
+    // into a single line. Word boxes, when available, take priority.
+    private fun part(box: OcrLine, text: String, match: MatchResult): OcrLine {
+        val width = box.right - box.left
+        return box.copy(left = box.left + width * match.range.first / text.length,
+            right = box.left + width * (match.range.last + 1) / text.length)
+    }
+
+    /** Never use the next OCR line as the count when coordinates are available.
+     * ML Kit may list the number first and the adjacent column many lines later. */
     fun expected(frame: OcrText): Int? {
-        if (frame.lines.isEmpty()) return expected(frame.text)
-        val boxes = frame.elements.ifEmpty { frame.lines }
-        val candidates = boxes.mapNotNull { b ->
-            val t = plain(b.text.trim())
-            if (!digits.matches(t)) null else count(t)?.let { b to it }
+        if (frame.lines.isEmpty() && frame.elements.isEmpty()) return expected(frame.text)
+        val boxes = frame.elements.ifEmpty { frame.lines }.map { it to plain(it.text.trim()) }
+        val candidates = boxes.mapNotNull { (box,t) ->
+            if (!digits.matches(t) || t.none(Char::isDigit)) null else count(t)?.let { box to it }
         }
+        val lines = frame.lines.ifEmpty { frame.elements }.map { it to plain(it.text.trim()) }
         val values = mutableSetOf<Int>()
-        var seen = false
-        fun probe(row: OcrLine, merged: Boolean) {
-            seen = true
-            val radius = (row.right - row.left) / 2 + row.height / 3
-            val vertical = candidates.filter { (b,_) ->
-                abs(b.centerX - row.centerX) <= radius && b.centerY > row.centerY &&
-                    b.centerY - row.centerY <= maxOf(b.height,row.height) * 2.8
-            }
-            if (vertical.isNotEmpty()) {
-                values.addAll(vertical.map { it.second })
-                return
-            }
-            if (merged) return
-            // Some screens place the value beside or above the label.
-            val adjacent = candidates.filter { (b,_) ->
-                abs(b.centerY - row.centerY) <= maxOf(row.height,b.height)*.68 && b.left >= row.right-row.height ||
-                    b.centerY < row.centerY && abs(b.centerX - row.centerX) <= radius &&
-                    row.centerY - b.centerY < maxOf(b.height,row.height)*2.1
-            }
-            values.addAll(adjacent.map { it.second })
-        }
-        val words = boxes.sortedBy { it.left }
-        val firstWord = Regex("""^z[b6][yvij][vw](?:a|ajicich)?[.,:·-]?$""")
-        val secondWord = Regex("""^z[a4]k[ae4]ze[kx][.:]?$""")
-        for (row in words) {
-            if (!firstWord.matches(plain(row.text.trim()))) continue
-            val second = words.firstOrNull {
-                secondWord.matches(plain(it.text.trim())) && it.left >= row.left &&
-                    it.left - row.right <= row.height * 2 && abs(it.centerY-row.centerY) <= row.height
-            } ?: continue
-            probe(row.copy(right = second.right, bottom = maxOf(row.bottom,second.bottom)), false)
-        }
-        for (row in frame.lines) {
-            val text = plain(row.text)
-            val match = label.find(text) ?: continue
-            seen = true
-            val tail = text.substring(match.range.last + 1)
-            val direct = count(tail)
-            if (direct != null) values.add(direct)
-            else if (!tail.any(Char::isLetterOrDigit)) probe(row,false)
-            else if (frame.elements.isEmpty() && match.range.first < 3) {
-                // Approximate only the left cell when an engine supplies no word boxes.
-                val width = (row.right-row.left)*match.value.length / text.length
-                probe(row.copy(right = row.left + width),true)
+        val anchors = mutableListOf<OcrLine>()
+        for ((box,t) in boxes) {
+            if (!firstWord.matches(t)) continue
+            for ((word,token) in boxes) {
+                if (!secondWord.matches(token)) continue
+                val height = maxOf(box.height,word.height)
+                val dx = word.centerX - box.centerX
+                if (dx <= 0 || word.left - box.right > 2 * height ||
+                    abs(word.centerY - box.centerY) > height * .65 + dx * .25) continue
+                anchors += box.copy(right = word.right, top = minOf(box.top,word.top),
+                    bottom = maxOf(box.bottom,word.bottom))
             }
         }
-        if (seen) return values.singleOrNull()
-        return expected(frame.lines.sortedWith(compareBy({ it.top }, { it.left })).joinToString("\n") { it.text })
+        val lineAnchors = mutableListOf<OcrLine>()
+        for ((box,t) in lines) {
+            val hit = label.find(t) ?: continue
+            val rest = t.substring(hit.range.last+1)
+            if (digits.matches(rest) && rest.any(Char::isDigit)) count(rest)?.let { values += it }
+            else lineAnchors += part(box,t,hit)
+        }
+        for (box in anchors.ifEmpty { lineAnchors }) {
+            val w = box.right - box.left
+            // A rotated label has a tall bounding box. Cap its influence so
+            // unrelated numbers lower down in the order list cannot match.
+            for ((n,value) in candidates) {
+                val h = maxOf(n.height.toDouble(),minOf(box.height.toDouble(),w * .25))
+                val dy = n.centerY - box.centerY
+                if (abs(n.centerX - box.centerX) <= w * .38 + h * .45 &&
+                    dy >= h * .4 && dy <= h * 3.25) values += value
+            }
+        }
+        if (values.isNotEmpty()) return values.singleOrNull()
+
+        // Fallback for an illegible first caption. The warehouse/temperature
+        // pair gives the distance and tilt between the first two columns.
+        // Transfer that vector to the completed-runs cell and require both
+        // numbers on the same baseline. No extrapolation from a lone number.
+        fun headings(pattern: Regex) = lines.mapNotNull { (box,t) ->
+            pattern.find(t)?.let { part(box,t,it) }
+        }
+        val laps = headings(completed).singleOrNull() ?: return null
+        val temp = headings(temperatureLabel).singleOrNull() ?: return null
+        // The last column also ends in «na sklad».
+        val depot = headings(warehouseLabel).singleOrNull { it.centerX < temp.centerX } ?: return null
+        val pitch = temp.centerX - depot.centerX
+        val rise = temp.centerY - depot.centerY
+        if (pitch < 3 * maxOf(depot.height,temp.height) || abs(rise) > pitch * .42 ||
+            abs(laps.centerX-temp.centerX) > pitch * .40 ||
+            (laps.centerY-temp.centerY).toDouble() !in pitch * .30..pitch * 1.65) return null
+        val adjacent = boxes.mapNotNull { (n,t) ->
+            if ((t.toIntOrNull() ?: -1) !in 0..999 || abs(n.centerX-laps.centerX) > pitch * .27 ||
+                (n.centerY-laps.centerY).toDouble() !in pitch * .07..pitch * .49) null else n
+        }.singleOrNull() ?: return null
+        for ((n,value) in candidates) {
+            if (abs(n.centerX - (adjacent.centerX - pitch)) <= pitch * .30 &&
+                abs(n.centerY - (adjacent.centerY - rise)) <= pitch * .19 &&
+                (n.centerY - (laps.centerY-rise)).toDouble() in pitch * .04..pitch * .57) values += value
+        }
+        return values.singleOrNull()
     }
 
     fun remainingKm(text: String): Int? {
@@ -142,13 +171,13 @@ object RouteCheck {
         val hasNames = a.fullName.isNotBlank() && b.fullName.isNotBlank()
         return 1 + (if (a.key == b.key) 2 else 0) +
             (if (hasNames && AddressHints.canonical(a.fullName) == AddressHints.canonical(b.fullName)) 8 else 0) +
-            (if (a.bags > 0 && a.bags == b.bags) 4 else 0)
+            (if (a.bags >= 0 && a.bags == b.bags) 4 else 0)
     }
 
     private fun fill(a: Stop, b: Stop): Stop = a.copy(
         firstName = a.firstName.ifBlank { b.firstName },
         lastName = a.lastName.ifBlank { b.lastName },
-        bags = if (a.bags == 0) b.bags else a.bags,
+        bags = if (a.bags == UNKNOWN_BAGS) b.bags else a.bags,
         window = a.window.ifBlank { b.window }, floor = a.floor.ifBlank { b.floor },
         suggestedTip = a.suggestedTip ?: b.suggestedTip
     )
@@ -195,7 +224,7 @@ object RouteCheck {
             val candidate = c.stop()
             val possible = stops.indices.filter { i ->
                 val s = stops[i]
-                matches(s, candidate) && (c.bags == 0 || s.bags == 0 || s.bags == c.bags) &&
+                matches(s, candidate) && (c.bags == UNKNOWN_BAGS || s.bags == UNKNOWN_BAGS || s.bags == c.bags) &&
                     (c.fullName.isBlank() || s.fullName.isBlank() || AddressHints.canonical(c.fullName) == AddressHints.canonical(s.fullName))
             }
             val index = possible.singleOrNull() ?: continue
@@ -204,8 +233,12 @@ object RouteCheck {
         }
         for ((i, readings) in proposals) {
             val stop = stops[i]
-            if (stop.cancelled || stop.tip != null || readings.map { it.tip }.distinct().size > 1) continue
-            result[i] = fill(stop, readings.first().stop()).copy(tip = readings.first().tip)
+            if (stop.cancelled || readings.map { it.tip }.distinct().size > 1 ||
+                stop.tip != null && stop.tip != readings.first().tip) continue
+            val known = readings.map { it.bags }.filter { it >= 0 }.distinct()
+            if (known.size > 1) continue
+            val observation = readings.first().stop().copy(bags = known.singleOrNull() ?: UNKNOWN_BAGS)
+            result[i] = fill(stop, observation).copy(tip = stop.tip ?: readings.first().tip)
         }
         return result
     }
@@ -230,7 +263,7 @@ object RouteCheck {
 
     fun validate(stops: List<Stop>, expected: Int, closing: Boolean) {
         require(expected in 1..999 && stops.size == expected) { "В списке ${stops.size} из $expected. Проверь пропуски и повторы." }
-        require(stops.all { it.key.isNotBlank() && it.bags in 0..999 }) { "Проверь адреса и пакеты" }
+        require(stops.all { it.key.isNotBlank() && it.bags in UNKNOWN_BAGS..999 }) { "Проверь адреса и пакеты" }
         checkCargo(stops)
         if (closing) {
             require(stops.all { it.cancelled || it.tip != null && it.tip in 0..99_999_999L }) {

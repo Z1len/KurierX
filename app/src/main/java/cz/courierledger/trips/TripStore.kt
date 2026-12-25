@@ -6,6 +6,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+// The signed Room column stores the exact count or UNKNOWN_BAGS, just like the draft.
+internal fun Stop.toSavedOrder(routeId: Long, customerId: Long, normalized: String) = OrderEntity(
+    routeId = routeId, customerId = customerId, normalizedAddress = normalized,
+    rawAddress = address.trim(), packages = bags, tipHellers = requireNotNull(tip),
+    cargo = cargo.trim().ifBlank { null }, source = DataSource.USER_CORRECTION
+)
+
 /** Drafts use the same encrypted Room database as shifts. They never enter payroll. */
 class TripStore(private val db: AppDatabase) {
     private val dao = db.courierDao()
@@ -50,9 +57,7 @@ class TripStore(private val db: AppDatabase) {
             val normalized = cz.courierledger.domain.AddressNormalizer.normalize(row.address)
             val customer = dao.insertCustomer(CustomerEntity(firstName = row.firstName.trim(), lastName = row.lastName.trim(),
                 displayAddress = row.address.trim(), normalizedAddress = normalized))
-            dao.insertOrder(OrderEntity(routeId = id, customerId = customer, normalizedAddress = normalized,
-                rawAddress = row.address.trim(), packages = row.bags, tipHellers = requireNotNull(row.tip), cargo = row.cargo.trim().ifBlank { null },
-                source = DataSource.USER_CORRECTION))
+            dao.insertOrder(row.toSavedOrder(id, customer, normalized))
         }
         check(dao.clearDraft(shift.id, draft.token) == 1)
         dao.audit(AuditLogEntity(action = "TRIP_COMPLETE", entityType = "Route", entityId = id.toString(),
@@ -90,7 +95,7 @@ class TripStore(private val db: AppDatabase) {
             val a = JSONArray(draft.stopsJson)
             return List(a.length()) { i ->
                 val row = a.getJSONObject(i)
-                Stop(row.getString("address"), row.optInt("bags", 0),
+                Stop(row.getString("address"), row.optInt("bags", UNKNOWN_BAGS),
                     if (row.has("tip")) row.getLong("tip") else null,
                     row.optBoolean("cancelled", false), row.optString("cargo", ""),
                     row.optString("firstName", ""), row.optString("lastName", ""), row.optString("window", ""),

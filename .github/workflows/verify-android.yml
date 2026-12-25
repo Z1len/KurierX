@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -55,6 +55,16 @@ jobs:
           assert suites and all(int(s.get('failures','0')) + int(s.get('errors','0')) + int(s.get('skipped','0')) == 0 for s in suites)
           print(sum(int(s.get('tests')) for s in suites),'tests in total')
           PY
+      - name: Summarise failed assertions from synthetic fixtures
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for p in glob.glob('app/build/test-results/test*UnitTest/TEST-*.xml'):
+              for t in ET.parse(p).getroot().findall('testcase'):
+                  for f in t.findall('failure'):
+                      print('Assertion failed', t.get('name'), (f.text or '')[:900])
+          PY
       - name: Check published Android certificate when available
         if: env.PACKAGE_APK == 'true'
         env:
@@ -62,10 +72,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/previous"
-          if gh release view v2.5.0 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
-            gh release download v2.5.0 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          if gh release view v2.5.1 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.5.1 -p '*.apk' -D "$RUNNER_TEMP/previous"
           else
-            echo "No published v2.5.0 APK found for comparison"
+            echo "No published v2.5.1 APK found for comparison"
           fi
       - name: Sign, verify and package the update
         if: env.PACKAGE_APK == 'true'
@@ -84,13 +94,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.1.apk
+          apk=KurierX-2.5.2.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20501' versionName='2.5.1'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20502' versionName='2.5.2'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -113,7 +123,7 @@ jobs:
                 echo "::error::Certificate does not match the previous release"
                 exit 1
               fi
-              echo "KX verified certificate matches v2.5.0"
+              echo "KX verified certificate matches v2.5.1"
             fi
           done
           sha256sum "$apk"
@@ -122,8 +132,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.1-Android
-          path: KurierX-2.5.1.apk
+          name: KurierX-2.5.2-Android
+          path: KurierX-2.5.2.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -133,7 +143,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android')
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android')
     needs: verify
     permissions:
       contents: read
@@ -144,11 +154,11 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.1-Android
+          name: KurierX-2.5.2-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v2.5.0 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+        run: gh release download v2.5.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -164,14 +174,16 @@ jobs:
             printf 'avd.ini.encoding=UTF-8\npath=%s/kxverify.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/kxverify.ini"
           fi
           test -s "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
+          sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
+          echo "disk.dataPartition.size=2304M" >> "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-      - name: Install 2.5.0, update in place, check application startup offline
+      - name: Install 2.5.1, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb start-server
-          emulator -avd kxverify -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator -avd kxverify -partition-size 2304 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
           emulator_pid=$!
           trap 'adb emu kill || true' EXIT
           for n in {1..70}; do
@@ -199,14 +211,14 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          adb install -r KurierX-2.5.1.apk
+          adb install -r KurierX-2.5.2.apk
           launch
-          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.1'
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.2'
           echo 'KX verified in-place upgrade and offline startup on Android 34'
 
   gallery:
     if: >-
-      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android') ||
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android') ||
       startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -257,6 +269,8 @@ jobs:
             printf 'avd.ini.encoding=UTF-8\npath=%s/kxverify.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/kxverify.ini"
           fi
           test -s "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
+          sed -i '/^disk.dataPartition.size/d' "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
+          echo "disk.dataPartition.size=2304M" >> "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       - name: Exercise real route screens on synthetic orders and run ML Kit
@@ -264,7 +278,7 @@ jobs:
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           adb start-server
-          emulator -avd kxverify -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator -avd kxverify -partition-size 2304 -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
           emulator_pid=$!
           trap 'adb emu kill || true' EXIT
           for n in {1..70}; do
@@ -326,7 +340,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.1-Screens
+          name: KurierX-2.5.2-Screens
           path: shots/*.png
           retention-days: 7
           if-no-files-found: warn

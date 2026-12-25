@@ -134,11 +134,17 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                         Text("$progress / $expected", fontSize = 32.sp, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.weight(1f))
                         Text(if (history) "Чаевые  " + Money(rows.sumOf { it.tip ?: 0L }).czkText()
-                             else "${input.type}  ·  ${rows.sumOf { it.bags }} пак.",
+                             else "${input.type}  ·  ${bagTotal(rows)} пак.",
                              color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     LinearProgressIndicator(progress = { (progress.toFloat() / expected.coerceAtLeast(1)).coerceIn(0f,1f) },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    val missing = rows.indexOfFirst { !it.cancelled && it.bags < 0 }
+                    if (missing >= 0 && !scanning) {
+                        TextButton(onClick = { editing = missing }, enabled = !saving) {
+                            Text("Уточнить пакеты · заказ №${missing + 1}", color = MaterialTheme.colorScheme.tertiary)
+                        }
+                    }
                 }
             }
             if (!inList) {
@@ -205,6 +211,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
                             Text(bill.gross.czkText(), fontWeight = FontWeight.Black, fontSize = 30.sp)
                             Text("Заказы  ${paid.size} / $expected    ·    ${bill.base.czkText()}")
+                            Text("Пакеты  ${bagTotal(paid)}")
                             if (bill.regionBonus.hellers > 0) Text("Region    + ${bill.regionBonus.czkText()}")
                             Text("Чаевые    + ${bill.tips.czkText()}")
                             if (paid.size < expected) Text("Отменено    ${expected - paid.size}")
@@ -253,7 +260,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 fontWeight = FontWeight.Bold)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                                 Text(stop.address, fontWeight = FontWeight.SemiBold)
-                                Text("${stop.bags} пак.", style = MaterialTheme.typography.bodySmall)
+                                Text("${bagLabel(stop.bags)} пак.", style = MaterialTheme.typography.bodySmall,
+                                    color = if (stop.bags < 0 && !stop.cancelled) MaterialTheme.colorScheme.tertiary else LocalContentColor.current)
                                 if (stop.key in repeats) Text("Один адрес", color = Color(0xFF92C2FF), fontSize = 12.sp)
                                 if (history && stop.key in earlier) Text("Уже был сегодня · сверь карго", color = Color(0xFFFFB265),fontSize = 12.sp)
                                 if (history && stop.cargo.isNotBlank()) Text("Карго " + stop.cargo, fontSize = 12.sp)
@@ -290,7 +298,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     }
     editing?.let { index ->
         val original = rows.getOrNull(index)
-        EditStop(original ?: Stop(""), history, original != null && !history && draft == null,
+        EditStop(original ?: Stop("", bags = UNKNOWN_BAGS), history, original != null && !history && draft == null,
             onDismiss = { editing = null }, onSave = { updated ->
                 if (updated != null && updated.cargo.isNotBlank() && rows.indices.any { it != index &&
                     RouteCheck.cargoKey(rows[it].cargo) == RouteCheck.cargoKey(updated.cargo) }) {
@@ -320,7 +328,7 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
     var last by remember { mutableStateOf(row.lastName) }
     var floor by remember { mutableStateOf(row.floor) }
     var window by remember { mutableStateOf(row.window) }
-    var bags by remember { mutableStateOf(row.bags.takeIf { it > 0 }?.toString().orEmpty()) }
+    var bags by remember { mutableStateOf(bagInput(row.bags)) }
     var tip by remember { mutableStateOf(row.tip?.let { BigDecimal.valueOf(it,2).toPlainString() }.orEmpty()) }
     var cargo by remember { mutableStateOf(row.cargo) }
     var cancelled by remember { mutableStateOf(row.cancelled) }
@@ -339,7 +347,10 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
                     OutlinedTextField(floor, { floor = it.take(100) }, label = { Text("Этаж или ориентир") }, singleLine = true)
                 }
                 OutlinedTextField(bags, { bags = it.filter(Char::isDigit).take(3) }, singleLine = true,
-                    label = { Text("Пакеты") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    label = { Text("Пакеты") }, placeholder = { Text("?") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                if (bags.isBlank() && !cancelled) Text("Количество неизвестно. Если пакетов нет, введи 0.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 if (history) {
                     row.suggestedTip?.let { suggested ->
                         TextButton(onClick = { tip = BigDecimal.valueOf(suggested, 2).toPlainString(); cancelled = false }) {
@@ -364,8 +375,10 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
                 if (removable) TextButton(onClick = { onSave(null) }) { Text("Удалить строку") }
             }
         }, confirmButton = {
-            TextButton(enabled = address.isNotBlank() && (!history || cancelled || amount != null && amount in 0..99_999_999L),
-                onClick = { onSave(row.copy(address = address.trim(), bags = bags.toIntOrNull() ?: 0,
+            // A bag correction may leave a pending tip unresolved. Closing still requires a checked amount.
+            val pendingTip = row.tip == null && tip.isBlank()
+            TextButton(enabled = address.isNotBlank() && (!history || cancelled || pendingTip || amount != null && amount in 0..99_999_999L),
+                onClick = { onSave(row.copy(address = address.trim(), bags = bagsFromInput(bags),
                     tip = if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
                     firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim())) }) { Text("Сохранить") }
         }, dismissButton = { TextButton(onClick = onDismiss) { Text("Назад") } })
