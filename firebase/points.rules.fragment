@@ -1,0 +1,19 @@
+    match /address_hints/{hash}/points/{pinId} {
+      function validPinPath() {
+        return hash.matches('^[0-9a-f]{64}$') && pinId.matches('^[a-f0-9-]{36}$');
+      }
+      function validPin() {
+        let p = request.resource.data;
+        return p.keys().hasOnly(['author', 'kind', 'lat', 'lon', 'updatedAt'])
+          && p.author == request.auth.uid && p.updatedAt == request.time
+          && p.kind in ['ENTRANCE', 'PARKING']
+          && p.lat is number && p.lat >= 48.4 && p.lat <= 51.2
+          && p.lon is number && p.lon >= 12.0 && p.lon <= 18.9;
+      }
+      allow get: if validPinPath() && canUseHints();
+      allow list: if hash.matches('^[0-9a-f]{64}$') && request.query.limit != null
+        && request.query.limit <= 80 && canUseHints();
+      allow create: if validPinPath() && canUseHints() && validPin();
+      allow update: if validPinPath() && canUseHints() && resource.data.author == request.auth.uid && validPin();
+      allow delete: if validPinPath() && canUseHints() && (resource.data.author == request.auth.uid || isOwner());
+    }

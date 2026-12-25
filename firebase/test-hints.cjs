@@ -3,6 +3,7 @@ const {doc, collection, setDoc, getDoc, getDocs, deleteDoc, query, limit, server
 const {readFileSync} = require('node:fs')
 const projectId = 'demo-kurierx'
 async function main() {
+  if (!readFileSync('test-hints.rules','utf8').includes(readFileSync('points.rules.fragment','utf8'))) throw Error('Pin rules out of sync')
   const env = await initializeTestEnvironment({projectId, firestore: {rules:readFileSync('test-hints.rules', 'utf8')}})
   const base = 'address_hints/' + 'a'.repeat(64) + '/reports'
   const sample = () => ({tags:['NO_LIFT', 'PARKING'], updatedAt:serverTimestamp()})
@@ -31,6 +32,26 @@ async function main() {
     await assertFails(getDoc(doc(second,'users','riderA')))
     await assertSucceeds(setDoc(entry,{...sample(),tags:['WALK']}))
     await assertSucceeds(deleteDoc(entry))
+    const points = 'address_hints/' + 'a'.repeat(64) + '/points'
+    const pid = '12345678-0000-4000-8000-0123456789ab'
+    const pin = (kind = 'ENTRANCE') => ({kind, lat:50, lon:14.5, author:'riderA', updatedAt:serverTimestamp()})
+    const here = doc(first,points,pid), there = doc(second,points,pid)
+    await assertSucceeds(setDoc(here,pin()))
+    await assertSucceeds(getDoc(there))
+    await assertSucceeds(getDocs(query(collection(second,points),limit(80))))
+    await assertFails(getDocs(collection(second,points)))
+    await assertFails(getDocs(query(collection(second,points),limit(81))))
+    await assertFails(getDoc(doc(as('frozen'),points,pid)))
+    await assertFails(getDoc(doc(env.unauthenticatedContext().firestore(),points,pid)))
+    await assertFails(setDoc(doc(as('revoked'),points,pid),{...pin(),author:'revoked'}))
+    await assertFails(setDoc(doc(first,points,'invalid'),pin()))
+    await assertFails(setDoc(there,{...pin(),author:'riderB'}))
+    await assertFails(deleteDoc(there))
+    for (const bad of [{author:'riderB'}, {note:'test'}, {kind:'OTHER'}, {updatedAt:123}, {lat:12.3}, {lon:100}, {lat:'50'}]) {
+      await assertFails(setDoc(here,{...pin(),...bad}))
+    }
+    await assertSucceeds(setDoc(here,pin('PARKING')))
+    await assertSucceeds(deleteDoc(here))
     console.log("Address report access checks passed")
   } finally { await env.cleanup() }
 }
