@@ -1,0 +1,15 @@
+{
+  "hosting": {
+    "public": "public",
+    "ignore": [".*", "**/node_modules/**"],
+    "headers": [
+      {"source":"**","headers":[
+        {"key":"X-Content-Type-Options","value":"nosniff"},
+        {"key":"X-Frame-Options","value":"DENY"},
+        {"key":"Referrer-Policy","value":"strict-origin"},
+        {"key":"Cache-Control","value":"no-store"}
+      ]},
+      {"source":"**/*.mjs","headers":[{"key":"Content-Type","value":"application/javascript; charset=utf-8"}]}
+    ]
+  }
+}

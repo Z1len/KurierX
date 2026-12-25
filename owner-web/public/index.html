@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0c0e12">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="strict-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' https://www.gstatic.com; style-src 'self' 'unsafe-inline'; connect-src 'self' https://*.googleapis.com; img-src 'self' https://tile.openstreetmap.org data:; form-action 'none'; base-uri 'none'; object-src 'none'">
+  <title>KurierX Control</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./control.mjs"></script>
+</head>
+<body>
+  <div id="login">
+    <form id="auth" class="card">
+      <div class="brand">Kurier<span>X</span><em>CONTROL</em></div>
+      <h1>Вход владельца</h1>
+      <label>Email<input type="email" name="email" autocomplete="username" required autofocus maxlength="254"></label>
+      <label>Пароль<input type="password" name="password" autocomplete="current-password" maxlength="512" required></label>
+      <details id="config">
+        <summary>Проект Firebase</summary>
+        <label>Project ID<input name="project" autocomplete="off"></label>
+        <label>Публичный Web API Key<input name="api" autocomplete="off"></label>
+        <small>Только настройки веб-приложения KurierX из консоли Firebase. Не вводи закрытый ключ сервера.</small>
+      </details>
+      <button class="hot" disabled>Войти в Control →</button>
+      <div id="fail" role="alert"></div>
+      <small>Сеанс действует в этой вкладке. Через 20 минут бездействия доступ закроется.</small>
+      <noscript>Для работы панели включи JavaScript.</noscript>
+    </form>
+  </div>
+  <div id="panel" hidden>
+    <aside>
+      <div class="brand">Kurier<span>X</span><em>CONTROL</em></div>
+      <nav></nav>
+      <button data-act="logout">Выйти</button>
+    </aside>
+    <main>
+      <header><div><div class="kicker" id="stamp"></div><h1 id="page"></h1></div>
+        <div class="row"><button data-act="sync">↻ Обновить</button><button class="mobile" data-act="logout">Выйти</button></div>
+      </header>
+      <section id="filters">
+        <label class="wide">Поиск<input id="q" type="search" placeholder="Курьер, ID, адрес, карго…" autocomplete="off"></label>
+        <label>Курьер<select id="uid"></select></label>
+        <label>С<input type="date" id="from"></label>
+        <label>По<input type="date" id="to"></label>
+        <button data-act="clear">Сбросить</button>
+      </section>
+      <div id="period" class="row"></div>
+      <div id="warnings" role="alert"></div>
+      <section id="body"></section>
+    </main>
+  </div>
+  <dialog id="detail"><div id="dialogBody"></div></dialog>
+  <output id="toast" hidden></output>
+</body>
+</html>
