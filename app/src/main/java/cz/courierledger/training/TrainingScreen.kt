@@ -124,64 +124,64 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
                 showList()
                 Toast.makeText(context,"Запись изменилась или больше недоступна.",Toast.LENGTH_SHORT).show()
             }
-            return@key
-        }
-        fun back() {
-            when {
-                page==Page.LIST -> onBack()
-                page==Page.FORM && editing!=null -> { editing=null; page=Page.RECORD }
-                else -> showList()
-            }
-        }
-        BackHandler(onBack=::back)
-        Column(Modifier.fillMaxSize().background(dark).imePadding().padding(horizontal=16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
-                IconButton(onClick=::back) { Icon(Icons.Rounded.ArrowBack,"Назад") }
-                Text(page.title,Modifier.weight(1f),fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight.Bold)
-                if (page == Page.LIST || page == Page.RECORD) IconButton(onClick=store::refresh,enabled=!store.loading) {
-                    Icon(Icons.Rounded.Refresh,"Обновить")
+        } else {
+            fun back() {
+                when {
+                    page==Page.LIST -> onBack()
+                    page==Page.FORM && editing!=null -> { editing=null; page=Page.RECORD }
+                    else -> showList()
                 }
             }
-            if (store.localError) KText("Не все данные доступны на телефоне. Проверь синхронизацию перед выходом.",MaterialTheme.colorScheme.error)
-            if (store.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else when (page) {
-                Page.LIST -> Records(store,list,add={ chosen=null; page=Page.FORM },
-                    show={ chosen=it.id; page=Page.RECORD },guide={ page=Page.GUIDE })
-                Page.GUIDE -> CoachGuide(store,owner)
-                Page.FORM -> SessionEditor(editing,initialName) { form ->
-                    val original=editing
-                    if (original!=null) {
-                        change=LessonChange(original,form.trimmed())
-                    } else if (chosen==null && page==Page.FORM) {
-                        chosen=store.add(form).id
-                        page=Page.RECORD
+            BackHandler(onBack=::back)
+            Column(Modifier.fillMaxSize().background(dark).imePadding().padding(horizontal=16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                    IconButton(onClick=::back) { Icon(Icons.Rounded.ArrowBack,"Назад") }
+                    Text(page.title,Modifier.weight(1f),fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight.Bold)
+                    if (page == Page.LIST || page == Page.RECORD) IconButton(onClick=store::refresh,enabled=!store.loading) {
+                        Icon(Icons.Rounded.Refresh,"Обновить")
                     }
                 }
-                Page.RECORD -> if (selected != null) Record(selected,store,
-                    edit={ editing=selected; page=Page.FORM },
-                    remove={ change=LessonChange(selected,null) },start={ askPin=true })
-            }
-        }
-        change?.let { request ->
-            ConfirmLessonChange(request,store,cancel={ change=null }) {
-                if (change===request) {
-                    if (request.form==null) showList()
-                    else { change=null; editing=null; page=Page.RECORD }
-                    Toast.makeText(context,if (request.form==null) "Запись удалена" else "Изменения сохранены",Toast.LENGTH_SHORT).show()
+                if (store.localError) KText("Не все данные доступны на телефоне. Проверь синхронизацию перед выходом.",MaterialTheme.colorScheme.error)
+                if (store.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else when (page) {
+                    Page.LIST -> Records(store,list,add={ chosen=null; page=Page.FORM },
+                        show={ chosen=it.id; page=Page.RECORD },guide={ page=Page.GUIDE })
+                    Page.GUIDE -> CoachGuide(store,owner)
+                    Page.FORM -> SessionEditor(editing,initialName) { form ->
+                        val original=editing
+                        if (original!=null) {
+                            change=LessonChange(original,form.trimmed())
+                        } else if (chosen==null && page==Page.FORM) {
+                            chosen=store.add(form).id
+                            page=Page.RECORD
+                        }
+                    }
+                    Page.RECORD -> if (selected != null) Record(selected,store,
+                        edit={ editing=selected; page=Page.FORM },
+                        remove={ change=LessonChange(selected,null) },start={ askPin=true })
                 }
             }
-        }
-        if (askPin && selected != null) TrainingPin("Подтверди запуск теста",cancel={ askPin=false }) {
-            askPin=false
-            val row=store.entries[selected.id]
-            if (row!=null && row.score==null) {
-                if(manager.startExamGuard()) {
-                    if (row.variant==null) store.put(row.begin())
-                    examVariant=store.entries[row.id]?.variant
-                } else Toast.makeText(context,"Не удалось защитить вход. Повтори попытку.",Toast.LENGTH_LONG).show()
+            change?.let { request ->
+                ConfirmLessonChange(request,store,cancel={ change=null }) {
+                    if (change===request) {
+                        if (request.form==null) showList()
+                        else { change=null; editing=null; page=Page.RECORD }
+                        Toast.makeText(context,if (request.form==null) "Запись удалена" else "Изменения сохранены",Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
+            if (askPin && selected != null) TrainingPin("Подтверди запуск теста",cancel={ askPin=false }) {
+                askPin=false
+                val row=store.entries[selected.id]
+                if (row!=null && row.score==null) {
+                    if(manager.startExamGuard()) {
+                        if (row.variant==null) store.put(row.begin())
+                        examVariant=store.entries[row.id]?.variant
+                    } else Toast.makeText(context,"Не удалось защитить вход. Повтори попытку.",Toast.LENGTH_LONG).show()
+                }
+            }
+            if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); examVariant=null }
         }
-        if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); examVariant=null }
     }
 }
 
