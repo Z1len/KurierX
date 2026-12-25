@@ -9,6 +9,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
+    if: "!startsWith(github.event.head_commit.message, 'Retest signed KurierX 2.5.0 on Android 14')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -131,14 +132,28 @@ jobs:
         if: always()
         run: rm -f app/google-services.json "$RUNNER_TEMP/kx-key.jks"
   upgrade:
-    if: github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android')
+    if: >-
+      always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
+      ((needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android')) ||
+      startsWith(github.event.head_commit.message, 'Retest signed KurierX 2.5.0 on Android 14'))
     needs: verify
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 16
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.verify.result == 'success'
         with:
           name: KurierX-2.5.0-Android
+      - name: Retest the exact signed package from run 51809948236
+        if: needs.verify.result == 'skipped'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51809948236 --repo "$GITHUB_REPOSITORY" -n KurierX-2.5.0-Android
+          echo "f94675fe1fd2ef58a8c895b88e64fb87a5a8e6951f58c10fac62552059681d08  KurierX-2.5.0.apk" | sha256sum --check
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,15 +163,17 @@ jobs:
           set -euo pipefail
           sudo chmod g+rw /dev/kvm
           sudo chgrp "$(id -gn)" /dev/kvm
-          sdkmanager "platform-tools" "emulator" "system-images;android-34;default;x86_64" > "$RUNNER_TEMP/sdk.log"
-          echo no | avdmanager create avd --force --name kxverify --package 'system-images;android-34;default;x86_64'
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          export PATH="$(dirname "$sdk"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+          avdmanager create avd --force --name kxverify --package 'system-images;android-34;google_apis;x86_64' <<<no
       - name: Install 2.4.1, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           emulator -avd kxverify -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
           trap 'adb emu kill || true' EXIT
-          timeout 160 adb wait-for-device
+          timeout 160 adb wait-for-device || { tail -60 "$RUNNER_TEMP/avd.log"; exit 1; }
           for n in {1..120}; do
             if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
             sleep 2
@@ -170,7 +187,7 @@ jobs:
             adb shell am start -W -n cz.courierledger/.MainActivity
             sleep 7
             adb shell pidof cz.courierledger || { adb logcat -d -b crash -t 45; exit 1; }
-            adb shell dumpsys activity activities | grep -E 'mResumedActivity.*cz.courierledger|topResumedActivity.*cz.courierledger'
+            adb shell dumpsys activity activities | grep -Ei 'resumed.*cz.courierledger' || adb shell dumpsys window | grep -E 'mCurrentFocus.*cz.courierledger'
           }
           old=$(find previous -type f -name '*.apk' | head -1)
           adb install "$old"
