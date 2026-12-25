@@ -38,7 +38,7 @@ class Finder(private val context: Context) {
     suspend fun locate(): Geo = locateFix().point
 
     @android.annotation.SuppressLint("MissingPermission")
-    suspend fun locateFix(): Fix {
+    suspend fun locateFix(accept: (Fix) -> Boolean = { true }): Fix {
         val manager = context.getSystemService(LocationManager::class.java) ?: error("Нет службы геолокации")
         val enabled = manager.getProviders(true)
         val providers = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in enabled }
@@ -56,7 +56,7 @@ class Finder(private val context: Context) {
                     }
                 }
             } catch (_: SecurityException) { null } catch (_: IllegalArgumentException) { null }
-            if (result != null) return result
+            if (result != null && accept(result)) return result
         }
         error("Нет GPS. Включи геолокацию или введи точку старта.")
     }

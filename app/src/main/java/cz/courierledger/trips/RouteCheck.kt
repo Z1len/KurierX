@@ -63,6 +63,9 @@ object RouteCheck {
         return result
     }
 
+    // Exclusions are explicit. Repeated addresses never reduce the paid count.
+    fun delivered(stops: List<Stop>): List<Stop> = stops.filterNot { it.cancelled }
+
     fun validate(stops: List<Stop>, expected: Int, closing: Boolean) {
         require(expected in 1..999 && stops.size == expected) { "В списке ${stops.size} из $expected. Проверь пропуски и повторы." }
         require(stops.all { it.key.isNotBlank() && it.bags in 0..999 }) { "Проверь адреса и пакеты" }

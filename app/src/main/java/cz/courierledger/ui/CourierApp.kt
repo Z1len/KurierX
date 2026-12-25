@@ -126,7 +126,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     val shiftId = state.activeShift?.id ?: -1L
     val draft by remember(shiftId) { repo.trips.observe(shiftId) }.collectAsState(initial = null)
-    val input = remember(shiftId, draft?.token) { TripInput(AppSettings(context).defaultWarehouse, draft) }
+    val input = remember(shiftId, draft?.token) { vm.tripInput(shiftId, AppSettings(context).defaultWarehouse, draft) }
     var fuelAddress by remember { mutableStateOf("") }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }

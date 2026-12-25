@@ -52,15 +52,18 @@ internal fun WarehouseReminder(draft: TripDraft, checkingHistory: Boolean, onRev
     val enabled = settings.getBoolean("arrival_enabled", true)
     LaunchedEffect(owner, draft.token, granted, enabled, checkingHistory) {
         if (!enabled || !granted || checkingHistory) return@LaunchedEffect
-        val depot = withContext(Dispatchers.IO) {
-            runCatching { finder.resolve(Warehouses.addresses.getValue(draft.warehouse)) }.getOrNull()
-        } ?: return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            var target: cz.courierledger.fuel.Geo? = null
             while (isActive && stage != Arrival.DISMISSED && stage != Arrival.SUGGEST) {
                 try {
-                    val fix = finder.locateFix()
-                    if (fix.time >= draft.startedAt && System.currentTimeMillis() - fix.time in 0L..60_000L)
-                        stage = stage.observe(fix.point.meters(depot), fix.accuracy)
+                    val depot = target ?: withContext(Dispatchers.IO) {
+                        finder.resolve(Warehouses.addresses.getValue(draft.warehouse))
+                    }.also { target = it }
+                    val fix = finder.locateFix {
+                        it.accuracy in 0.0..120.0 && it.time >= draft.startedAt &&
+                            System.currentTimeMillis() - it.time in 0L..60_000L
+                    }
+                    stage = stage.observe(fix.point.meters(depot), fix.accuracy)
                 } catch (e: CancellationException) { throw e }
                   catch (_: Exception) { /* GPS is optional, manual review stays available. */ }
                 delay(35_000)

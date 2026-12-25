@@ -96,4 +96,12 @@ class RouteCheckTest {
         assertEquals(Arrival.SUGGEST,away.observe(80.0,20.0))
         assertEquals(Arrival.DISMISSED,Arrival.DISMISSED.observe(25.0,12.0))
     }
+
+    @Test fun cancellationsAreExplicitAndDoNotRemoveTheOtherCustomer() {
+        val orders = listOf(Stop(a.address,4,0L),Stop(a.address,4,cancelled=true),Stop(a.address,4,1500L))
+        RouteCheck.validate(orders,3,true)
+        val paid = RouteCheck.delivered(orders)
+        assertEquals(2,paid.size)
+        assertEquals(1500L,paid.sumOf { it.tip!! })
+    }
 }

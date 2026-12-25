@@ -36,7 +36,7 @@ class ReconciliationEngine(private val dao: CourierDao) {
                 items += CheckItem(
                     reported == raw,
                     "Количество в трассе #${route.id}",
-                    "План Zbýv. zakázek $reported, выполнено $raw"
+                    "После отмен ожидается $reported, выполнено $raw"
                 )
             }
         }

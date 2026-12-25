@@ -40,6 +40,25 @@ data class MainUiState(
 }
 
 class MainViewModel(private val repo: CourierRepository) : ViewModel() {
+    // Retain unfinished edits across rotation without putting addresses or tips in a Bundle.
+    // The Room observer may emit a temporary null while the new Activity subscribes.
+    private var inputShift = -1L
+    private var preparing: TripInput? = null
+    private var reviewing: Pair<String, TripInput>? = null
+
+    internal fun tripInput(shiftId: Long, warehouse: Warehouse, draft: TripDraft?): TripInput {
+        if (inputShift != shiftId) {
+            inputShift = shiftId
+            preparing = null
+            reviewing = null
+        }
+        if (draft == null || draft.shiftId != shiftId)
+            return preparing ?: TripInput(warehouse, null).also { preparing = it }
+        preparing = null
+        return reviewing?.takeIf { it.first == draft.token }?.second
+            ?: TripInput(warehouse, draft).also { reviewing = draft.token to it }
+    }
+
     private val error = MutableStateFlow<String?>(null)
     private val lastReconciliation = MutableStateFlow<ReconciliationResult?>(null)
 

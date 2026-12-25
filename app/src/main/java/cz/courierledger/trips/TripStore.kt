@@ -33,11 +33,11 @@ class TripStore(private val db: AppDatabase) {
         RouteCheck.validate(checked, draft.expected, true)
         val planned = decode(draft)
         require(checked.indices.all { i -> checked[i].key == planned[i].key }) { "Изменился порядок адресов" }
+        val delivered = RouteCheck.delivered(checked)
         val now = System.currentTimeMillis()
         val id = dao.insertRoute(RouteEntity(shiftId = shift.id, routeDate = shift.date, routeType = draft.routeType,
-            warehouse = draft.warehouse, reportedOrderCount = draft.expected, startedAt = draft.startedAt,
+            warehouse = draft.warehouse, reportedOrderCount = delivered.size, startedAt = draft.startedAt,
             finishedAt = now, confirmed = true, source = DataSource.USER_CORRECTION))
-        val delivered = checked.filterNot { it.cancelled }
         for (row in delivered) {
             val customer = dao.insertCustomer(CustomerEntity(firstName = "", lastName = "",
                 displayAddress = row.address.trim(), normalizedAddress = row.key))
