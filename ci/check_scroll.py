@@ -62,7 +62,7 @@ def verify(mode):
     for _ in range(5):
         adb("shell", "input", "swipe", 400, 1280, 400, 440, 325)
         time.sleep(.7)
-        screen = wait_for("Адреса трассы" if mode == "stops" else "Километраж")
+        screen = wait_for("Адреса трассы" if mode == "stops" else "Обучение / Как пользоваться")
         if top not in screen and all(label in screen for label in anchors):
             break
     else:

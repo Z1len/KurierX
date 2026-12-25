@@ -141,6 +141,13 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
 
     MaterialTheme(colorScheme = AppDarkColors) {
+        var requestLaunch by remember { mutableStateOf<PlanRequest?>(null) }
+        val teamRequest = if(licenseState is LicenseState.Active) {
+            TeamLink(repo,licenseState.profile.uid,tab==Tab.HOME && !showAddresses,!showTutorial) {
+                requestLaunch=it
+                tab=Tab.CALENDAR
+            }
+        } else null
         BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
@@ -161,7 +168,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                         onOpenScanner = { tab = Tab.TRIP }, onDeveloperUnlocked = { developerUnlocked = true },
                         onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
                         input = input, activeTrip = currentDraft, homeList = homeList)
-                    Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
+                    Tab.CALENDAR -> CalendarScreen(repo, state.calendar, teamRequest,
+                        requestLaunch?.takeIf { it==teamRequest },{requestLaunch=null})
                     Tab.STATS -> StatsScreen(vm)
                     Tab.FINDER -> {
                         BackHandler(enabled = fromTrip && input.rows.isNotEmpty()) { tab = Tab.TRIP }
@@ -189,7 +197,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             }
         }
         if (showTutorial) {
-            KurierXTutorial(
+            CourierGuide(
                 onFinish = { featureStore.tutorialCompleted = true; showTutorial = false },
                 onSkip = { featureStore.tutorialCompleted = true; showTutorial = false }
             )
@@ -890,7 +898,7 @@ private fun EditCustomerDialog(
                         singleLine = true
                     )
                 }
-                if (packages.isBlank()) Text("Количество неизвестно. Если пакетов нет, введи 0.",
+                if (packages.isBlank()) Text("Количество неизвестно. Проверь строку Tašky на экране заказа.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
                 Text("После изменения адреса merge-группы этой трассы будут безопасно пересчитаны.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -920,7 +928,8 @@ private data class CalendarImportDraft(
 private data class CalendarStoredPhoto(val uri: Uri, val localPath: String, val sha256: String)
 
 @Composable
-private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryEntity>) {
+private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryEntity>,
+    request: PlanRequest?, open: PlanRequest?, onLaunched:()->Unit) {
     val calendarList = rememberLazyListState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1013,6 +1022,13 @@ private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryE
         }.onFailure { calendarMessage = "Не удалось открыть камеру: ${it.message}" }
     }
 
+    LaunchedEffect(open?.id) {
+        if(open!=null) {
+            month=open.month
+            onLaunched()
+            galleryLauncher.launch("image/*")
+        }
+    }
     val reviewDrafts = importDrafts
     val reviewMonth = importMonth
     if (reviewDrafts != null && reviewMonth != null) {
@@ -1036,9 +1052,11 @@ private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryE
                                 plannedStartMinutes = minutes,
                                 plannedRings = rings,
                                 warehouse = draft.warehouse,
+                                importRequestId = request?.takeIf { it.month==reviewMonth }?.id,
                                 source = DataSource.IMPORT
                             )
                         }
+                        require(parsedEntries.isNotEmpty()) { "На скриншоте нет блоков" }
                         repo.replaceCalendarMonth(reviewMonth, parsedEntries, DataSource.IMPORT)
                     }.onSuccess {
                         calendarMessage = "✓ График за ${monthTitle(reviewMonth)} сохранён. План смен теперь берётся из календаря."
@@ -1603,16 +1621,24 @@ private fun StatMetric(label: String, value: String, modifier: Modifier = Modifi
 }
 
 
-private enum class MorePage { MENU, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
+private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
 internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit,
                         menuList: LazyListState) {
     var page by remember { mutableStateOf(MorePage.MENU) }
+    val granted by licenseManager.trainer.collectAsState()
+    val owner = licenseState == LicenseState.Owner
+    val profile = (licenseState as? LicenseState.Active)?.profile
+    val canTrain = owner || (profile!=null && granted)
+    LaunchedEffect(canTrain) { if(!canTrain && page==MorePage.TRAINING) page=MorePage.MENU }
     LaunchedEffect(resetKey) { page = MorePage.MENU }
     val authorize = rememberDeveloperAccess(developerUnlocked, { onDeveloperUnlocked(true) }, page)
     BackHandler(enabled = page != MorePage.MENU) { page = MorePage.MENU }
     when (page) {
+        MorePage.TRAINING -> if(canTrain) cz.courierledger.training.TrainingScreen(
+            profile?.uid ?: cz.courierledger.security.KURIERX_OWNER_UID,owner,
+            profile?.let { it.firstName+" "+it.lastName }.orEmpty()) { page=MorePage.MENU }
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
         MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
@@ -1633,6 +1659,8 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
         MorePage.MENU -> Column(Modifier.fillMaxSize()) {
             MoreMenuPanel(
                 listState = menuList,
+                onMileage = { page=MorePage.MILEAGE },
+                onTraining = if(canTrain) ({ page=MorePage.TRAINING }) else null,
                 onAccount = { page = MorePage.ACCOUNT },
                 onControl = if (licenseState is LicenseState.Owner) ({ page = MorePage.CONTROL }) else null,
                 onClients = { page = MorePage.CLIENTS },
@@ -1652,9 +1680,9 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
                 modifier = Modifier.weight(1f)
             )
             Surface(tonalElevation = 3.dp) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { page = MorePage.MILEAGE }, modifier = Modifier.weight(1f)) { Text("Километраж") }
-                    Button(onClick = onStartTutorial, modifier = Modifier.weight(1f)) { Text("Обучение / Как пользоваться") }
+                Button(onClick=onStartTutorial,modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=9.dp).height(50.dp),
+                    shape=RoundedCornerShape(15.dp)) {
+                    Text("Обучение / Как пользоваться",fontWeight=FontWeight.Bold)
                 }
             }
         }
@@ -3038,38 +3066,6 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
             onSave = { km -> store.setRouteKm(route.id, km); revision++; selected = null }
         )
     }
-}
-
-private val tutorialSteps = listOf(
-    "Смена" to "Нажми «Встать в очередь» в момент входа в очередь Rohlík. График открывается по значку календаря.",
-    "Новая трасса" to "После загрузки считай Zbýv. zakázek. Выбери тип трассы и плавно пролистай весь список перед камерой.",
-    "Метки домов" to "Нажми «Метки адреса» под доставкой. Общие предупреждения и карта включены по умолчанию. Изменить это можно в разделе «Адреса». Личные заметки другим курьерам не видны.",
-    "FuelFinder" to "В трассе выбери ближайшую доставку и нажми «АЗС по пути». Режим «Кольцо» сравнит заезды до всех оставшихся точек и, по выбору, до склада.",
-    "Возврат" to "Открой активную трассу и сверь её с Historie zakázek. Каждую доставку на один адрес считаем отдельно.",
-    "Сверка" to "После суточного обновления зайди в «Ещё» и открой «Сверка с Rohlík». Показания сравниваются с предыдущим снимком."
-)
-
-@Composable
-private fun KurierXTutorial(onFinish: () -> Unit, onSkip: () -> Unit) {
-    var page by remember { mutableIntStateOf(0) }
-    val step = tutorialSteps[page]
-    AlertDialog(
-        onDismissRequest = {},
-        title = { Text("Обучение ${page + 1}/${tutorialSteps.size} · ${step.first}") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                LinearProgressIndicator(progress = { (page + 1f) / tutorialSteps.size }, modifier = Modifier.fillMaxWidth())
-                Text(step.second, style = MaterialTheme.typography.bodyLarge)
-                Text("Следуй подсказкам по разделам — обучение можно открыть повторно через «Ещё».", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        },
-        confirmButton = {
-            Button(onClick = { if (page == tutorialSteps.lastIndex) onFinish() else page++ }) {
-                Text(if (page == tutorialSteps.lastIndex) "Готово" else "Далее")
-            }
-        },
-        dismissButton = { TextButton(onClick = onSkip) { Text("Пропустить обучение") } }
-    )
 }
 
 private fun String.moneyText(): String = filter { it.isDigit() || it == ',' || it == '.' }.take(10)

@@ -16,7 +16,9 @@ data class CalendarEntryEntity(
     val plannedRings: Int,
     val warehouse: Warehouse = Warehouse.LIBOC,
     val source: DataSource = DataSource.MANUAL,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val accountUid: String? = null,
+    val importRequestId: String? = null
 )
 
 @Entity(tableName = "shifts", indices = [Index("date"), Index("status")])
@@ -46,7 +48,8 @@ data class RouteEntity(
     val confirmed: Boolean = false,
     val sourcePhotoId: Long? = null,
     val source: DataSource = DataSource.OCR,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val accountUid: String? = null
 )
 
 @Entity(tableName = "customers", indices = [Index(value=["normalizedAddress"]), Index(value=["lastName", "firstName"])])
@@ -75,7 +78,11 @@ data class OrderEntity(
     val sourcePhotoId: Long? = null,
     val source: DataSource = DataSource.OCR,
     val deletedAt: Long? = null,
-    val cargo: String? = null
+    val cargo: String? = null,
+    val deliveryFloor: String? = null,
+    val deliveryWindow: String? = null,
+    val latitude: Double? = null,
+    val longitude: Double? = null
 )
 
 @Entity(tableName = "merge_groups", foreignKeys = [ForeignKey(entity = RouteEntity::class, parentColumns = ["id"], childColumns = ["routeId"], onDelete = ForeignKey.RESTRICT)], indices=[Index("routeId")])

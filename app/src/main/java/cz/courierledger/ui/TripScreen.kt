@@ -329,23 +329,15 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                             Text((index + 1).toString().padStart(2, '0'), color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold)
                             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                                Text(stop.address, fontWeight = FontWeight.SemiBold)
-                                Text("${bagLabel(stop.bags)} пак.", style = MaterialTheme.typography.bodySmall,
-                                    color = if (stop.bags < 0 && !stop.cancelled) MaterialTheme.colorScheme.tertiary else LocalContentColor.current)
+                                OrderSummary(stop,reviewing=history,
+                                    onAddName=if (scanning || saving) null else ({ editing=index }))
                                 if (stop.key in repeats) Text("Один адрес", color = Color(0xFF92C2FF), fontSize = 12.sp)
                                 if (history && stop.key in earlier) Text("Уже был сегодня · сверь карго", color = Color(0xFFFFB265),fontSize = 12.sp)
                                 if (history && stop.cargo.isNotBlank()) Text("Карго " + stop.cargo, fontSize = 12.sp)
-                                if (stop.fullName.isNotBlank()) Text(stop.fullName, fontSize = 13.sp)
-                                if (stop.window.isNotBlank()) Text(stop.window,fontSize = 12.sp)
                             }
                             if (draft == null && !scanning && !saving && rows.size > 1 && filter == 0) {
                                 OrderMoves(input, index)
                             }
-                            if (history) Text(when {
-                                stop.cancelled -> "Отмена"
-                                stop.tip == null -> "Проверить"
-                                else -> Money(stop.tip).czkText()
-                            }, color = if (stop.tip == null) Color(0xFFFFBE68) else Color(0xFF62E7AF), fontSize = 13.sp)
                         }
                     }
                 }
@@ -402,37 +394,58 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLoc
     var floor by remember { mutableStateOf(row.floor) }
     var window by remember { mutableStateOf(row.window) }
     var bags by remember { mutableStateOf(bagInput(row.bags)) }
-    var tip by remember { mutableStateOf(row.tip?.let { BigDecimal.valueOf(it,2).toPlainString() }.orEmpty()) }
+    val preview = !history && row.tip == null && !row.cancelled
+    val initialTip = if (preview) row.suggestedTip else row.tip
+    var tip by remember { mutableStateOf(initialTip?.let { BigDecimal.valueOf(it,2).toPlainString() }.orEmpty()) }
     var cargo by remember { mutableStateOf(row.cargo) }
     var cancelled by remember { mutableStateOf(row.cancelled) }
     var scanCargo by remember { mutableStateOf(false) }
     var previousCargo by remember(scanCargo) { mutableStateOf<String?>(null) }
-    val amount = runCatching { BigDecimal(tip.replace(',','.')).movePointRight(2).longValueExact() }.getOrNull()
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (history) "Детали доставки" else "Адрес доставки") },
+    val amount = remember(tip) {
+        tip.trim().replace(',','.').takeIf { it.matches(Regex("""\d{1,6}(?:[.]\d{0,2})?""")) }
+            ?.let { BigDecimal(it).movePointRight(2).longValueExact() }
+    }
+    val invalidBags = !cancelled && bags.toIntOrNull() == 0 && row.bags != 0
+    val pendingTip = row.tip == null && tip.isBlank()
+    val invalidTip = !cancelled && !pendingTip && (amount == null || amount !in 0..99_999_999L)
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (history) "Сверка доставки" else "Детали заказа") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (addressLocked) Text(row.address, fontWeight = FontWeight.Bold)
-                else OutlinedTextField(address, { address = it.take(200) }, label = { Text("Адрес") })
                 OutlinedTextField(first, { first = it.take(80) }, label = { Text("Имя") }, singleLine = true)
                 OutlinedTextField(last, { last = it.take(100) }, label = { Text("Фамилия") }, singleLine = true)
-                if (!history) {
-                    OutlinedTextField(window, { window = it.take(30) }, label = { Text("Окно доставки") }, singleLine = true)
-                    OutlinedTextField(floor, { floor = it.take(100) }, label = { Text("Этаж или ориентир") }, singleLine = true)
-                }
                 OutlinedTextField(bags, { bags = it.filter(Char::isDigit).take(3) }, singleLine = true,
-                    label = { Text("Пакеты") }, placeholder = { Text("?") },
+                    label = { Text("Пакеты") }, placeholder = { Text("?") }, isError = invalidBags,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                if (bags.isBlank() && !cancelled) Text("Количество неизвестно. Если пакетов нет, введи 0.",
+                if (invalidBags) Text("Введи количество от 1 или оставь поле пустым.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                else if (bags.isBlank() && !cancelled) Text("Проверь итог в конце строки Tašky.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                OutlinedTextField(floor, { floor = it.take(100) }, label = { Text("Этаж или ориентир") }, singleLine = true)
                 if (history) {
                     row.suggestedTip?.let { suggested ->
                         TextButton(onClick = { tip = BigDecimal.valueOf(suggested, 2).toPlainString(); cancelled = false }) {
-                            Text("С экрана до выезда · " + Money(suggested).czkText())
+                            Text("Взять из списка · " + Money(suggested).czkText())
                         }
                     }
-                    OutlinedTextField(tip, { tip = it.take(9) }, label = { Text("Чаевые, Kč") }, enabled = !cancelled,
+                }
+                if (history || preview) {
+                    OutlinedTextField(tip, { tip = it },
+                        label = { Text(if (preview) "Чаевые до сверки, Kč" else "Чаевые, Kč") },
+                        isError = invalidTip, enabled = !cancelled,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
+                    if (invalidTip) Text("Укажи сумму в кронах, например 20,50.",color=MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                    else if (preview) Text("В доход попадёт только сумма после сверки с историей.",
+                        color=MaterialTheme.colorScheme.onSurfaceVariant, style=MaterialTheme.typography.bodySmall)
+                } else row.tip?.let { Text("Чаевые ✓ ${Money(it).czkText()}",color=Color(0xFF62E7AF)) }
+                if (history) {
                     TextButton(onClick = { tip = "0"; cancelled = false }) { Text("Без чаевых") }
+                } else {
+                    OutlinedTextField(window, { window = it.take(30) }, label = { Text("Окно доставки") }, singleLine = true)
+                }
+                if (addressLocked) Text(row.address, fontWeight = FontWeight.Bold)
+                else OutlinedTextField(address, { address = it.take(200) }, label = { Text("Адрес") })
+                if (history) {
                     OutlinedTextField(cargo, { cargo = it.take(36) }, label = { Text("Карго для сверки") }, singleLine = true)
                     if (scanCargo) LiveReader("Покажи поле Cargo в карточке клиента.", onFrame = { frame ->
                         val id = RouteCheck.readCargo(frame.text)
@@ -449,10 +462,10 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLoc
             }
         }, confirmButton = {
             // A bag correction may leave a pending tip unresolved. Closing still requires a checked amount.
-            val pendingTip = row.tip == null && tip.isBlank()
-            TextButton(enabled = address.isNotBlank() && (!history || cancelled || pendingTip || amount != null && amount in 0..99_999_999L),
+            TextButton(enabled = address.isNotBlank() && !invalidBags && !invalidTip,
                 onClick = { onSave(row.copy(address = if (addressLocked) row.address else address.trim(), bags = bagsFromInput(bags),
-                    tip = if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
+                    suggestedTip = if (preview) amount else row.suggestedTip,
+                    tip = if (!history) row.tip else if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
                     firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim())) }) { Text("Сохранить") }
         }, dismissButton = { TextButton(onClick = onDismiss) { Text("Назад") } })
 }

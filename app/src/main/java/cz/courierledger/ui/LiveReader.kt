@@ -30,6 +30,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,7 +45,6 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import cz.courierledger.ocr.ScreenReader
 import cz.courierledger.ocr.Patch
-import cz.courierledger.trips.bagLabel
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import cz.courierledger.ocr.OcrLine
@@ -67,7 +67,8 @@ private data class Capture(val frame: OcrText, val width: Int, val height: Int, 
                            val counterBox:OcrLine?,
                            val cards: List<LocatedCard>, val count: Int?)
 private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet(),
-                            val hidden: Set<Int> = emptySet(), val uncertain: Boolean = false)
+                            val hidden: Set<Int> = emptySet(), val uncertain: Boolean = false,
+                            val facts: AnnotatedString? = null, val address: String = "")
 
 @Composable
 internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>, onStop: () -> Unit) {
@@ -136,13 +137,17 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 complete && history -> "Сверка окончена. Проверь суммы и карго."
                 complete && after.any { !it.cancelled && it.bags < 0 } ->
                     "Не все пакеты видны. Покажи Tašky целиком или впиши количество вручную."
-                complete -> "Готово. Проверь имена, адреса и пакеты."
+                complete && after.any { !it.cancelled && it.fullName.isBlank() } ->
+                    "Пропущено имя. Покажи строку над адресом или нажми «Добавить имя» в списке."
+                complete -> "Готово. Проверь имена, пакеты, чаевые и адреса."
                 cards.isEmpty() -> if (history) "Покажи всю строку Dýško с суммой и адрес выше." else "Покажи имя, адрес с номером дома и строку Tašky."
                 active != null && noChange > 12 -> if (history) "Неоднозначное совпадение. Проверь вручную." else "Останови прокрутку. Дождись зелёной рамки."
                 active != null -> "Оранжевая рамка — считываю. Дождись зелёной."
                 noChange > 15 -> "Уже считано. Прокрути дальше или вернись к пропуску."
                 else -> hint
             }
+            val slot = focusIndex?.let { slots[it] }
+            val saved = slot?.let { after.getOrNull(it) }
             val current = if (focus == null) {
                 when {
                     complete -> "✓ Все $expected заказов"
@@ -150,7 +155,6 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                     else -> "Ищу заказы"
                 }
             } else {
-                val slot = focusIndex?.let { slots[it] }
                 val label = when {
                     suspect != null -> "Сверь №${suspect+1}"
                     uncertain || conflict -> "Проверить"
@@ -159,9 +163,18 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                     slot != null -> "✓ №${slot+1}"
                     else -> "✓"
                 }
-                "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${bagLabel(focus.bags)} пак."
+                val name = saved?.fullName?.takeIf { it.isNotBlank() } ?: focus.fullName.ifBlank { "Имя не считано" }
+                "$label  ·  $name"
             }
-            Feedback(message,current,done,hidden,uncertain)
+            // Only a matched slot can be shown as checked. An amount detected
+            // in a single frame is still a preview until the vote completes.
+            val facts = focus?.let {
+                orderFacts(saved?.bags?.takeIf { n -> n >= 0 } ?: it.bags,
+                    saved?.floor?.takeIf { text -> text.isNotBlank() } ?: it.floor,
+                    saved?.tip, it.tip ?: saved?.suggestedTip ?: it.suggestedTip,
+                    cancelled=saved?.cancelled == true,reviewing=history,camera=true)
+            }
+            Feedback(message,current,done,hidden,uncertain,facts,saved?.address ?: focus?.address.orEmpty())
         }
     }
 }
@@ -363,8 +376,18 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         "Отодвинь телефон, чтобы края экрана вошли в кадр."
                     else -> notice.hint
                 }
-                Text(notice.current, color=if (notice.done.isNotEmpty() && !notice.uncertain) mint else orange,
-                    fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Column {
+                    Text(notice.current, color=if (notice.done.isNotEmpty() && !notice.uncertain) mint else orange,
+                        fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    // Fixed rows keep the preview and overlay coordinates stable
+                    // across blurred frames, even when the name disappears.
+                    if (list) {
+                        Text(notice.facts ?: AnnotatedString(""),color=Color(0xFFA6AFBE),fontSize=13.sp,lineHeight=17.sp,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(notice.address,color=Color(0xFFD4DCE7),fontSize=13.sp,lineHeight=17.sp,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                }
                 Text(advice, color=Color.White,fontSize=14.sp,lineHeight=18.sp,minLines=2)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Button(onClick = { paused = !paused; last = null }, enabled=problem == null,

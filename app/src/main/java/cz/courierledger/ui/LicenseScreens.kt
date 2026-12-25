@@ -31,11 +31,12 @@ import kotlinx.coroutines.launch
 @Composable
 fun KurierXLicenseGate(manager: LicenseManager, content: @Composable (LicenseState) -> Unit) {
     val state by manager.state.collectAsState()
+    val locked by manager.locked.collectAsState()
     LaunchedEffect(Unit) { manager.start() }
     when (val s = state) {
         LicenseState.Loading -> FullCenterMessage("KurierX", "Проверяем лицензию…")
         is LicenseState.NeedsActivation -> ActivationScreen(manager, s.message)
-        is LicenseState.Active -> content(s)
+        is LicenseState.Active -> if (locked) ReturnByPin(manager) else content(s)
         LicenseState.Owner -> content(s)
         is LicenseState.Blocked -> BlockedLicenseScreen(s)
         is LicenseState.Error -> ErrorLicenseScreen(manager, s.message)
@@ -176,6 +177,8 @@ private fun FullCenterMessage(title: String, message: String) {
 @Composable
 fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val authorize = rememberDeveloperAccess(false, {})
+    val trainer by manager.trainer.collectAsState()
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { AppBackHeader("Аккаунт", onBack = onBack) }
         item {
@@ -185,6 +188,7 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
                         is LicenseState.Active -> {
                             Text("${state.profile.firstName} ${state.profile.lastName}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                             Text("Courier #${state.profile.courierId}")
+                            if (trainer) TrainerBadge()
                             Text("● Лицензия активна", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                             HorizontalDivider()
                             Text(manager.deviceLabel(), fontWeight = FontWeight.SemiBold)
@@ -197,7 +201,13 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
                         }
                         else -> Text("Нет активной сессии")
                     }
-                    OutlinedButton(onClick = { scope.launch { manager.signOutToActivation() } }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                    if(state is LicenseState.Active) {
+                        TeamStatus(state.profile.uid)
+                        Text("На этом телефоне можно заблокировать приложение и вернуться по PIN без нового ключа. Удаление приложения или его данных приведёт к потере локальной сессии.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { authorize("Блокировка приложения") { scope.launch { manager.lock() } } }, modifier = Modifier.fillMaxWidth()) { Text("Заблокировать до ввода PIN") }
+                    } else if (state == LicenseState.Owner) {
+                        OutlinedButton(onClick = { scope.launch { manager.signOutToActivation() } }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                    }
                 }
             }
         }
@@ -216,6 +226,8 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
     var generatedKey by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var newTrainer by remember { mutableStateOf(false) }
+    var toggle by remember { mutableStateOf<OwnerKeyRecord?>(null) }
     var keyToDelete by remember { mutableStateOf<OwnerKeyRecord?>(null) }
 
     DisposableEffect(Unit) {
@@ -227,7 +239,7 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
             devices = snap?.documents.orEmpty().map { d -> OwnerDeviceRecord(d.id, d.getString("uid").orEmpty(), d.getString("manufacturer").orEmpty(), d.getString("model").orEmpty(), d.getString("androidVersion").orEmpty(), d.getString("appVersion").orEmpty(), d.getString("status") ?: "?") }
         }
         regs += db.collection("activation_keys").addSnapshotListener { snap, _ ->
-            keys = snap?.documents.orEmpty().map { d -> OwnerKeyRecord(d.id, d.getString("displayKey").orEmpty(), d.getString("status") ?: "?", d.getString("userId"), d.getString("deviceId")) }
+            keys = snap?.documents.orEmpty().map { d -> OwnerKeyRecord(d.id, d.getString("displayKey").orEmpty(), d.getString("status") ?: "?", d.getString("userId"), d.getString("deviceId"), d.getBoolean("trainer") == true) }
         }
         onDispose { regs.forEach { it.remove() } }
     }
@@ -244,11 +256,15 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Пользователей ${users.size} · активных $active · заморожено $frozen · blacklist $blacklisted", fontWeight = FontWeight.SemiBold)
                     Text("Неиспользованных ключей: $unused", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Ключ для Školitel",Modifier.weight(1f),fontWeight=FontWeight.Bold)
+                        Switch(newTrainer,{ newTrainer=it }, enabled=!busy)
+                    }
                     Button(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
-                            runCatching { manager.generateActivationKey() }
-                                .onSuccess { generatedKey = it; clipboard.setText(AnnotatedString(it)); message = "✓ Ключ создан и скопирован" }
+                            runCatching { manager.generateActivationKey(newTrainer) }
+                                .onSuccess { generatedKey = it; newTrainer=false; clipboard.setText(AnnotatedString(it)); message = "✓ Ключ создан и скопирован" }
                                 .onFailure { message = it.message }
                             busy = false
                         }
@@ -273,7 +289,10 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
             ElevatedCard(Modifier.fillMaxWidth().clickable { selected = u }, shape = RoundedCornerShape(18.dp)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${u.firstName} ${u.lastName}", fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f)) {
+                            Text("${u.firstName} ${u.lastName}", fontWeight = FontWeight.Bold)
+                            if (key?.trainer == true) TrainerBadge()
+                        }
                         Text(u.status, color = when(u.status){"ACTIVE"->MaterialTheme.colorScheme.primary;"FROZEN"->MaterialTheme.colorScheme.tertiary;else->MaterialTheme.colorScheme.error}, fontWeight = FontWeight.SemiBold)
                     }
                     Text("Courier #${u.courierId}")
@@ -283,14 +302,15 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
             }
         }
         item { Text("Ключи", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) }
-        items(keys.take(30), key = { it.keyId }) { k ->
-            Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)) {
+        items(keys, key = { it.keyId }) { k ->
+            Surface(Modifier.fillMaxWidth().clickable { toggle=k }, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha=.55f)) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(k.displayKey.ifBlank { "••••${k.keyId.takeLast(4)}" }, fontWeight = FontWeight.SemiBold)
+                        if(k.trainer) TrainerBadge()
                         Text(k.status, style = MaterialTheme.typography.bodySmall, color = if (k.status == "UNUSED") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (k.displayKey.isNotBlank()) {
@@ -316,11 +336,35 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
         }
     }
 
-    selected?.let { user -> OwnerUserDialog(manager, user, devices.firstOrNull { it.deviceId == user.deviceId }, onDismiss = { selected = null }, onChanged = { selected = null }) }
+    selected?.let { user ->
+        val linked = keys.firstOrNull { it.keyId == user.activationKeyId && it.userId == user.uid }
+        OwnerUserDialog(manager, user, devices.firstOrNull { it.deviceId == user.deviceId },
+            linked, { toggle = it }, onDismiss = { selected = null }, onChanged = { selected = null })
+    }
+    toggle?.let { k ->
+        val grant = !k.trainer
+        AlertDialog(onDismissRequest={ if(!busy) toggle=null },
+            title={ Text(if(grant) "Назначить Školitel?" else "Убрать роль Školitel?") },
+            text={ Text(k.displayKey + "\n" + (users.find { it.uid == k.userId }?.let { it.firstName+" "+it.lastName } ?: "При активации ключа")) },
+            confirmButton={ Button(enabled=!busy,onClick={
+                busy=true
+                scope.launch {
+                    runCatching { manager.setTrainer(k.keyId,grant,k.userId) }
+                        .onSuccess { message="✓ Роль обновлена" }
+                        .onFailure { message=it.message }
+                    toggle=null
+                    busy=false
+                }
+            }) { Text(if(grant) "Назначить" else "Убрать") } },
+            dismissButton={TextButton(enabled=!busy,onClick={toggle=null}){Text("Отмена")}})
+    }
+    if(message != null && message?.startsWith("✓")==false)
+        AlertDialog(onDismissRequest={message=null}, text={Text(message.orEmpty())},
+            confirmButton={TextButton(onClick={message=null}){Text("Закрыть")}})
 }
 
 @Composable
-private fun OwnerUserDialog(manager: LicenseManager, user: OwnerUserRecord, device: OwnerDeviceRecord?, onDismiss: () -> Unit, onChanged: () -> Unit) {
+private fun OwnerUserDialog(manager: LicenseManager, user: OwnerUserRecord, device: OwnerDeviceRecord?, linked: OwnerKeyRecord?, onRole:(OwnerKeyRecord)->Unit, onDismiss: () -> Unit, onChanged: () -> Unit) {
     val scope = rememberCoroutineScope()
     var first by remember(user.uid) { mutableStateOf(user.firstName) }
     var last by remember(user.uid) { mutableStateOf(user.lastName) }
@@ -332,6 +376,10 @@ private fun OwnerUserDialog(manager: LicenseManager, user: OwnerUserRecord, devi
         title = { Text("${user.firstName} ${user.lastName}") },
         text = {
             Column(Modifier.heightIn(max=560.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                linked?.let { k ->
+                    if (k.trainer) TrainerBadge()
+                    OutlinedButton({ onRole(k) }, Modifier.fillMaxWidth()) { Text(if(k.trainer) "Убрать роль Školitel" else "Назначить Školitel") }
+                }
                 OutlinedTextField(first,{first=it.take(40)},label={Text("Имя")},singleLine=true)
                 OutlinedTextField(last,{last=it.take(50)},label={Text("Фамилия")},singleLine=true)
                 OutlinedTextField(courier,{courier=it.take(30)},label={Text("Courier ID")},singleLine=true)
@@ -349,4 +397,38 @@ private fun OwnerUserDialog(manager: LicenseManager, user: OwnerUserRecord, devi
         dismissButton = { TextButton(onClick=onDismiss){Text("Закрыть")} }
     )
     if(confirmDelete) AlertDialog(onDismissRequest={confirmDelete=false},title={Text("Удалить пользователя?")},text={Text("Профиль, устройство и использованный ключ будут удалены из Firebase. На телефоне пользователя сессия перестанет быть действительной при следующей синхронизации.")},confirmButton={Button(colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error),onClick={scope.launch{runCatching{manager.deleteUser(user)}.onSuccess{confirmDelete=false;onChanged()}.onFailure{error=it.message}}}){Text("Удалить")}},dismissButton={TextButton(onClick={confirmDelete=false}){Text("Отмена")}})
+}
+
+
+@Composable
+private fun TrainerBadge() {
+    val accent=MaterialTheme.colorScheme.primary
+    Surface(color=accent.copy(alpha=.10f), shape=RoundedCornerShape(6.dp), border=BorderStroke(1.dp,accent.copy(alpha=.55f))) {
+        Text("ŠKOLITEL",Modifier.padding(horizontal=7.dp,vertical=2.dp),fontWeight=FontWeight.Bold,
+            letterSpacing=1.sp,fontSize=10.sp,color=accent)
+    }
+}
+
+@Composable
+private fun ReturnByPin(manager: LicenseManager) {
+    val scope=rememberCoroutineScope()
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var waiting by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(24.dp).imePadding(),verticalArrangement=Arrangement.Center) {
+        Text("KurierX",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Black)
+        Text("Приложение заблокировано",Modifier.padding(vertical=12.dp))
+        OutlinedTextField(pin,{pin=pinDigits(it)},Modifier.fillMaxWidth(),singleLine=true,
+            label={Text("PIN из 6 цифр")},visualTransformation=PasswordVisualTransformation(),
+            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.NumberPassword))
+        error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+        Button({
+            waiting=true
+            scope.launch {
+                runCatching { manager.unlock(pin) }.onFailure { error=it.message }
+                pin=""
+                waiting=false
+            }
+        },Modifier.fillMaxWidth().padding(top=16.dp),enabled=pin.length==6 && !waiting) { Text("Вернуться в аккаунт") }
+    }
 }

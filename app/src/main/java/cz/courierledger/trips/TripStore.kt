@@ -40,7 +40,8 @@ internal fun List<Stop>.moveOrder(from: Int, to: Int): List<Stop> {
 internal fun Stop.toSavedOrder(routeId: Long, customerId: Long, normalized: String) = OrderEntity(
     routeId = routeId, customerId = customerId, normalizedAddress = normalized,
     rawAddress = address.trim(), packages = bags, tipHellers = requireNotNull(tip),
-    cargo = cargo.trim().ifBlank { null }, source = DataSource.USER_CORRECTION
+    cargo = cargo.trim().ifBlank { null }, source = DataSource.USER_CORRECTION,
+    deliveryFloor = floor.ifBlank { null }, deliveryWindow = window.ifBlank { null }
 )
 
 internal class DraftChanged : IllegalStateException(
@@ -143,14 +144,15 @@ class TripStore(private val db: AppDatabase) {
         checked.requireOriginalAddresses(decode(current))
         val delivered = RouteCheck.delivered(checked)
         val now = System.currentTimeMillis()
-        val id = dao.insertRoute(RouteEntity(shiftId = shift.id, routeDate = shift.date, routeType = draft.routeType,
+        val id = dao.insertRoute(RouteEntity(shiftId = shift.id, accountUid=cz.courierledger.addresses.currentUid(), routeDate = shift.date, routeType = draft.routeType,
             warehouse = draft.warehouse, reportedOrderCount = delivered.size, startedAt = draft.startedAt,
             finishedAt = now, confirmed = true, source = DataSource.USER_CORRECTION))
         for (row in delivered) {
             val normalized = cz.courierledger.domain.AddressNormalizer.normalize(row.address)
             val customer = dao.insertCustomer(CustomerEntity(firstName = row.firstName.trim(), lastName = row.lastName.trim(),
                 displayAddress = row.address.trim(), normalizedAddress = normalized))
-            dao.insertOrder(row.toSavedOrder(id, customer, normalized))
+            val point = cz.courierledger.fuel.Finder.cachedAddress(row.address)
+            dao.insertOrder(row.toSavedOrder(id, customer, normalized).copy(latitude=point?.lat,longitude=point?.lon))
         }
         check(dao.clearDraft(shift.id, draft.token) == 1)
         dao.audit(AuditLogEntity(action = "TRIP_COMPLETE", entityType = "Route", entityId = id.toString(),

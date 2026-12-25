@@ -22,11 +22,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cz.courierledger.addresses.*
+import cz.courierledger.domain.Money
 import cz.courierledger.fuel.Geo
 import cz.courierledger.fuel.Warehouses
 import cz.courierledger.maps.*
@@ -104,8 +108,62 @@ private fun Link(symbol:ImageVector, title:String, right:String, color:Color, cl
     }
 }
 
+// A tip from the pre-departure list is a preview, never confirmed income.
+// Keep zero visible. A missing reading is a different state.
+internal fun orderFacts(bags:Int, floor:String, tip:Long?, suggested:Long?, cancelled:Boolean=false,
+                        reviewing:Boolean=false, camera:Boolean=false) = buildAnnotatedString {
+    val pending = Color(0xFFFFBE68)
+    withStyle(SpanStyle(color=if(bags<0) pending else Color.White, fontWeight=FontWeight.SemiBold)) {
+        append("${bagLabel(bags)} пак.")
+    }
+    val level = if (camera && floor.length>7) floor.take(6)+"…" else floor
+    append("  ·  этаж ${level.ifBlank { "—" }}  ·  ")
+    val color = when {
+        cancelled -> hot
+        tip != null -> fine
+        suggested != null || reviewing -> pending
+        else -> muted
+    }
+    withStyle(SpanStyle(color=color, fontWeight=FontWeight.SemiBold)) {
+        append(when {
+            cancelled -> "Отмена"
+            tip != null -> "Чаевые ✓ ${Money(tip).czkText()}"
+            suggested != null -> if(camera) "Чаевые ≈ ${Money(suggested).czkText()}"
+                else "Чаевые ${Money(suggested).czkText()} до сверки"
+            reviewing -> "Сверить чаевые"
+            else -> "Чаевые ?"
+        })
+    }
+}
+
 @Composable
-private fun StopLine(index:Int,stop:Stop,hint:RouteHint,repeat:Boolean,current:Boolean,click:()->Unit) {
+internal fun OrderSummary(stop:Stop, modifier:Modifier=Modifier, large:Boolean=false,
+                          reviewing:Boolean=false, onAddName:(()->Unit)?=null) {
+    Column(modifier,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),
+            verticalAlignment=Alignment.CenterVertically) {
+            if(stop.fullName.isBlank() && onAddName!=null) {
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick=onAddName).heightIn(min=40.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Add,null,Modifier.size(18.dp),accent)
+                    Text("Добавить имя",fontWeight=FontWeight.Bold,color=accent,fontSize=14.sp,lineHeight=17.sp)
+                }
+            } else Text(stop.fullName.ifBlank { "Имя не считано" },Modifier.weight(1f),
+                fontWeight=FontWeight.Bold,fontSize=if(large) 20.sp else 16.sp,
+                lineHeight=if(large) 24.sp else 20.sp,color=if(stop.fullName.isBlank()) muted else Color.White)
+            if(stop.window.isNotBlank()) Text(stop.window,fontSize=11.sp,fontWeight=FontWeight.Medium,
+                color=muted,maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.widthIn(max=112.dp))
+        }
+        Text(orderFacts(stop.bags,stop.floor,stop.tip,stop.suggestedTip,stop.cancelled,reviewing),
+            fontSize=if(large) 14.sp else 13.sp,lineHeight=18.sp,color=muted)
+        Text(stop.address,fontSize=if(large) 17.sp else 14.sp,lineHeight=if(large) 22.sp else 18.sp,
+            fontWeight=FontWeight.Medium,color=Color(0xFFD4DCE7))
+    }
+}
+
+@Composable
+private fun StopLine(index:Int,stop:Stop,hint:RouteHint,repeat:Boolean,current:Boolean,
+                     onAddName:(()->Unit)?,click:()->Unit) {
     val warning = hint.difficult
     val tint = when { warning -> hot; current -> accent; hint.tags.isNotEmpty() -> fine; else -> muted }
     Row(Modifier.fillMaxWidth().clip(edge).background(if(warning) Color(0xff2d191e) else Color.Transparent)
@@ -113,12 +171,7 @@ private fun StopLine(index:Int,stop:Stop,hint:RouteHint,repeat:Boolean,current:B
         .clickable(onClick=click).padding(horizontal=7.dp,vertical=10.dp),horizontalArrangement=Arrangement.spacedBy(11.dp)) {
         Badge((index+1).toString().padStart(2,'0'),tint)
         Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(5.dp)) {
-                Text(stop.address,Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=15.sp,lineHeight=19.sp)
-                if(stop.window.isNotBlank()) Text(stop.window,fontSize=11.sp,fontWeight=FontWeight.Medium)
-            }
-            Text(listOfNotNull(stop.fullName.takeIf{it.isNotBlank()}, "${bagLabel(stop.bags)} пак.",
-                stop.floor.takeIf{it.isNotBlank()}?.let { "Этаж · $it" }).joinToString("  ·  "),color=muted,fontSize=12.sp,lineHeight=16.sp)
+            OrderSummary(stop,onAddName=onAddName)
             Text(hint.tags.sortedByDescending { it.caution }.joinToString("  ·  "){it.label}.ifBlank {
                 if(hint.loading) "Ищем адрес…" else "Нет отметок" },fontSize=12.sp,lineHeight=17.sp,
                 fontWeight=FontWeight.SemiBold,color=if(warning) hot else if(hint.tags.isNotEmpty()) fine else muted)
@@ -326,7 +379,8 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                     items(indices,key={it}) { i ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.weight(1f)) {
-                                StopLine(i,rows[i],hints[rows[i].address] ?: RouteHint(),i in same,active && current==i){
+                                StopLine(i,rows[i],hints[rows[i].address] ?: RouteHint(),i in same,active && current==i,
+                                    onAddName=if (saving) null else ({ onEdit(i) })) {
                                     if (directEdit) onEdit(i) else open(i)
                                 }
                             }
@@ -351,10 +405,8 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         Row(Modifier.fillMaxWidth().clickable { open(current) }.padding(vertical=4.dp),
                             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                             Badge((current+1).toString().padStart(2,'0'),if(hint.difficult) hot else accent)
-                            Column(Modifier.weight(1f)) {
-                                Text(stop.address,fontSize=19.sp,fontWeight=FontWeight.Bold,lineHeight=23.sp)
-                                Text(listOf(stop.fullName,"${bagLabel(stop.bags)} пак.",stop.window).filter {it.isNotBlank()}.joinToString("  ·  "),fontSize=13.sp,color=muted)
-                            }
+                            OrderSummary(stop,Modifier.weight(1f),large=true,
+                                onAddName=if(saving) null else ({ onEdit(current) }))
                             Icon(Icons.Rounded.ChevronRight,"Карточка")
                         }
                         AddressFlags(stop.address,hint)
@@ -399,14 +451,15 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
             }
             Panel.CARD -> {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Text(stop.address,fontWeight=FontWeight.Bold,fontSize=23.sp,lineHeight=27.sp)
-                    Text(listOf(stop.fullName,stop.window).filter{ it.isNotBlank() }.joinToString("   ·   "),color=muted,fontSize=14.sp)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Badge((pos+1).toString().padStart(2,'0'),if(hint.difficult) hot else accent)
+                        OrderSummary(stop,Modifier.weight(1f),large=true,
+                            onAddName=if(saving) null else ({ onEdit(pos) }))
+                    }
                     AddressPinMap(stop.address,hint,Modifier.fillMaxWidth().aspectRatio(1.75f))
-                    Metrics((pos+1).toString() to "Доставка",bagLabel(stop.bags) to "Пакетов",stop.floor.ifBlank {"—"} to "Этаж")
                     if (stop.bags < 0 && !stop.cancelled) {
                         TextButton(onClick = { onEdit(pos) }, enabled = !saving) { Text("Уточнить количество пакетов") }
                     }
-                    if(stop.floor.length>7) Text("Ориентир · ${stop.floor}",color=muted)
                     Text("Метки адреса",fontWeight=FontWeight.Bold,fontSize=19.sp)
                     Surface(shape=edge,color=panelColor,border=BorderStroke(1.dp,lineColor)) {
                         Box(Modifier.padding(12.dp)){ AddressFlags(stop.address,hint) }

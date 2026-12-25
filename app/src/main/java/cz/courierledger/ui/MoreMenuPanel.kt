@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.dp
 fun MoreMenuPanel(
     listState: LazyListState,
     onAccount: () -> Unit,
+    onTraining: (() -> Unit)?,
+    onMileage: () -> Unit,
     onControl: (() -> Unit)? = null,
     onClients: () -> Unit,
     onAddressBook: () -> Unit,
@@ -110,6 +112,7 @@ fun MoreMenuPanel(
         }
 
         item { MoreMenuRow(Icons.Rounded.AccountCircle, "Аккаунт", "Профиль, лицензия и устройство", onAccount) }
+        if (onTraining != null) item { MoreMenuRow(Icons.Rounded.Shield,"Школение","Školitel · ученики, инструкции и тест A2",onTraining) }
         if (onControl != null) item { MoreMenuRow(Icons.Rounded.AdminPanelSettings, "KurierX Control", "Ключи, пользователи и блокировки", onControl) }
 
         item { MoreSectionDivider() }
@@ -124,6 +127,7 @@ fun MoreMenuPanel(
 
         item { MoreSectionDivider() }
 
+        item { MoreMenuRow(Icons.Rounded.LocalGasStation, "Километраж", "Маршруты и расстояния", onMileage) }
         item { MoreMenuRow(Icons.Rounded.Payments, "Зарплата", "Выплаты и сверка с фактом", onSalary) }
         item { MoreMenuRow(Icons.Rounded.TrackChanges, "Цели", "Планирование и цели", onGoals) }
 

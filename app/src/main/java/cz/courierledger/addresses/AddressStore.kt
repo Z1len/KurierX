@@ -217,6 +217,9 @@ internal class AddressStore private constructor(context: Context, private val ui
         val ref = collection(id).document(author)
         Tasks.await(db.runTransaction { tx ->
             tx.get(ref)
+            tx.set(db.collection("addressEvents").document(),mapOf(
+                "author" to author,"hash" to id,"flags" to tags.map { it.name },
+                "action" to if(tags.isEmpty()) "REMOVE" else "PUBLISH","createdAt" to FieldValue.serverTimestamp()))
             if (tags.isEmpty()) tx.delete(ref)
             else tx.set(ref, mapOf("tags" to tags.map { it.name }, "updatedAt" to FieldValue.serverTimestamp()))
             true
@@ -237,6 +240,9 @@ internal class AddressStore private constructor(context: Context, private val ui
             Tasks.await(FirebaseFirestore.getInstance().runTransaction { tx ->
                 val prior = tx.get(ref)
                 check(!prior.exists() || prior.getString("author") == author)
+                tx.set(FirebaseFirestore.getInstance().collection("addressEvents").document(),mapOf(
+                    "author" to author,"hash" to id,"flags" to listOf(pin.kind.name),
+                    "action" to if(remove) "POINT_REMOVE" else "POINT","createdAt" to FieldValue.serverTimestamp()))
                 if (remove) {
                     if (prior.exists()) tx.delete(ref)
                 } else tx.set(ref, mapOf("kind" to pin.kind.name, "lat" to pin.point.lat,

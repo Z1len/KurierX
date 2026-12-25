@@ -36,8 +36,23 @@ data class RouteTotals(
 )
 data class RouteTip(val routeId: Long, val firstName: String, val lastName: String, val amount: Long)
 
+data class SharedDelivery(
+    @Embedded val order: OrderEntity,
+    val firstName: String, val lastName: String
+)
+
 @Dao
 interface CourierDao {
+    @Query("""SELECT o.*, c.firstName, c.lastName FROM orders o
+              JOIN customers c ON c.id=o.customerId JOIN routes r ON r.id=o.routeId
+              JOIN shifts s ON s.id=r.shiftId WHERE r.accountUid=:uid AND s.deletedAt IS NULL
+              AND r.deletedAt IS NULL AND o.deletedAt IS NULL AND r.confirmed=1 ORDER BY o.id""")
+    fun sharedDeliveries(uid: String): Flow<List<SharedDelivery>>
+
+    @Query("""SELECT r.* FROM routes r JOIN shifts s ON s.id=r.shiftId WHERE r.accountUid=:uid
+        AND s.deletedAt IS NULL AND r.deletedAt IS NULL AND r.confirmed=1 ORDER BY r.id""")
+    fun sharedRoutes(uid: String): Flow<List<RouteEntity>>
+
     // All reports read a bounded number of queries regardless of the number of rings.
     // COUNT(o.id) preserves empty routes. Each historical active merge is paid once.
     @Query("""

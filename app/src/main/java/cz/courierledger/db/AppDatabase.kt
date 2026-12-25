@@ -16,7 +16,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AdvanceEntity::class, FuelExpenseEntity::class, RateRuleEntity::class, SalaryPaymentEntity::class,
         GoalEntity::class, SourcePhotoEntity::class, OcrResultEntity::class, AuditLogEntity::class,
         AppNotificationEntity::class, TripDraft::class],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -47,6 +47,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Older rows have no verifiable account binding. Never attribute them to the next login.
+                db.execSQL("ALTER TABLE calendar_entries ADD COLUMN accountUid TEXT")
+                db.execSQL("ALTER TABLE calendar_entries ADD COLUMN importRequestId TEXT")
+                db.execSQL("ALTER TABLE routes ADD COLUMN accountUid TEXT")
+                db.execSQL("ALTER TABLE orders ADD COLUMN deliveryFloor TEXT")
+                db.execSQL("ALTER TABLE orders ADD COLUMN deliveryWindow TEXT")
+                db.execSQL("ALTER TABLE orders ADD COLUMN latitude REAL")
+                db.execSQL("ALTER TABLE orders ADD COLUMN longitude REAL")
+            }
+        }
+
         @Volatile private var instance: AppDatabase? = null
         fun get(context: Context, keys: DatabaseKeyManager): AppDatabase = instance ?: synchronized(this) {
             instance ?: run {
@@ -54,7 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val factory = SupportOpenHelperFactory(keys.getOrCreateDatabasePassphrase())
                 Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "courier-ledger.db")
                     .openHelperFactory(factory)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { instance = it }
             }

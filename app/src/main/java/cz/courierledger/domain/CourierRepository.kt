@@ -53,7 +53,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         val clean = entries.map { entry ->
             require(entry.plannedStartMinutes in 0 until 24 * 60) { "Некорректное время смены" }
             require(entry.plannedRings in 1..20) { "Колечек должно быть от 1 до 20" }
-            entry.copy(id = 0, date = date.toString(), source = source, deletedAt = null)
+            entry.copy(id = 0, date = date.toString(), source = source, deletedAt = null, accountUid=cz.courierledger.addresses.currentUid(), importRequestId=null)
         }.sortedBy { it.plannedStartMinutes }
         if (clean.isNotEmpty()) dao.insertCalendars(clean)
         dao.audit(AuditLogEntity(action="CALENDAR_DAY_EDIT", entityType="CalendarEntry", entityId=date.toString(), oldValue=old.joinToString(";") { "${it.plannedStartMinutes}/${it.plannedRings}/${it.warehouse}" }, newValue=clean.joinToString(";") { "${it.plannedStartMinutes}/${it.plannedRings}/${it.warehouse}" }, source=source))
@@ -69,7 +69,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         val clean = entries.filter { YearMonth.from(LocalDate.parse(it.date)) == month }.map { entry ->
             require(entry.plannedStartMinutes in 0 until 24 * 60) { "Некорректное время смены ${entry.date}" }
             require(entry.plannedRings in 1..20) { "Некорректное количество колечек ${entry.date}" }
-            entry.copy(id=0, source=source, deletedAt=null)
+            entry.copy(id=0, source=source, deletedAt=null, accountUid=cz.courierledger.addresses.currentUid())
         }.sortedWith(compareBy<CalendarEntryEntity> { it.date }.thenBy { it.plannedStartMinutes })
         if (clean.isNotEmpty()) dao.insertCalendars(clean)
         dao.audit(AuditLogEntity(action="CALENDAR_MONTH_IMPORT", entityType="CalendarEntry", entityId=month.toString(), oldValue="${old.size} entries", newValue="${clean.size} entries", source=source))
@@ -96,7 +96,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     suspend fun addRoute(shiftId: Long, type: RouteType, warehouse: Warehouse, reportedOrders: Int?, externalId: String?, photoId: Long?): Long = db.withTransaction {
         val shift = dao.shift(shiftId) ?: error("Смена #$shiftId не найдена")
         require(shift.deletedAt == null) { "Смена удалена" }
-        val id = dao.insertRoute(RouteEntity(shiftId=shiftId, routeDate=LocalDate.now().toString(), routeType=type, warehouse=warehouse, reportedOrderCount=reportedOrders, externalRouteId=externalId, finishedAt=System.currentTimeMillis(), confirmed=true, sourcePhotoId=photoId))
+        val id = dao.insertRoute(RouteEntity(shiftId=shiftId, accountUid=cz.courierledger.addresses.currentUid(), routeDate=LocalDate.now().toString(), routeType=type, warehouse=warehouse, reportedOrderCount=reportedOrders, externalRouteId=externalId, finishedAt=System.currentTimeMillis(), confirmed=true, sourcePhotoId=photoId))
         dao.audit(AuditLogEntity(action="ROUTE_CREATE",entityType="Route",entityId=id.toString(),oldValue=null,newValue="${type.name}, orders=$reportedOrders",source=DataSource.OCR))
         id
     }
