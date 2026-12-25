@@ -63,28 +63,87 @@ class Finder(private val context: Context) {
 
     data class Results(val items: List<Suggestion>, val warning: String? = null)
 
-    fun search(start: Geo, end: Geo?, brands: Set<String>): Results {
-        val stations = StationSearch.candidates(catalog, start, end, brands)
-        require(stations.isNotEmpty()) { "Выбери сеть АЗС" }
-        val points = listOfNotNull(start, end) + stations.map { it.point }
-        val prefix = "https://router.project-osrm.org/table/v1/driving/" + points.joinToString(";") { it.coord() }
-        val offset = if (end == null) 1 else 2
-        val ids = stations.indices.joinToString(";") { (it + offset).toString() }
-        try {
-            val first = table(prefix, "0", if (end == null) ids else "1;$ids")
-            val to = stations.indices.map { road(first, 0, it + offset - 1) }
-            val ranked = if (end == null) StationSearch.rank(stations, to) else {
-                val direct = road(first,0,0) ?: error("Нет прямого маршрута")
-                val back = table(prefix, ids, "1")
-                StationSearch.rank(stations, to, direct, stations.indices.map { road(back,it,0) })
+    // Search-screen lifetime only. Never persist or log the delivery list.
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Geo>()
+
+    private suspend fun resolveStops(stops: List<String>): List<Geo> {
+        val missing = stops.map { it.trim() }.distinct().filterNot { cache.containsKey(it) }
+        for (group in missing.chunked(3)) {
+            currentCoroutineContext().ensureActive()
+            coroutineScope {
+                group.map { address ->
+                    async(Dispatchers.IO) {
+                        try {
+                            cache[address] = resolve(address)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Collect all unresolved rows for one correction pass.
+                        }
+                    }
+                }.awaitAll()
             }
-            if (ranked.isNotEmpty()) return Results(ranked)
-        } catch (_: java.io.IOException) { /* Fall back locally. */ }
-          catch (_: org.json.JSONException) { /* Unexpected or partial server response. */ }
-          catch (_: IllegalStateException) { /* No route. */ }
-        // Never present air distance as driving time or a station as 'en route' in fallback.
-        val local = StationSearch.candidates(catalog,start,null,brands).map { Suggestion(it,start.meters(it.point)) }
-        return Results(local, "Маршрутизация недоступна. Показываю ближайшие АЗС по прямой. Время заезда неизвестно.")
+        }
+        val invalid = stops.indices.filter { !cache.containsKey(stops[it].trim()) }
+        if (invalid.isNotEmpty()) {
+            val indices = invalid.joinToString(", ") { (it + 1).toString() }
+            error("Не удалось определить точки № $indices. Проверь город, дом и интернет или введи координаты.")
+        }
+        return stops.map { cache.getValue(it.trim()) }
+    }
+
+    /** Empty stops means nearby. A long run is partitioned at delivery boundaries,
+     * so that no segment disappears or gets counted twice. */
+    suspend fun search(start: Geo, stops: List<String>, brands: Set<String>): Results = withContext(Dispatchers.IO) {
+        require(brands.isNotEmpty()) { "Выбери сеть АЗС" }
+        val nearby = StationSearch.candidates(catalog, start, null, brands)
+        fun fallback(reason: String): Results {
+            val local = nearby.map { Suggestion(it, start.meters(it.point)) }
+            return Results(local, "$reason Показываю ближайшие АЗС по прямой. Время заезда неизвестно.")
+        }
+        val destinations = try {
+            resolveStops(stops)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IllegalStateException) {
+            return@withContext fallback(e.message ?: "Проверь адреса.")
+        }
+        try {
+            if (destinations.isEmpty()) {
+                val json = table(listOf(start) + nearby.map { it.point }, nearbyOnly = true)
+                val ranked = StationSearch.rank(nearby, nearby.indices.map { road(json, 0, it + 1) })
+                if (ranked.isNotEmpty()) return@withContext Results(ranked)
+            } else {
+                val all = mutableListOf<Suggestion>()
+                var previous = start
+                var distance = 0.0
+                var seconds = 0.0
+                var visited = 0
+                for (chunk in destinations.chunked(StationSearch.LEGS_PER_REQUEST)) {
+                    if (visited > 0) delay(1100L)
+                    currentCoroutineContext().ensureActive()
+                    val path = listOf(previous) + chunk
+                    val stations = StationSearch.corridor(catalog, path, brands)
+                    val json = table(path + stations.map { it.point })
+                    val block = StationSearch.rankPath(chunk.size, stations) { i, j -> road(json, i, j) }
+                    for (s in block.items) {
+                        all += s.copy(beforeStop = visited + requireNotNull(s.beforeStop),
+                            distance = distance + s.distance, drivingSeconds = seconds + requireNotNull(s.drivingSeconds))
+                    }
+                    previous = chunk.last()
+                    visited += chunk.size
+                    distance += block.direct.meters
+                    seconds += block.direct.seconds
+                }
+                if (all.isNotEmpty()) return@withContext Results(StationSearch.bestPerStation(all))
+            }
+        } catch (e: CancellationException) { throw e }
+          catch (_: java.io.IOException) { /* Network unavailable. */ }
+          catch (_: org.json.JSONException) { /* Invalid server response. */ }
+          catch (_: IllegalStateException) { /* Missing road. */ }
+
+        // Never label a straight-line result as a drivable detour.
+        fallback("Маршрутизация недоступна.")
     }
 
     private fun road(json: JSONObject, row: Int, column: Int): Road? {
@@ -94,9 +153,13 @@ class Finder(private val context: Context) {
         return Road(meters,seconds)
     }
 
-    private fun table(prefix: String, sources: String, destinations: String): JSONObject {
-        val link = "$prefix?sources=$sources&destinations=$destinations&annotations=distance,duration"
+    private fun table(points: List<Geo>, nearbyOnly: Boolean = false): JSONObject {
+        val coordinates = points.joinToString(";") { it.coord() }
+        val sources = if (nearbyOnly) "&sources=0" else ""
+        val link = "https://router.project-osrm.org/table/v1/driving/$coordinates?annotations=distance,duration$sources"
         val conn = URL(link).openConnection() as HttpURLConnection
+        conn.useCaches = false
+        conn.instanceFollowRedirects = false
         conn.connectTimeout = 5_000
         conn.readTimeout = 8_000
         conn.setRequestProperty("User-Agent","KurierX/2.5 (Android)")

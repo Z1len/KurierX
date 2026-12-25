@@ -1,0 +1,26 @@
+// Emulator only. The synthetic identities below never authorize a real account.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function canUseHints() { return request.auth != null && request.auth.token.activeTestCourier == true; }
+    function isOwner() { return false; }
+    match /address_hints/{hash}/reports/{author} {
+      function validKey() { return hash.matches('^[0-9a-f]{64}$'); }
+      function validReport() {
+        let tags = request.resource.data.tags;
+        return request.resource.data.keys().hasOnly(['tags', 'updatedAt'])
+          && request.resource.data.updatedAt == request.time
+          && tags is list && tags.size() > 0 && tags.size() <= 10
+          && tags.size() == tags.toSet().size()
+          && tags.hasOnly(['HARD','WALK','NO_LIFT','LIFT','FLOOR','STAIRS','PARKING','ENTRANCE','FLATS','HOUSE'])
+          && !tags.hasAll(['HOUSE', 'FLATS']) && !tags.hasAll(['LIFT', 'NO_LIFT']);
+      }
+      allow get: if validKey() && canUseHints();
+      allow list: if validKey() && request.query.limit != null && request.query.limit <= 80 && canUseHints();
+      allow create, update: if validKey() && canUseHints() && request.auth.uid == author && validReport();
+      allow delete: if validKey() && canUseHints() && (request.auth.uid == author || isOwner());
+    }
+
+
+  }
+}

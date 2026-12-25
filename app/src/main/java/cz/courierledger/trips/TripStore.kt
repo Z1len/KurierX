@@ -21,6 +21,12 @@ class TripStore(private val db: AppDatabase) {
                 expected, System.currentTimeMillis(), encode(stops)))
         }
 
+    suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean) {
+        if (rows.size != draft.expected) return
+        val data = encode(rows, selected, reviewing)
+        if (dao.draft(draft.shiftId)?.stopsJson != data) dao.saveReview(draft.shiftId, draft.token, data)
+    }
+
     suspend fun discard(draft: TripDraft) = db.withTransaction {
         check(dao.clearDraft(draft.shiftId, draft.token) == 1) { "Черновик уже изменён" }
     }
@@ -29,9 +35,11 @@ class TripStore(private val db: AppDatabase) {
         val shift = dao.activeShift()
         check(shift != null && shift.id == draft.shiftId) { "Смена изменилась" }
         val current = dao.draft(shift.id)
-        check(current == draft) { "Трасса уже закрыта или изменена" }
+        check(current != null && current.token == draft.token) { "Трасса уже закрыта или изменена" }
         RouteCheck.validate(checked, draft.expected, true)
-        val planned = decode(draft)
+        val previous = dao.dayOrders(shift.date).mapNotNull { it.cargo?.let(RouteCheck::cargoKey) }.toSet()
+        RouteCheck.checkCargo(checked, previous)
+        val planned = decode(current)
         require(checked.indices.all { i -> checked[i].key == planned[i].key }) { "Изменился порядок адресов" }
         val delivered = RouteCheck.delivered(checked)
         val now = System.currentTimeMillis()
@@ -39,10 +47,11 @@ class TripStore(private val db: AppDatabase) {
             warehouse = draft.warehouse, reportedOrderCount = delivered.size, startedAt = draft.startedAt,
             finishedAt = now, confirmed = true, source = DataSource.USER_CORRECTION))
         for (row in delivered) {
+            val normalized = cz.courierledger.domain.AddressNormalizer.normalize(row.address)
             val customer = dao.insertCustomer(CustomerEntity(firstName = "", lastName = "",
-                displayAddress = row.address.trim(), normalizedAddress = row.key))
-            dao.insertOrder(OrderEntity(routeId = id, customerId = customer, normalizedAddress = row.key,
-                rawAddress = row.address.trim(), packages = row.bags, tipHellers = requireNotNull(row.tip),
+                displayAddress = row.address.trim(), normalizedAddress = normalized))
+            dao.insertOrder(OrderEntity(routeId = id, customerId = customer, normalizedAddress = normalized,
+                rawAddress = row.address.trim(), packages = row.bags, tipHellers = requireNotNull(row.tip), cargo = row.cargo.trim().ifBlank { null },
                 source = DataSource.USER_CORRECTION))
         }
         check(dao.clearDraft(shift.id, draft.token) == 1)
@@ -53,15 +62,32 @@ class TripStore(private val db: AppDatabase) {
     }
 
     companion object {
-        private fun encode(rows: List<Stop>) = JSONArray().apply {
-            for (row in rows) put(JSONObject().put("address", row.address.trim()).put("bags", row.bags))
+        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false) = JSONArray().apply {
+            rows.forEachIndexed { index, row ->
+                put(JSONObject().apply {
+                    put("address", row.address.trim())
+                    put("bags", row.bags)
+                    if (index == 0) { put("selected", selected); put("review", reviewing) }
+                    row.tip?.let { put("tip", it) }
+                    if (row.cancelled) put("cancelled", true)
+                    if (row.cargo.isNotBlank()) put("cargo", row.cargo)
+                })
+            }
         }.toString()
+
+        fun selected(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
+            ?.optInt("selected", 0)?.coerceIn(0, draft.expected - 1) ?: 0
+
+        fun reviewing(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
+            ?.optBoolean("review", false) ?: false
 
         fun decode(draft: TripDraft): List<Stop> {
             val a = JSONArray(draft.stopsJson)
             return List(a.length()) { i ->
                 val row = a.getJSONObject(i)
-                Stop(row.getString("address"), row.getInt("bags"))
+                Stop(row.getString("address"), row.optInt("bags", 0),
+                    if (row.has("tip")) row.getLong("tip") else null,
+                    row.optBoolean("cancelled", false), row.optString("cargo", ""))
             }
         }
     }

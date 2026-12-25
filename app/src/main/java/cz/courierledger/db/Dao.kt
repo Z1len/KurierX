@@ -36,6 +36,11 @@ interface CourierDao {
     fun watchDraft(shiftId: Long): Flow<TripDraft?>
     @Query("SELECT * FROM trip_drafts WHERE shiftId = :shiftId")
     suspend fun draft(shiftId: Long): TripDraft?
+    @Query("UPDATE trip_drafts SET stopsJson = :payload WHERE shiftId = :shiftId AND token = :token")
+    suspend fun saveReview(shiftId: Long, token: String, payload: String): Int
+    @Query("""SELECT o.* FROM orders o INNER JOIN routes r ON r.id=o.routeId INNER JOIN shifts s ON s.id=r.shiftId
+        WHERE r.routeDate=:date AND o.deletedAt IS NULL AND r.deletedAt IS NULL AND s.deletedAt IS NULL""")
+    suspend fun dayOrders(date: String): List<OrderEntity>
     @Insert suspend fun insertDraft(row: TripDraft)
     @Query("DELETE FROM trip_drafts WHERE shiftId = :shiftId AND token = :token")
     suspend fun clearDraft(shiftId: Long, token: String): Int

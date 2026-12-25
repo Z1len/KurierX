@@ -1,6 +1,6 @@
 package cz.courierledger.trips
 
-import cz.courierledger.domain.AddressNormalizer
+import cz.courierledger.addresses.AddressHints
 import java.text.Normalizer
 import java.util.Locale
 
@@ -12,11 +12,11 @@ data class Stop(
     val cancelled: Boolean = false,
     val cargo: String = ""
 ) {
-    val key get() = AddressNormalizer.normalize(address)
+    val key get() = AddressHints.canonical(address)
 }
 
-data class Card(val address: String, val bags: Int, val tip: Long? = null) {
-    val key get() = AddressNormalizer.normalize(address)
+data class Card(val address: String, val bags: Int, val tip: Long? = null, val timed: Boolean = false) {
+    val key get() = AddressHints.canonical(address)
 }
 
 object RouteCheck {
@@ -48,11 +48,13 @@ object RouteCheck {
 
     /** Never assign the same reading to another order on the next frame.
      * A unique bag count can disambiguate two stops at the same address. */
-    fun reconcile(stops: List<Stop>, cards: List<Card>): List<Stop> {
+    fun reconcile(stops: List<Stop>, cards: List<Card>, earlier: Set<String> = emptySet()): List<Stop> {
         val result = stops.toMutableList()
         for (c in cards) {
             val tip = c.tip ?: continue
-            if (tip < 0 || c.key.isBlank()) continue
+            if (tip < 0 || c.key.isBlank() || (!c.timed && c.key in earlier)) continue
+            if (cards.any { other -> other.key == c.key && other.tip != null && other.tip != tip &&
+                    (other.bags == 0 || c.bags == 0 || other.bags == c.bags) }) continue
             val index = stops.indices.singleOrNull { i ->
                 stops[i].key == c.key && (c.bags == 0 || stops[i].bags == 0 || stops[i].bags == c.bags)
             } ?: continue
@@ -63,14 +65,27 @@ object RouteCheck {
         return result
     }
 
+    private val cargoLabel = Regex("""(?i)\b(?:cargo|kargo)(?:\s*(?:id|číslo|č\.))?[\s:#-]*([a-z0-9][a-z0-9-]{2,35})\b""")
+    fun readCargo(text: String): String? = cargoLabel.findAll(text)
+        .map { cargoKey(it.groupValues[1]) }.filter { id -> id.any { it.isDigit() } }
+        .distinct().singleOrNull()
+
+    fun cargoKey(s: String) = s.uppercase(Locale.ROOT).filterNot { it.isWhitespace() || it == '-' }
+
+    fun checkCargo(stops: List<Stop>, previous: Set<String> = emptySet()) {
+        val entries = stops.filter { it.cargo.isNotBlank() }.map { cargoKey(it.cargo) }
+        require(entries.none { it.isBlank() }) { "Исправь номер карго" }
+        require(entries.distinct().size == entries.size) { "Номер карго повторяется. Проверь карточки в истории." }
+        require(entries.none { it in previous }) { "Этот карго уже был в закрытой трассе за день. Проверь карточки." }
+    }
+
     // Exclusions are explicit. Repeated addresses never reduce the paid count.
     fun delivered(stops: List<Stop>): List<Stop> = stops.filterNot { it.cancelled }
 
     fun validate(stops: List<Stop>, expected: Int, closing: Boolean) {
         require(expected in 1..999 && stops.size == expected) { "В списке ${stops.size} из $expected. Проверь пропуски и повторы." }
         require(stops.all { it.key.isNotBlank() && it.bags in 0..999 }) { "Проверь адреса и пакеты" }
-        val cargo = stops.map { it.cargo.trim().uppercase(Locale.ROOT) }.filter { it.isNotBlank() }
-        require(cargo.distinct().size == cargo.size) { "Номер карго повторяется. Проверь карточки в истории." }
+        checkCargo(stops)
         if (closing) {
             require(stops.all { it.cancelled || it.tip != null && it.tip in 0..99_999_999L }) {
                 "Сверь все заказы. Для доставки без чаевых укажи 0."

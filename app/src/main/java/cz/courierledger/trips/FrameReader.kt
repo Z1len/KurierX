@@ -62,7 +62,7 @@ object FrameReader {
             val tip = money.find(block)?.groupValues?.get(1)?.let {
                 BigDecimal(it.replace(',', '.')).movePointRight(2).longValueExact()
             }
-            if (tip == null) null else Card(label, count, tip)
+            if (tip == null) null else Card(label, count, tip, deliveryTime.containsMatchIn(header))
         }
         if (result.isNotEmpty() || !history || deliveryTime.containsMatchIn(frame.text)) return result
         // The layout parser handles amounts in a separate column. Unknown tips need review.

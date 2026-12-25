@@ -74,7 +74,8 @@ data class OrderEntity(
     val mergeGroupId: Long? = null,
     val sourcePhotoId: Long? = null,
     val source: DataSource = DataSource.OCR,
-    val deletedAt: Long? = null
+    val deletedAt: Long? = null,
+    val cargo: String? = null
 )
 
 @Entity(tableName = "merge_groups", foreignKeys = [ForeignKey(entity = RouteEntity::class, parentColumns = ["id"], childColumns = ["routeId"], onDelete = ForeignKey.RESTRICT)], indices=[Index("routeId")])

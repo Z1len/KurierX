@@ -16,7 +16,7 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
         AdvanceEntity::class, FuelExpenseEntity::class, RateRuleEntity::class, SalaryPaymentEntity::class,
         GoalEntity::class, SourcePhotoEntity::class, OcrResultEntity::class, AuditLogEntity::class,
         AppNotificationEntity::class, TripDraft::class],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 @TypeConverters(Converters::class)
@@ -41,6 +41,12 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN cargo TEXT")
+            }
+        }
+
         @Volatile private var instance: AppDatabase? = null
         fun get(context: Context, keys: DatabaseKeyManager): AppDatabase = instance ?: synchronized(this) {
             instance ?: run {
@@ -48,7 +54,7 @@ abstract class AppDatabase : RoomDatabase() {
                 val factory = SupportOpenHelperFactory(keys.getOrCreateDatabasePassphrase())
                 Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "courier-ledger.db")
                     .openHelperFactory(factory)
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

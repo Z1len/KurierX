@@ -12,3 +12,11 @@ fun Arrival.observe(distance: Double, accuracy: Double): Arrival {
         else -> this
     }
 }
+
+/** Pause stale trips, including those restored after a long interruption. */
+fun canMonitorArrival(startedAt: Long, now: Long) =
+    startedAt > 0L && now - startedAt in 0L until 12 * 60 * 60 * 1000L
+
+fun usableArrivalFix(startedAt: Long, measuredAt: Long, now: Long, accuracy: Double) =
+    measuredAt >= startedAt && now - measuredAt in 0L..60_000L &&
+        accuracy.isFinite() && accuracy in 0.0..120.0

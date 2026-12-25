@@ -1,79 +1,111 @@
 package cz.courierledger.ui
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.SharedPreferences
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import cz.courierledger.db.TripDraft
-import cz.courierledger.fuel.Finder
-import cz.courierledger.fuel.Warehouses
 import cz.courierledger.trips.Arrival
-import cz.courierledger.trips.observe
-import kotlinx.coroutines.*
+import cz.courierledger.trips.canMonitorArrival
+import kotlinx.coroutines.flow.collectLatest
 
 @Composable
 internal fun WarehouseReminder(draft: TripDraft, checkingHistory: Boolean, onReview: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
-    val finder = remember { Finder(context.applicationContext) }
-    var stage by rememberSaveable(draft.token) { mutableStateOf(Arrival.AT_START) }
-    val fine = Manifest.permission.ACCESS_FINE_LOCATION
-    val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
-    var granted by remember(draft.token) {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, fine) == PackageManager.PERMISSION_GRANTED)
+    val state = remember(draft.token) { ArrivalState(context.applicationContext, draft.token) }
+    val review by rememberUpdatedState(onReview)
+    var revision by remember(draft.token) { mutableIntStateOf(0) }
+    var requesting by remember(draft.token) { mutableStateOf(false) }
+    val pending by WarehouseService.pendingReview.collectAsState()
+    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        requesting = false
+        revision++
+        val note = when {
+            !state.precise -> "Нет точного GPS. Для сверки нажми «На складе» вручную."
+            !state.notifications -> "Уведомления отключены. Проверка работает при открытом KurierX."
+            else -> null
+        }
+        note?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
     }
-    val settings = remember { context.getSharedPreferences("courier_ledger_settings",0) }
-    var ask by rememberSaveable(draft.token) { mutableStateOf(!granted && settings.getBoolean("arrival_enabled", true) && !settings.getBoolean("asked_arrival", false)) }
-    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        granted = it[fine] == true
+
+    DisposableEffect(state) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "asked_arrival" || key?.startsWith("arrival_") == true) revision++
+        }
+        state.prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { state.prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    if (ask) {
-        AlertDialog(onDismissRequest = { ask = false }, title = { Text("Напомнить о возврате на склад?") },
-            text = { Text("Для этого нужен точный GPS. Проверка идёт, пока KurierX открыт на экране. Закрыть трассу можно и вручную.") },
+    val enabled = remember(revision, state) { state.enabled }
+    val approved = remember(revision, state) { state.approved }
+    val stage = remember(revision, state) { state.stage }
+    val live = stage != Arrival.SUGGEST && stage != Arrival.DISMISSED
+
+    if (enabled && !approved && !checkingHistory && !requesting) {
+        fun decline() {
+            state.prefs.edit().putBoolean("asked_arrival", true).putBoolean("arrival_enabled", false)
+                .putBoolean("arrival_navigation_consent", false).apply()
+        }
+        AlertDialog(onDismissRequest = { decline() }, title = { Text("Напомнить о возврате на склад?") },
+            text = { Text("С точным GPS KurierX проверяет возврат и при открытом навигаторе. Проверку можно остановить из уведомления. Координаты поездки не сохраняются. Трассу закрываешь только ты.") },
             confirmButton = { TextButton(onClick = {
-                settings.edit().putBoolean("asked_arrival",true).apply()
-                ask = false
-                request.launch(arrayOf(fine,coarse))
+                requesting = true
+                WarehouseService.limited.value = null
+                state.prefs.edit().putBoolean("asked_arrival", true)
+                    .putBoolean("arrival_navigation_consent", true).apply()
+                val permissions = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) permissions += Manifest.permission.POST_NOTIFICATIONS
+                askPermissions.launch(permissions.toTypedArray())
             }) { Text("Включить") } },
-            dismissButton = { TextButton(onClick = {
-                settings.edit().putBoolean("asked_arrival",true).apply()
-                settings.edit().putBoolean("arrival_enabled",false).apply()
-                ask = false
-            }) { Text("Вручную") } })
+            dismissButton = { TextButton(onClick = { decline() }) { Text("Вручную") } })
     }
-    val enabled = settings.getBoolean("arrival_enabled", true)
-    LaunchedEffect(owner, draft.token, granted, enabled, checkingHistory) {
-        if (!enabled || !granted || checkingHistory) return@LaunchedEffect
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var target: cz.courierledger.fuel.Geo? = null
-            while (isActive && stage != Arrival.DISMISSED && stage != Arrival.SUGGEST) {
-                try {
-                    val depot = target ?: withContext(Dispatchers.IO) {
-                        finder.resolve(Warehouses.addresses.getValue(draft.warehouse))
-                    }.also { target = it }
-                    val fix = finder.locateFix {
-                        it.accuracy in 0.0..120.0 && it.time >= draft.startedAt &&
-                            System.currentTimeMillis() - it.time in 0L..60_000L
+
+    LaunchedEffect(owner, state, checkingHistory, enabled, approved, requesting, live) {
+        if (!enabled || !approved || checkingHistory || stage == Arrival.DISMISSED) {
+            WarehouseService.stop(context)
+            return@LaunchedEffect
+        }
+        if (requesting || !live) return@LaunchedEffect
+        // Never start a location service while the app is in the background. Once started
+        // it tracks only this Room draft, even if a navigation app covers our Activity.
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            WarehouseService.limited.collectLatest { fallback ->
+                if (!state.precise || !canMonitorArrival(draft.startedAt, System.currentTimeMillis())) {
+                    WarehouseService.stop(context)
+                } else if (state.notifications && fallback != draft.token) {
+                    WarehouseService.start(context, draft)
+                } else {
+                    WarehouseService.stop(context)
+                    if (fallback == draft.token) {
+                        Toast.makeText(context, "Фоновый GPS недоступен. Оставь KurierX открытым.", Toast.LENGTH_LONG).show()
                     }
-                    stage = stage.observe(fix.point.meters(depot), fix.accuracy)
-                } catch (e: CancellationException) { throw e }
-                  catch (_: Exception) { /* GPS is optional, manual review stays available. */ }
-                delay(35_000)
+                    state.monitor(draft, background = false)
+                }
             }
         }
     }
-    if (enabled && !checkingHistory && stage == Arrival.SUGGEST) {
-        AlertDialog(onDismissRequest = { stage = Arrival.DISMISSED }, title = { Text("Ты на складе?") },
+
+    LaunchedEffect(state, pending, stage, checkingHistory, enabled) {
+        if (pending == state.token) {
+            WarehouseService.pendingReview.value = null
+            if (enabled && stage == Arrival.SUGGEST && !checkingHistory) {
+                state.dismiss()
+                review()
+            }
+        }
+    }
+    if (enabled && !checkingHistory && stage == Arrival.SUGGEST && pending != draft.token) {
+        AlertDialog(onDismissRequest = { state.dismiss() }, title = { Text("Ты на складе?") },
             text = { Text("По плану заказов  ·  ${draft.expected}. Открой Historie zakázek на рабочем телефоне.") },
-            confirmButton = { TextButton(onClick = { stage = Arrival.DISMISSED; onReview() }) { Text("Сверить историю") } },
-            dismissButton = { TextButton(onClick = { stage = Arrival.DISMISSED }) { Text("Продолжить трассу") } })
+            confirmButton = { TextButton(onClick = { state.dismiss(); review() }) { Text("Сверить историю") } },
+            dismissButton = { TextButton(onClick = { state.dismiss() }) { Text("Продолжить трассу") } })
     }
 }
