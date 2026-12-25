@@ -87,20 +87,96 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         return Sheet(result,back)
     }
 
-    private fun recognize(bitmap:Bitmap):OcrText {
+    private val maybePerson=Regex("""[\p{Lu}][\p{L}’'\-]+(?:\s+[\p{Lu}][\p{L}’'\-]+){1,5}""")
+    private val unusualAccent=Regex("""[äëïöüÿėèêâô]""",RegexOption.IGNORE_CASE)
+
+    private fun recognize(bitmap:Bitmap,originalFrame:Bitmap=bitmap, sheet:Sheet?=null):OcrText {
         val result=Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap,0)))
         val lines=ArrayList<OcrLine>()
         val words=ArrayList<OcrLine>()
         for(block in result.textBlocks) for(line in block.lines) {
             val box=line.boundingBox ?: continue
-            lines.add(OcrLine(line.text,box.left,box.top,box.right,box.bottom,line.confidence.takeIf{it>0f}))
+            val window=clock.matches(line.text)
+            val name=maybePerson.matches(line.text)
+            val symbols=mutableListOf<OcrLine>()
+            var text=line.text
             for(word in line.elements) {
                 val r=word.boundingBox ?: continue
-                words.add(OcrLine(word.text,r.left,r.top,r.right,r.bottom,word.confidence.takeIf{it>0f}))
+                val original=OcrLine(word.text,r.left,r.top,r.right,r.bottom,word.confidence.takeIf{it>0f})
+                val glyphs=if(window || name) word.symbols.mapNotNull { symbol ->
+                    val g=symbol.boundingBox ?: return@mapNotNull null
+                    OcrLine(symbol.text,g.left,g.top,g.right,g.bottom,null)
+                } else emptyList()
+                if(window) symbols.addAll(glyphs)
+                if(name) {
+                    var value=Carons.restore(bitmap,original,glyphs)
+                    // Some versions split a detached accent into a very narrow symbol.
+                    if(value==original.text && glyphs.isNotEmpty())
+                        value=Carons.restore(bitmap,original,emptyList())
+                    if(value==original.text && sheet!=null && bitmap!==originalFrame)
+                        value=Carons.restore(originalFrame,sheet.overlay(original),glyphs.map(sheet::overlay))
+                    if(value!=original.text) text=text.replaceFirst(original.text,value)
+                    words.add(original.copy(text=value))
+                } else words.add(original)
             }
+            val row=OcrLine(text,box.left,box.top,box.right,box.bottom,line.confidence.takeIf{it>0f})
+            lines.add(if(window) row.copy(text=ClockDigits.restore(bitmap,row,symbols)) else row)
         }
         val mean=lines.mapNotNull{it.confidence}.average()
         return OcrText(result.text,if(mean.isNaN()) .7 else mean,lines,words)
+    }
+
+    private fun oneChange(a:String,b:String):Boolean {
+        if(a.length!=b.length || a.length<5) return false
+        var n=0
+        for(i in a.indices) if(a[i]!=b[i] && ++n>1) return false
+        return n==1
+    }
+
+    // Only consult the same pixels to resolve a possible street spelling collision.
+    // Addresses at neighbouring houses can legitimately have different street names.
+    private fun zoomLine(bitmap:Bitmap,row:OcrLine,factor:Float):String? {
+        val x=(row.left-row.height/2).coerceAtLeast(0)
+        val y=(row.top-row.height/3).coerceAtLeast(0)
+        val width=min(bitmap.width,row.right+row.height/2)-x
+        val height=min(bitmap.height,row.bottom+row.height/3)-y
+        if(width<12 || height<8 || height>width || width*height>450000) return null
+        val scale=factor.coerceAtMost(1450f/width)
+        val crop=Bitmap.createBitmap((width*scale).roundToInt(),(height*scale).roundToInt(),Bitmap.Config.ARGB_8888)
+        return try {
+            Canvas(crop).apply { scale(scale,scale);drawBitmap(bitmap,-x.toFloat(),-y.toFloat(),filtering) }
+            recognize(crop).lines.maxByOrNull { it.text.length }?.text
+        } finally {crop.recycle()}
+    }
+
+    private fun verifySpelling(bitmap:Bitmap,raw:OcrText):OcrText {
+        val addresses=raw.lines.filter{addressNumber.containsMatchIn(it.text) && it.text.contains(',')}
+        var budget=3
+        val corrected=raw.lines.map { line ->
+            if(budget==0) return@map line
+            val s=line.text
+            if(line in addresses) {
+                val street=s.takeWhile{ !it.isDigit() }.trim()
+                val alternate=addresses.mapNotNull{ other ->
+                    if(other===line || other.text.substringAfter(',')!=s.substringAfter(',')) return@mapNotNull null
+                    val name=other.text.takeWhile{!it.isDigit()}.trim()
+                    if(name.count{it.code>127}>street.count{it.code>127} && oneChange(street,name)) name else null
+                }.distinct().singleOrNull() ?: return@map line
+                for(scale in listOf(1.7f,2.4f)) {
+                    if(budget==0) break
+                    budget--
+                    val reread=zoomLine(bitmap,line,scale) ?: continue
+                    if(reread.startsWith("$alternate ")) return@map line.copy(text=alternate+s.substring(street.length))
+                }
+            } else if (budget>=2 && maybePerson.matches(s) && unusualAccent.containsMatchIn(s)) {
+                budget-=2
+                val first=zoomLine(bitmap,line,1.8f)
+                if(first!=null && oneChange(s,first) && maybePerson.matches(first) && first==zoomLine(bitmap,line,2.5f))
+                    return@map line.copy(text=first)
+            }
+            line
+        }
+        return raw.copy(lines=corrected)
     }
 
     // Re-read a single troubled region at a larger text size. Never introduce
@@ -129,7 +205,8 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         val sheet=rectify(source,geometry)
         try {
             val bitmap=sheet.bitmap
-            val raw=recognize(bitmap)
+            val base=recognize(bitmap,source,sheet)
+            val raw=if(wantList) verifySpelling(bitmap,base) else base
             var counter=if(wantCounter) RouteCheck.expected(raw) else null
             var countFrame=raw
             var retries=0

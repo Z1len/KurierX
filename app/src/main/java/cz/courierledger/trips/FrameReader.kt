@@ -19,6 +19,9 @@ object FrameReader {
     private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*)""")
     private val floorValue = Regex("""^(-?\d{1,3})[.]?(?:\s+.*)?$""")
     private val money = Regex("""(?iu)\bd[yý][sš8][kķ][o0]\s*[:.]?\s*(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:K[cčeé]|CZK)(?![\p{L}\d])""")
+    // Android's navigation buttons can appear as isolated OCR glyphs between
+    // the tip label and its value. This relaxed rule is for previews only.
+    private val suggestedMoney = Regex("""(?iu)\bd[yý][sš8][kķ][o0]\s*[:.]?\s+[|¦IJОO]{1,3}\s+(\d{1,5}[.,]\d{2})\s*(?:K[cčeé]|CZK)(?![\p{L}\d])""")
     private val postal = Regex("""\s+\d{3}\s?\d{2}$""")
     private val continuation = Regex("""^\d{1,5}[a-zA-Z]?(?:/\d{1,5}[a-zA-Z]?)?\s*,.*""")
     private val clock = Regex("""\b\d\d?:\d\d\b""")
@@ -114,7 +117,9 @@ object FrameReader {
         }
         return blocks.flatMap { row ->
             val text = row.sortedBy { it.left }.joinToString(" ") { it.text }.replace(spaces," ")
-                .replace(spacedSlash,"$1/$2").replace(trailingControl,"").replace(noise, "").trim()
+                .replace(spacedSlash,"$1/$2")
+                .let { if (price.containsMatchIn(it)) it else it.replace(trailingControl,"") }
+                .replace(noise, "").trim()
             embeddedField.split(text).filter { it.isNotBlank() }.map { span(row,it) }
         }
     }
@@ -220,7 +225,8 @@ object FrameReader {
             }
             val block = details.joinToString(" ").replace("K č", "Kč").replace("K c","Kc")
             val count = bags(details)
-            val tip = money.find(block)?.groupValues?.get(1)?.let {
+            val amount = money.find(block) ?: if (!history) suggestedMoney.find(block) else null
+            val tip = amount?.groupValues?.get(1)?.let {
                 BigDecimal(it.replace(',', '.')).movePointRight(2).longValueExact()
             }
             if (history && tip == null) return@mapIndexedNotNull null

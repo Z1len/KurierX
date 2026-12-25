@@ -126,4 +126,14 @@ class FrameParsing252Test {
         }
         assertEquals(2,stops.single().bags)
     }
+
+    @Test fun navigationGlyphsCanOnlyUncoverATipHint() {
+        for (glyph in listOf("O", "JI|", "|||")) {
+            val ocr = OcrText("Jan Vzor\nPokusná 7\nCena: 99,00 Kč\nDýško: $glyph 14,50 Kč",.93)
+            assertEquals(1450L,FrameReader.cards(ocr,false).single().suggestedTip)
+            assertTrue(FrameReader.cards(ocr,true).isEmpty())
+        }
+        val invalid = OcrText("Jan Vzor\nPokusná 7\nDýško: ?\nCena: 99,00 Kč",.93)
+        assertNull(FrameReader.cards(invalid,false).single().suggestedTip)
+    }
 }
