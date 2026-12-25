@@ -162,7 +162,8 @@ internal fun ExamDialog(row: Session, store: TrainingStore, close:()->Unit) {
                         itemsIndexed(questions,key={ index,_-> index }) { index,question ->
                             Prompt(index,question,row.answers[index]) { answer ->
                                 val current=store.entries[row.id]
-                                if (current!=null && current.score==null) store.put(current.answer(index,answer))
+                                if (current?.variant != null && current.variant == row.variant && current.score == null)
+                                    store.put(current.answer(index,answer))
                             }
                         }
                     }
@@ -182,7 +183,8 @@ internal fun ExamDialog(row: Session, store: TrainingStore, close:()->Unit) {
             text={ Text("Po odevzdání už nemůžete změnit odpovědi.") },
             confirmButton={ Button(onClick={
                 val current=store.entries[row.id]
-                if (current!=null && current.score==null && current.progress==20) store.put(current.submit())
+                if (current?.variant != null && current.variant == row.variant &&
+                    current.score == null && current.progress == 20) store.put(current.submit())
                 submit=false
             }) { Text("Odevzdat") } },
             dismissButton={ TextButton(onClick={ submit=false }) { Text("Zpět") } }

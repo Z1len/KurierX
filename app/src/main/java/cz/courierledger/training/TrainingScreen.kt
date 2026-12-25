@@ -103,7 +103,8 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
         var editing by remember { mutableStateOf<Session?>(null) }
         var change by remember { mutableStateOf<LessonChange?>(null) }
         var askPin by remember { mutableStateOf(false) }
-        var exam by remember { mutableStateOf(false) }
+        var examVariant by remember { mutableStateOf<Int?>(null) }
+        val exam = examVariant != null
         val selected = chosen?.let { store.entries[it] }
         LaunchedEffect(store) { store.open() }
         DisposableEffect(store) { onDispose { manager.closeTraining();store.detach() } }
@@ -113,15 +114,15 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
             editing=null
             change=null
             askPin=false
-            exam=false
+            examVariant=null
             page=Page.LIST
         }
-        if ((chosen!=null && selected==null) || (exam && selected?.variant==null)) {
+        if ((chosen!=null && selected==null) || (exam && selected?.variant!=examVariant)) {
             // A removed record must never dismiss the protected exam into an unlocked app.
             LaunchedEffect(Unit) {
                 if (exam) manager.closeTraining()
                 showList()
-                Toast.makeText(context,"Запись больше недоступна.",Toast.LENGTH_SHORT).show()
+                Toast.makeText(context,"Запись изменилась или больше недоступна.",Toast.LENGTH_SHORT).show()
             }
             return@key
         }
@@ -176,11 +177,11 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
             if (row!=null && row.score==null) {
                 if(manager.startExamGuard()) {
                     if (row.variant==null) store.put(row.begin())
-                    exam=true
+                    examVariant=store.entries[row.id]?.variant
                 } else Toast.makeText(context,"Не удалось защитить вход. Повтори попытку.",Toast.LENGTH_LONG).show()
             }
         }
-        if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); exam=false }
+        if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); examVariant=null }
     }
 }
 
@@ -202,7 +203,7 @@ private fun ConfirmLessonChange(request: LessonChange, store: TrainingStore, can
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 Text("${original.form.studentName}  ·  $date",fontWeight=FontWeight.Bold)
-                if (deleting) KText("Запись исчезнет из твоего списка. Владелец увидит запись и причину удаления. Он сможет восстановить её.")
+                if (deleting) KText("Запись исчезнет с телефона. Владелец увидит причину и сможет восстановить карточку и балл. Отдельные ответы и незавершённый прогресс удалятся с телефона.")
                 else KText("Владелец увидит данные до и после изменения, а также причину. Он сможет вернуть предыдущую версию. Вариант и балл теста сохранятся.")
                 OutlinedTextField(reason,{ reason=it; failure=null },
                     Modifier.fillMaxWidth(),enabled=!waiting,minLines=2,maxLines=5,
