@@ -34,4 +34,3 @@ jobs:
           EOF
       - name: Compile app and run unit tests
         run: bash gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug
-

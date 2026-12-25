@@ -57,10 +57,12 @@ object FrameReader {
             val count = bags.find(block)?.groupValues?.get(1)?.toIntOrNull()
                 ?: total.find(bagBlock)?.groupValues?.get(1)?.toIntOrNull()
                 ?: category.findAll(bagBlock).sumOf { it.groupValues[1].toInt() }
+            // In planning mode a tip would also break equality between successive frames.
+            if (!history) return@mapIndexedNotNull Card(label, count)
             val tip = money.find(block)?.groupValues?.get(1)?.let {
                 BigDecimal(it.replace(',', '.')).movePointRight(2).longValueExact()
             }
-            if (history && tip == null) null else Card(label, count, tip)
+            if (tip == null) null else Card(label, count, tip)
         }
         if (result.isNotEmpty() || !history || deliveryTime.containsMatchIn(frame.text)) return result
         // The layout parser handles amounts in a separate column. Unknown tips need review.
