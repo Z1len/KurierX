@@ -1,6 +1,10 @@
 package cz.courierledger.addresses
 
 import android.content.Context
+import cz.courierledger.fuel.Geo
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -28,6 +32,9 @@ internal data class Reports(
     val others: Set<Flag> = emptySet(),
     val mine: Set<Flag> = emptySet(),
     val unavailable: Boolean = false,
+    val pins: List<AddressPin> = emptyList(),
+    val pinsUnavailable: Boolean = false,
+    val published: Boolean = false,
     val checkedAt: Long = android.os.SystemClock.elapsedRealtime()
 )
 
@@ -37,12 +44,22 @@ internal fun currentUid(): String? = runCatching { FirebaseAuth.getInstance().cu
 internal class AddressStore private constructor(context: Context, private val uid: String?) {
     private val scopeId = AddressHints.account(uid)
     private val prefs = context.getSharedPreferences("private_flags_$scopeId", Context.MODE_PRIVATE)
+    val buildings = BuildingLookup()
     val version = MutableStateFlow(0)
     val online = uid != null
     val enabled = MutableStateFlow(online && prefs.getBoolean("readShared", false))
     val reports = MutableStateFlow<Map<String, Reports>>(emptyMap())
     private val lock = Mutex()
-    private val reading = Mutex()
+    private val reading = Semaphore(4)
+    val mapsAllowed = MutableStateFlow(prefs.getBoolean("routeMaps", false))
+    val consentAsked = MutableStateFlow(prefs.contains("routeMaps"))
+    val previouslyShared get() = prefs.getBoolean("readShared", online)
+
+    fun allowMaps(allow: Boolean) {
+        prefs.edit().putBoolean("routeMaps", allow).apply()
+        consentAsked.value = true
+        mapsAllowed.value = allow
+    }
 
     companion object {
         private var current: AddressStore? = null
@@ -72,9 +89,17 @@ internal class AddressStore private constructor(context: Context, private val ui
         c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, blob.copyOfRange(0, 12)))
         c.updateAAD(id.toByteArray())
         val data = JSONObject(String(c.doFinal(blob, 12, blob.size - 12), Charsets.UTF_8))
-        val flags = data.getJSONArray("flags")
-        return Mark(data.getString("address"), AddressHints.decode(List(flags.length()) { flags.getString(it) }),
-            data.getString("note"))
+        fun flags(name: String): Set<Flag> {
+            val a = data.optJSONArray(name) ?: return emptySet()
+            return AddressHints.decode(List(a.length()) { a.getString(it) })
+        }
+        val coords = data.optJSONArray("pins") ?: JSONArray()
+        val pins = List(coords.length()) { index ->
+            val t = coords.getJSONObject(index)
+            AddressPin(PinKind.valueOf(t.getString("kind")), Geo(t.getDouble("lat"), t.getDouble("lon")),
+                shared = t.getBoolean("shared"), id = t.getString("id"))
+        }
+        return Mark(data.getString("address"), flags("flags"), data.getString("note"), pins, flags("published"))
     }
 
     suspend fun one(id: String) = withContext(Dispatchers.IO) { read(id) }
@@ -84,15 +109,21 @@ internal class AddressStore private constructor(context: Context, private val ui
             .sortedBy { it.address }
     }
 
-    suspend fun save(mark: Mark) = withContext(Dispatchers.IO) {
+    suspend fun change(address: String, editMark: (Mark) -> Mark) = withContext(Dispatchers.IO) {
         lock.withLock {
             check(uid == currentUid())
-            val id = AddressHints.id(mark.address)
+            val id = AddressHints.id(address)
+            val mark = editMark(read(id) ?: Mark(address))
             val edit = prefs.edit()
             if (mark.empty) edit.remove("p_$id")
             else {
                 val json = JSONObject().put("address", mark.address).put("note", mark.note)
                     .put("flags", JSONArray(mark.tags.map { it.name }))
+                    .put("published", JSONArray(mark.published.map { it.name }))
+                    .put("pins", JSONArray(mark.pins.map { pin ->
+                        JSONObject().put("kind", pin.kind.name).put("id", pin.id).put("shared", pin.shared)
+                            .put("lat", pin.point.lat).put("lon", pin.point.lon)
+                    }))
                 val c = Cipher.getInstance("AES/GCM/NoPadding")
                 c.init(Cipher.ENCRYPT_MODE, key)
                 c.updateAAD(id.toByteArray())
@@ -113,13 +144,16 @@ internal class AddressStore private constructor(context: Context, private val ui
     private fun collection(id: String) = FirebaseFirestore.getInstance().collection("address_hints")
         .document(id).collection("reports")
 
+    private fun points(id: String) = FirebaseFirestore.getInstance().collection("address_hints")
+        .document(id).collection("points")
+
     // A one-shot server read avoids stale local Firestore results after revocation.
     suspend fun refresh(id: String, force: Boolean = false) = withContext(Dispatchers.IO) {
-        reading.withLock {
-            if (!online || !enabled.value || currentUid() != uid) return@withLock
+        reading.withPermit {
+            if (!online || !enabled.value || currentUid() != uid) return@withPermit
             val previous = reports.value[id]
             if (!force && previous != null && android.os.SystemClock.elapsedRealtime() - previous.checkedAt <
-                (if (previous.unavailable) 30_000L else 180_000L)) return@withLock
+                (if (previous.unavailable) 30_000L else 180_000L)) return@withPermit
             val latest = try {
                 val docs = Tasks.await(collection(id).orderBy("updatedAt",
                     com.google.firebase.firestore.Query.Direction.DESCENDING).limit(80).get(Source.SERVER),
@@ -130,15 +164,29 @@ internal class AddressStore private constructor(context: Context, private val ui
                     val tags = AddressHints.decode(doc.get("tags") as? List<*> ?: continue)
                     if (doc.id == uid) mine.addAll(tags) else others.addAll(tags)
                 }
-                Reports(others, mine)
+                Reports(others, mine, published = docs.any { it.id == uid })
             } catch (_: Exception) { Reports(unavailable = true) }
-            if (enabled.value && currentUid() == uid) reports.update { it + (id to latest) }
+            if (!enabled.value || currentUid() != uid) return@withPermit
+            val result = if (latest.unavailable) latest.copy(pinsUnavailable = true) else try {
+                val docs = Tasks.await(points(id).orderBy("updatedAt",
+                    com.google.firebase.firestore.Query.Direction.DESCENDING).limit(80).get(Source.SERVER),
+                    8, TimeUnit.SECONDS).documents
+                latest.copy(pins = docs.mapNotNull { doc ->
+                    val lat = doc.getDouble("lat") ?: return@mapNotNull null
+                    val lon = doc.getDouble("lon") ?: return@mapNotNull null
+                    val kind = PinKind.entries.find { it.name == doc.getString("kind") } ?: return@mapNotNull null
+                    AddressPin(kind, Geo(lat, lon), doc.getString("author") == uid, true, doc.id)
+                })
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { latest.copy(pinsUnavailable = true) }
+            if (enabled.value && currentUid() == uid) reports.update { it + (id to result) }
         }
     }
 
     // Write only the signed-in user's enum values. Transactions fail offline instead of
     // silently queuing a publication that the user might assume was cancelled.
-    suspend fun publish(id: String, tags: Set<Flag>) = withContext(Dispatchers.IO) {
+    suspend fun publish(address: String, tags: Set<Flag>) = withContext(Dispatchers.IO) {
+        val id = AddressHints.id(address)
         val author = requireNotNull(uid)
         check(currentUid() == author)
         val db = FirebaseFirestore.getInstance()
@@ -149,6 +197,35 @@ internal class AddressStore private constructor(context: Context, private val ui
             else tx.set(ref, mapOf("tags" to tags.map { it.name }, "updatedAt" to FieldValue.serverTimestamp()))
             true
         }, 12, TimeUnit.SECONDS)
-        if (enabled.value) refresh(id, true)
+        change(address) { it.copy(published = tags) }
+        if (enabled.value) reports.update { all ->
+            all + (id to (all[id] ?: Reports()).copy(mine = tags, published = tags.isNotEmpty()))
+        }
+    }
+
+    suspend fun updatePin(address: String, pin: AddressPin, remove: Boolean) = withContext(Dispatchers.IO) {
+        check(pin.mine)
+        val id = AddressHints.id(address)
+        if (pin.shared) {
+            val author = requireNotNull(uid)
+            check(currentUid() == author)
+            val ref = points(id).document(pin.id)
+            Tasks.await(FirebaseFirestore.getInstance().runTransaction { tx ->
+                val prior = tx.get(ref)
+                check(!prior.exists() || prior.getString("author") == author)
+                if (remove) {
+                    if (prior.exists()) tx.delete(ref)
+                } else tx.set(ref, mapOf("kind" to pin.kind.name, "lat" to pin.point.lat,
+                    "lon" to pin.point.lon, "author" to author, "updatedAt" to FieldValue.serverTimestamp()))
+                true
+            }, 12, TimeUnit.SECONDS)
+        }
+        fun updated(list: List<AddressPin>) = list.filterNot { it.id == pin.id } +
+            if (remove) emptyList() else listOf(pin)
+        change(address) { it.copy(pins = updated(it.pins)) }
+        if (pin.shared && enabled.value) reports.update { all ->
+            val previous = all[id] ?: Reports()
+            all + (id to previous.copy(pins = updated(previous.pins)))
+        }
     }
 }

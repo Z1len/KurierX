@@ -2,34 +2,185 @@ package cz.courierledger.addresses
 
 import android.content.Context
 import cz.courierledger.fuel.Finder
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import cz.courierledger.fuel.Geo
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
-/** Explicit per-address lookup. No name, order data or notes go to Overpass. */
-internal suspend fun lookupBuilding(context: Context, address: String): Flag? = withContext(Dispatchers.IO) {
-    val point = Finder(context.applicationContext).resolve(address)
-    val around = String.format(Locale.ROOT, "around:90,%.5f,%.5f", point.lat, point.lon)
-    val query = """[out:json][timeout:8];nwr($around)["building"]["addr:housenumber"]["addr:street"];out tags 80;"""
-    val link = "https://overpass-api.de/api/interpreter?data=" + URLEncoder.encode(query, "UTF-8")
-    val conn = URL(link).openConnection() as HttpURLConnection
-    try {
+/** OSM address nodes and their building footprints are usually separate objects in CZ. */
+internal data class Footprint(val kind: Flag, val outline: List<Geo>) {
+    fun contains(point: Geo): Boolean {
+        if (outline.size < 4 || outline.first() != outline.last()) return false
+        var inside = false
+        for (i in 1 until outline.size) {
+            val a = outline[i - 1]
+            val b = outline[i]
+            if ((a.lat > point.lat) != (b.lat > point.lat) &&
+                point.lon < (b.lon - a.lon) * (point.lat - a.lat) / (b.lat - a.lat) + a.lon) inside = !inside
+        }
+        return inside
+    }
+}
+
+internal data class BuildingResult(val point: Geo?, val type: Flag? = null, val failed: Boolean = false,
+    val lift: Flag? = null, val source: String? = null)
+
+// ČÚZK, RÚIAN MapServer, layer 3 (StavebniObjekt). Only explicit codes, never infer from height.
+internal fun fromRuian(point: Geo, use: Int, lift: Int): BuildingResult? {
+    val type = when (use) { 6 -> Flag.FLATS; 7 -> Flag.HOUSE; else -> return null }
+    val elevator = if (type != Flag.FLATS) null else when (lift) { 1 -> Flag.LIFT; 2 -> Flag.NO_LIFT; else -> null }
+    return BuildingResult(point, type, lift = elevator, source = "RÚIAN")
+}
+
+/** Short-lived memory cache for changing tabs. No route history is written to storage. */
+internal class BuildingLookup {
+    private val cache = ConcurrentHashMap<String, BuildingResult>()
+    private val api = Mutex()
+    private var next = 0L
+
+    suspend fun lookup(context: Context, addresses: List<String>, onResult: (String, BuildingResult) -> Unit) {
+        if (cache.size > 200) cache.clear()
+        val finder = Finder(context.applicationContext)
+        val pending = mutableMapOf<String, Geo>()
+        for (chunk in addresses.distinct().chunked(3)) {
+            currentCoroutineContext().ensureActive()
+            coroutineScope {
+                chunk.map { address ->
+                    async(Dispatchers.IO) {
+                        val cached = cache[address]
+                        if (cached != null) return@async address to cached
+                        val point = try { finder.resolve(address) }
+                            catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { null }
+                        address to BuildingResult(point, AddressHints.inText(address), point == null)
+                    }
+                }.awaitAll()
+            }.forEach { (address, value) ->
+                onResult(address, value)
+                if (value.point != null && !cache.containsKey(address) && value.type == null)
+                    pending[address] = value.point
+            }
+        }
+        // Resolve registered types first. A geocoder may return a point on the street,
+        // outside the footprint. In that case try the matching address node in OSM.
+        for (chunk in pending.entries.toList().chunked(25)) {
+            currentCoroutineContext().ensureActive()
+            val found = try {
+                withContext(Dispatchers.IO) { ruian(chunk.associate { it.toPair() }) }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { emptyMap() }
+            for ((address, result) in found) {
+                pending.remove(address)
+                cache[address] = result
+                onResult(address, result)
+            }
+        }
+        for (chunk in pending.entries.chunked(10)) {
+            currentCoroutineContext().ensureActive()
+            val received = try {
+                api.withLock {
+                    delay((next - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0))
+                    try { withContext(Dispatchers.IO) { overpass(chunk.associate { it.toPair() }) } }
+                    finally { next = android.os.SystemClock.elapsedRealtime() + 1500L }
+                }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { null }
+            for ((address, point) in chunk) {
+                val result = BuildingResult(point, received?.get(address), received == null)
+                if (received != null) cache[address] = result
+                onResult(address, result)
+            }
+        }
+    }
+
+    private fun ruian(points: Map<String, Geo>): Map<String, BuildingResult> {
+        val coords = points.values.joinToString(",") { "[${it.coord()}]" }
+        val geometry = """{"points":[$coords],"spatialReference":{"wkid":4326}}"""
+        val endpoint = "https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer/3/query"
+        val body = "f=json&geometryType=esriGeometryMultipoint&inSR=4326&outSR=4326" +
+            "&where=1%3D1&spatialRel=esriSpatialRelIntersects&returnGeometry=true" +
+            "&outFields=zpusobvyuzitikod%2Cvybavenivytahemkod&geometry=" + URLEncoder.encode(geometry, "UTF-8")
+        val response = post(endpoint, body, 6500)
+        val features = response.getJSONArray("features")
+        val hits = mutableMapOf<String, MutableList<BuildingResult>>()
+        for (index in 0 until features.length()) {
+            val row = features.getJSONObject(index)
+            val a = row.getJSONObject("attributes")
+            val use = a.optInt("zpusobvyuzitikod")
+            if (use != 6 && use != 7) continue
+            val rings = row.optJSONObject("geometry")?.optJSONArray("rings") ?: continue
+            val shapes = List(rings.length()) { n ->
+                val ring = rings.getJSONArray(n)
+                Footprint(if (use == 6) Flag.FLATS else Flag.HOUSE, List(ring.length()) { i ->
+                    val pos = ring.getJSONArray(i)
+                    Geo(pos.getDouble(1),pos.getDouble(0))
+                })
+            }
+            for ((address, point) in points) {
+                if (shapes.count { it.contains(point) } % 2 == 0) continue
+                val result = fromRuian(point, use, a.optInt("vybavenivytahemkod")) ?: continue
+                hits.getOrPut(address) { mutableListOf() }.add(result)
+            }
+        }
+        return hits.mapNotNull { (address, choices) ->
+            choices.distinct().singleOrNull()?.let { address to it }
+        }.toMap()
+    }
+
+    private fun post(url: String, body: String, timeout: Int): JSONObject {
+        val conn = URL(url).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = false
         conn.connectTimeout = 5_000
-        conn.readTimeout = 11_000
-        conn.setRequestProperty("User-Agent", "KurierX/2.5 (Android; github.com/Z1len/KurierX)")
-        check(conn.responseCode == 200)
-        val json = conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+        conn.readTimeout = timeout
+        conn.requestMethod = "POST"
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type","application/x-www-form-urlencoded")
+        conn.setRequestProperty("User-Agent","KurierX/2.5.1 (Android; github.com/Z1len/KurierX)")
+        try {
+            conn.outputStream.use { it.write(body.toByteArray()) }
+            check(conn.responseCode == 200)
+            return conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
+        } finally { conn.disconnect() }
+    }
+
+    private fun overpass(points: Map<String, Geo>): Map<String, Flag?> {
+        val blocks = points.values.joinToString("") {
+            val around = String.format(Locale.ROOT, "around:60,%.5f,%.5f", it.lat, it.lon)
+            """way($around)["building"];node($around)["addr:housenumber"];"""
+        }
+        val query = "[out:json][timeout:12];($blocks);out geom;"
+        val json = post("https://overpass-api.de/api/interpreter", "data=" + URLEncoder.encode(query,"UTF-8"), 14_000)
         check(!json.has("remark"))
         val items = json.getJSONArray("elements")
-        (0 until items.length()).mapNotNull { i ->
-            val t = items.optJSONObject(i)?.optJSONObject("tags") ?: return@mapNotNull null
-            val keys = listOf("building", "addr:street", "addr:housenumber")
-            AddressHints.building(address, keys.associateWith { t.optString(it) })
-        }.distinct().singleOrNull()
-    } finally { conn.disconnect() }
+        val ways = mutableListOf<Footprint>()
+        val direct = mutableListOf<Pair<Map<String,String>, Geo>>()
+        for (i in 0 until items.length()) {
+            val obj = items.getJSONObject(i)
+            val data = obj.optJSONObject("tags") ?: continue
+            val tags = data.keys().asSequence().associateWith { data.optString(it) }
+            val geom = obj.optJSONArray("geometry")
+            if (geom != null && geom.length() > 0) {
+                val outline = List(geom.length()) { j -> geom.getJSONObject(j).geo() }
+                AddressHints.kind(tags)?.let { ways += Footprint(it, outline) }
+                if ("addr:housenumber" in tags) direct += tags to outline.first()
+            } else if (obj.has("lat")) direct += tags to obj.geo()
+        }
+        return points.mapValues { (address, point) ->
+            val matches = direct.filter { (tags, p) -> p.meters(point) < 100.0 && AddressHints.matches(address,tags) }
+            val exact = matches.mapNotNull { AddressHints.kind(it.first) }.distinct()
+            if (exact.isNotEmpty()) exact.singleOrNull()
+            else {
+                val nodes = if (matches.isNotEmpty()) matches.map { it.second } else listOf(point)
+                ways.filter { way -> nodes.any { way.contains(it) } }.map { it.kind }.distinct().singleOrNull()
+            }
+        }
+    }
+
+    private fun JSONObject.geo() = Geo(getDouble("lat"),getDouble("lon"))
 }

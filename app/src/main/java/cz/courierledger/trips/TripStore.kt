@@ -48,7 +48,7 @@ class TripStore(private val db: AppDatabase) {
             finishedAt = now, confirmed = true, source = DataSource.USER_CORRECTION))
         for (row in delivered) {
             val normalized = cz.courierledger.domain.AddressNormalizer.normalize(row.address)
-            val customer = dao.insertCustomer(CustomerEntity(firstName = "", lastName = "",
+            val customer = dao.insertCustomer(CustomerEntity(firstName = row.firstName.trim(), lastName = row.lastName.trim(),
                 displayAddress = row.address.trim(), normalizedAddress = normalized))
             dao.insertOrder(OrderEntity(routeId = id, customerId = customer, normalizedAddress = normalized,
                 rawAddress = row.address.trim(), packages = row.bags, tipHellers = requireNotNull(row.tip), cargo = row.cargo.trim().ifBlank { null },
@@ -67,6 +67,11 @@ class TripStore(private val db: AppDatabase) {
                 put(JSONObject().apply {
                     put("address", row.address.trim())
                     put("bags", row.bags)
+                    if (row.floor.isNotBlank()) put("floor",row.floor)
+                    row.suggestedTip?.let { put("suggestedTip",it) }
+                    if (row.window.isNotBlank()) put("window", row.window)
+                    if (row.firstName.isNotBlank()) put("firstName", row.firstName.trim())
+                    if (row.lastName.isNotBlank()) put("lastName", row.lastName.trim())
                     if (index == 0) { put("selected", selected); put("review", reviewing) }
                     row.tip?.let { put("tip", it) }
                     if (row.cancelled) put("cancelled", true)
@@ -87,7 +92,9 @@ class TripStore(private val db: AppDatabase) {
                 val row = a.getJSONObject(i)
                 Stop(row.getString("address"), row.optInt("bags", 0),
                     if (row.has("tip")) row.getLong("tip") else null,
-                    row.optBoolean("cancelled", false), row.optString("cargo", ""))
+                    row.optBoolean("cancelled", false), row.optString("cargo", ""),
+                    row.optString("firstName", ""), row.optString("lastName", ""), row.optString("window", ""),
+                    row.optString("floor",""), if (row.has("suggestedTip")) row.getLong("suggestedTip") else null)
             }
         }
     }

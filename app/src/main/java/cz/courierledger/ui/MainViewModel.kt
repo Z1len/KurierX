@@ -10,6 +10,10 @@ import cz.courierledger.domain.RouteMoneyInput
 import cz.courierledger.domain.ReconciliationResult
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import cz.courierledger.domain.ReportSnapshot
+import java.time.YearMonth
 import java.time.LocalDate
 
 data class RouteUiSummary(
@@ -39,7 +43,35 @@ data class MainUiState(
     val routeGrossHellers: Long get() = routeSummaries.sumOf { it.grossHellers }
 }
 
+internal class ReportsState(val data: ReportSnapshot? = null, val error: String? = null) {
+    val today: LocalDate = LocalDate.now()
+    private val month = YearMonth.from(today)
+    private val week = today.minusDays(today.dayOfWeek.value - 1L)
+    private val periods = if (data == null) emptyMap() else listOf(
+        month.atDay(1) to month.atEndOfMonth(), week to week.plusDays(6), today to today, null to null
+    ).associateWith { data.period(it.first, it.second) }
+
+    fun period(from: LocalDate?, to: LocalDate?) = periods[from to to] ?: data?.period(from, to)
+}
+
 class MainViewModel(private val repo: CourierRepository) : ViewModel() {
+    // Warm the default tabs while the courier is on the home screen. Refresh the
+    // running shift clock once per minute without re-querying the database.
+    internal val reports = combine(repo.reports(), flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000L - System.currentTimeMillis() % 60_000L)
+        }
+    }) { data, _ -> ReportsState(data) }
+        .retryWhen { _, attempt ->
+            emit(ReportsState(error = "Не удалось открыть отчёты. Повторяем загрузку…"))
+            delay(5000L)
+            attempt < 2
+        }
+        .catch { emit(ReportsState(error = "Не удалось прочитать данные отчёта. Перезапусти приложение.")) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ReportsState())
+
     // Retain unfinished edits across rotation without putting addresses or tips in a Bundle.
     // The Room observer may emit a temporary null while the new Activity subscribes.
     private var inputShift = -1L

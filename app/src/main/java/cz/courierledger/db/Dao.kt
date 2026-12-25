@@ -30,8 +30,48 @@ data class RouteCustomerRow(
     val mergeGroupId: Long?
 )
 
+data class RouteTotals(
+    @Embedded val route: RouteEntity,
+    val clients: Int, val factual: Int, val activeGroups: Int, val tips: Long
+)
+data class RouteTip(val routeId: Long, val firstName: String, val lastName: String, val amount: Long)
+
 @Dao
 interface CourierDao {
+    // All reports read a bounded number of queries regardless of the number of rings.
+    // COUNT(o.id) preserves empty routes. Each historical active merge is paid once.
+    @Query("""
+        SELECT r.*, COUNT(o.id) AS clients,
+            COUNT(o.id) - COUNT(m.id) + COUNT(DISTINCT m.id) AS factual,
+            (SELECT COUNT(*) FROM merge_groups g WHERE g.routeId=r.id AND g.active=1) AS activeGroups,
+            COALESCE(SUM(o.tipHellers),0) AS tips
+        FROM routes r JOIN shifts s ON s.id=r.shiftId
+        LEFT JOIN orders o ON o.routeId=r.id AND o.deletedAt IS NULL
+        LEFT JOIN merge_groups m ON m.id=o.mergeGroupId AND m.active=1
+        WHERE r.deletedAt IS NULL AND s.deletedAt IS NULL
+        GROUP BY r.id ORDER BY r.id
+    """) suspend fun reportRoutes(): List<RouteTotals>
+
+    @Query("""
+        SELECT r.id AS routeId, c.firstName AS firstName, c.lastName AS lastName, o.tipHellers AS amount
+        FROM routes r JOIN shifts s ON s.id=r.shiftId
+        JOIN orders o ON o.id=(
+            SELECT t.id FROM orders t WHERE t.routeId=r.id AND t.deletedAt IS NULL
+            ORDER BY t.tipHellers DESC, t.id LIMIT 1
+        ) JOIN customers c ON c.id=o.customerId
+        WHERE s.deletedAt IS NULL AND r.deletedAt IS NULL
+        ORDER BY r.routeDate DESC, r.id
+    """) suspend fun reportTips(): List<RouteTip>
+
+    @Query("SELECT * FROM shifts WHERE deletedAt IS NULL ORDER BY date DESC")
+    suspend fun reportShifts(): List<ShiftEntity>
+    @Query("SELECT * FROM rate_rules ORDER BY priority DESC, id DESC")
+    suspend fun reportRates(): List<RateRuleEntity>
+    @Query("SELECT * FROM statistics_snapshots ORDER BY capturedAt DESC LIMIT 10")
+    suspend fun reportSnapshots(): List<StatisticsSnapshotEntity>
+    @Query("SELECT * FROM fuel_expenses")
+    suspend fun reportFuel(): List<FuelExpenseEntity>
+
     @Query("SELECT * FROM trip_drafts WHERE shiftId = :shiftId")
     fun watchDraft(shiftId: Long): Flow<TripDraft?>
     @Query("SELECT * FROM trip_drafts WHERE shiftId = :shiftId")

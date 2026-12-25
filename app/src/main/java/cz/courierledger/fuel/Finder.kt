@@ -61,7 +61,18 @@ class Finder(private val context: Context) {
         error("Нет GPS. Включи геолокацию или введи точку старта.")
     }
 
-    data class Results(val items: List<Suggestion>, val warning: String? = null)
+    data class Results(
+        val items: List<Suggestion>, val path: List<Geo>, val warning: String? = null
+    ) {
+        // Keep the original stop sequence, including the return to depot when requested.
+        fun via(choice: Suggestion): List<Geo> {
+            if (path.isEmpty()) return emptyList()
+            val leg = choice.beforeStop
+            if (leg == null) return listOf(path.first(), choice.station.point)
+            if (leg !in 0 until path.lastIndex) return emptyList()
+            return path.toMutableList().apply { add(leg + 1, choice.station.point) }
+        }
+    }
 
     // Search-screen lifetime only. Never persist or log the delivery list.
     private val cache = java.util.concurrent.ConcurrentHashMap<String, Geo>()
@@ -99,7 +110,7 @@ class Finder(private val context: Context) {
         val nearby = StationSearch.candidates(catalog, start, null, brands)
         fun fallback(reason: String): Results {
             val local = nearby.map { Suggestion(it, start.meters(it.point)) }
-            return Results(local, "$reason Показываю ближайшие АЗС по прямой. Время заезда неизвестно.")
+            return Results(local, listOf(start), "$reason Показываю ближайшие АЗС по прямой. Время заезда неизвестно.")
         }
         val destinations = try {
             resolveStops(stops)
@@ -112,7 +123,7 @@ class Finder(private val context: Context) {
             if (destinations.isEmpty()) {
                 val json = table(listOf(start) + nearby.map { it.point }, nearbyOnly = true)
                 val ranked = StationSearch.rank(nearby, nearby.indices.map { road(json, 0, it + 1) })
-                if (ranked.isNotEmpty()) return@withContext Results(ranked)
+                if (ranked.isNotEmpty()) return@withContext Results(ranked, listOf(start))
             } else {
                 val all = mutableListOf<Suggestion>()
                 var previous = start
@@ -135,7 +146,7 @@ class Finder(private val context: Context) {
                     distance += block.direct.meters
                     seconds += block.direct.seconds
                 }
-                if (all.isNotEmpty()) return@withContext Results(StationSearch.bestPerStation(all))
+                if (all.isNotEmpty()) return@withContext Results(StationSearch.bestPerStation(all), listOf(start) + destinations)
             }
         } catch (e: CancellationException) { throw e }
           catch (_: java.io.IOException) { /* Network unavailable. */ }
@@ -162,7 +173,7 @@ class Finder(private val context: Context) {
         conn.instanceFollowRedirects = false
         conn.connectTimeout = 5_000
         conn.readTimeout = 8_000
-        conn.setRequestProperty("User-Agent","KurierX/2.5 (Android)")
+        conn.setRequestProperty("User-Agent","KurierX/2.5.1 (Android; github.com/Z1len/KurierX)")
         return try {
             check(conn.responseCode == 200)
             conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }.also { check(it.optString("code") == "Ok") }

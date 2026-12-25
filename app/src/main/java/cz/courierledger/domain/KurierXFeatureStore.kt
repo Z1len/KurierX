@@ -263,7 +263,7 @@ class KurierXFeatureStore(context: Context) {
     // GitHub updater is intentionally configurable in Developer Mode because the release
     // repository can be moved without requiring a new APK just to change the URL.
     var githubReleaseApiUrl: String
-        get() = prefs.getString(KEY_GITHUB_RELEASE_API, DEFAULT_GITHUB_RELEASE_API) ?: DEFAULT_GITHUB_RELEASE_API
+        get() = prefs.getString(KEY_GITHUB_RELEASE_API, null)?.trim().orEmpty().ifBlank { DEFAULT_GITHUB_RELEASE_API }
         set(value) = prefs.edit().putString(KEY_GITHUB_RELEASE_API, value.trim()).apply()
 
     // ---------------------------------------------------------------------

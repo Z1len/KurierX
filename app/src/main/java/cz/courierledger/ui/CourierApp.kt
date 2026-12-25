@@ -2,8 +2,6 @@ package cz.courierledger.ui
 
 import android.Manifest
 import android.content.Intent
-import android.os.Build
-import android.provider.Settings
 import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.fragment.app.FragmentActivity
@@ -60,9 +58,7 @@ import cz.courierledger.domain.KurierXFeatureStore
 import cz.courierledger.domain.EarningsCalculator
 import cz.courierledger.domain.ShiftHistorySummary
 import cz.courierledger.domain.PeriodStatistics
-import cz.courierledger.domain.StatisticsSnapshotComparison
 import cz.courierledger.domain.PeriodMoneyResult
-import cz.courierledger.domain.AnalyticsOverview
 import cz.courierledger.maps.MapLauncher
 import cz.courierledger.ocr.CalendarImportEntry
 import cz.courierledger.ocr.CalendarOcrParser
@@ -76,9 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import org.json.JSONObject
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -106,6 +99,7 @@ private val AppDarkColors = darkColorScheme(
 
 @Composable
 fun CourierApp(repo: CourierRepository) {
+    WatchUpdates()
     val context = LocalContext.current
     val licenseManager = remember { LicenseManager(context.applicationContext) }
     MaterialTheme(colorScheme = AppDarkColors) {
@@ -140,75 +134,68 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
               catch (_: Exception) { input.persistenceError = true }
         }
     }
+    var showAddresses by rememberSaveable { mutableStateOf(false) }
     var fromTrip by rememberSaveable { mutableStateOf(false) }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }
     var forceDeveloperAuth by remember { mutableStateOf(false) }
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
-    var availableRelease by remember { mutableStateOf<GithubReleaseInfo?>(null) }
-    var updateDownloading by remember { mutableStateOf(false) }
-    var updateError by remember { mutableStateOf<String?>(null) }
     val requestDeveloperAuth: () -> Unit = { forceDeveloperAuth = true; tab = Tab.MORE }
-
-    LaunchedEffect(featureStore.githubReleaseApiUrl) {
-        val api = featureStore.githubReleaseApiUrl
-        if (api.isNotBlank()) {
-            runCatching { fetchGithubRelease(api) }.onSuccess { release ->
-                if (versionIsNewer(release.version, BuildConfig.VERSION_NAME)) availableRelease = release
-            }
-        }
-    }
 
     MaterialTheme(colorScheme = AppDarkColors) {
         BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
+            topBar = { UpdateStrip() },
             bottomBar = {
-                NavigationBar(containerColor = Color(0xFF111419)) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF101318)).navigationBarsPadding().height(68.dp)) {
                     Tab.entries.filterNot { it == Tab.CALENDAR }.forEach { item ->
-                        NavigationBarItem(
-                            selected = tab == item,
-                            onClick = {
-                                if (item == Tab.MORE) moreResetKey++
-                                if (item == Tab.FINDER) fromTrip = false
-                                tab = item
-                            },
-                            icon = {
-                                val symbol = when (item) {
-                                    Tab.HOME -> Icons.Rounded.Dashboard
-                                    Tab.TRIP -> Icons.Rounded.Route
-                                    Tab.FINDER -> Icons.Rounded.LocalGasStation
-                                    Tab.STATS -> Icons.Rounded.BarChart
-                                    Tab.CALENDAR -> Icons.Rounded.CalendarMonth
-                                    Tab.MORE -> Icons.Rounded.MoreHoriz
-                                }
-                                Icon(symbol, contentDescription = null)
-                            },
-                            colors = NavigationBarItemDefaults.colors(selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary, indicatorColor = Color(0xFF301D17)),
-                            label = { Text(item.title, maxLines = 1, fontSize = 10.sp, overflow = TextOverflow.Ellipsis) }
-                        )
+                        val active = tab==item
+                        val tint = if (active) Color(0xFFFF682F) else Color(0xFFA6AFBE)
+                        Column(Modifier.weight(1f).fillMaxHeight().clickable {
+                            if(item==Tab.MORE) moreResetKey++
+                            if(item==Tab.FINDER) fromTrip=false
+                            tab=item
+                        },horizontalAlignment=Alignment.CenterHorizontally) {
+                            Box(Modifier.width(32.dp).height(3.dp).background(if(active)tint else Color.Transparent,RoundedCornerShape(3.dp)))
+                            Spacer(Modifier.height(11.dp))
+                            val symbol = when (item) {
+                                Tab.HOME -> Icons.Rounded.Dashboard
+                                Tab.TRIP -> Icons.Rounded.Route
+                                Tab.FINDER -> Icons.Rounded.LocalGasStation
+                                Tab.STATS -> Icons.Rounded.BarChart
+                                Tab.CALENDAR -> Icons.Rounded.CalendarMonth
+                                Tab.MORE -> Icons.Rounded.MoreHoriz
+                            }
+                            Icon(symbol,null,Modifier.size(23.dp),tint=tint)
+                            Text(item.title,maxLines=1,fontSize=10.sp,color=tint,fontWeight=if(active)FontWeight.Bold else FontWeight.Normal,
+                                overflow=TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
         ) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) {
                 when (tab) {
-                    Tab.HOME -> HomeScreen(repo, state, vm, developerUnlocked,
+                    Tab.HOME -> if(showAddresses) cz.courierledger.addresses.AddressBookScreen { showAddresses=false }
+                    else HomeScreen(repo, state, vm, developerUnlocked, onBook={showAddresses=true},
                         onOpenScanner = { tab = Tab.TRIP }, onRequireDeveloper = requestDeveloperAuth,
                         onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
                         openTrip = draft != null)
                     Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
-                    Tab.STATS -> StatsScreen(repo)
+                    Tab.STATS -> StatsScreen(vm)
                     Tab.FINDER -> {
-                        BackHandler(enabled = fromTrip && currentDraft != null) { tab = Tab.TRIP }
-                        if (fromTrip && currentDraft != null) {
+                        BackHandler(enabled = fromTrip && input.rows.isNotEmpty()) { tab = Tab.TRIP }
+                        if (fromTrip && input.rows.isNotEmpty()) {
                             val remaining = input.rows.drop(input.selected).filterNot { it.cancelled }.map { it.address }
                             FinderScreen(remaining.firstOrNull().orEmpty(), remaining,
-                                cz.courierledger.fuel.Warehouses.addresses.getValue(currentDraft.warehouse))
+                                cz.courierledger.fuel.Warehouses.addresses.getValue(input.warehouse),
+                                onBack = { tab=Tab.TRIP },
+                                stopNumbers = input.rows.indices.filter { it>=input.selected && !input.rows[it].cancelled }.map { it+1 },
+                                tripLabel = "ТРАССА ${(state.activeRoutes.size+1).toString().padStart(2,'0')}   /   ${input.type}")
                         } else FinderScreen()
                     }
-                    Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input,
+                    Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
                         onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
                     Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, forceDeveloperAuth, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onDeveloperAuthConsumed = { forceDeveloperAuth = false }, onStartTutorial = { showTutorial = true })
                 }
@@ -228,32 +215,12 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 onSkip = { featureStore.tutorialCompleted = true; showTutorial = false }
             )
         }
-        availableRelease?.let { release ->
-            AlertDialog(
-                onDismissRequest = { if (!updateDownloading) availableRelease = null },
-                title = { Text("Доступно обновление KurierX ${release.version}") },
-                text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Обновление устанавливается поверх текущей версии и не удаляет локальные данные.")
-                    updateError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                } },
-                confirmButton = { Button(enabled = !updateDownloading, onClick = {
-                    updateDownloading = true
-                    updateError = null
-                    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
-                        runCatching { downloadReleaseApk(context, release) }
-                            .onSuccess { apk -> launchApkInstaller(context, apk); availableRelease = null }
-                            .onFailure { updateError = it.message }
-                        updateDownloading = false
-                    }
-                }) { Text(if (updateDownloading) "Скачиваю…" else "Обновить") } },
-                dismissButton = { TextButton(enabled = !updateDownloading, onClick = { availableRelease = null }) { Text("Позже") } }
-            )
-        }
+        UpdateOffer()
     }
 }
 
 @Composable
-private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onOpenScanner: () -> Unit, onRequireDeveloper: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, openTrip: Boolean) {
+private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onRequireDeveloper: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, openTrip: Boolean) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val featureStore = remember { KurierXFeatureStore(context) }
@@ -401,14 +368,21 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
             }
         }
         item {
+            Text("Быстрый доступ",fontSize=19.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(bottom=10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = onFuel, modifier = Modifier.weight(1f).height(54.dp)) {
-                    Icon(Icons.Rounded.LocalGasStation,null)
-                    Text(" FuelFinder")
-                }
-                OutlinedButton(onClick = onCalendar, modifier = Modifier.weight(1f).height(54.dp)) {
-                    Icon(Icons.Rounded.CalendarMonth,null)
-                    Text(" График")
+                listOf("FuelFinder" to onFuel,"Адреса" to onBook).forEachIndexed { index, (title,action) ->
+                    Surface(modifier=Modifier.weight(1f),shape=RoundedCornerShape(16.dp),color=Color(0xFF191C22),
+                        border=BorderStroke(1.dp,Color(0xFF2D323C)),onClick=action) {
+                        Column(Modifier.padding(14.dp)) {
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                                Icon(if(index==0) Icons.Rounded.LocalGasStation else Icons.Rounded.Route,null,tint=MaterialTheme.colorScheme.primary)
+                                Text("↗",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Text(title,fontWeight=FontWeight.Bold,fontSize=16.sp)
+                            Text(if(index==0)"Поиск АЗС" else "Метки курьеров",fontSize=12.sp,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }
@@ -1417,36 +1391,19 @@ private enum class StatsInsight(val label:String) {
     TOP_TIP_CUSTOMER("Самые большие чаевые · клиент"), TOP_TIP_DAY("Больше всего чаевых · день"), TOP_TIP_MONTH("Больше всего чаевых · месяц")
 }
 
-private data class StatsBundle(
-    val stats: PeriodStatistics,
-    val comparison: StatisticsSnapshotComparison,
-    val money: PeriodMoneyResult,
-    val analytics: AnalyticsOverview
-)
-
 @Composable
-private fun StatsScreen(repo: CourierRepository) {
+private fun StatsScreen(vm: MainViewModel) {
+    val reports by vm.reports.collectAsState()
     var period by remember { mutableStateOf(StatsPeriod.MONTH) }
     var customFrom by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
     var customTo by remember { mutableStateOf(LocalDate.now()) }
     var showRangePicker by remember { mutableStateOf(false) }
-    var stats by remember { mutableStateOf<PeriodStatistics?>(null) }
-    var comparison by remember { mutableStateOf<StatisticsSnapshotComparison?>(null) }
-    var periodMoney by remember { mutableStateOf<PeriodMoneyResult?>(null) }
-    var analytics by remember { mutableStateOf<AnalyticsOverview?>(null) }
     var insight by remember { mutableStateOf(StatsInsight.TOP_EARNING) }
     var insightExpanded by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val snapshots by repo.dao.observeSnapshots().collectAsState(initial = emptyList())
-    val financeEntries by repo.financialEntries.collectAsState(initial = emptyList())
-    val advanceEntries by repo.advances.collectAsState(initial = emptyList())
-    val fuelEntries by repo.fuelExpenses.collectAsState(initial = emptyList())
-    val liveRoutes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
-    val liveCustomerRows by repo.dao.observeCustomerOrders().collectAsState(initial = emptyList())
-    val liveShifts by repo.dao.observeShifts().collectAsState(initial = emptyList())
-    val dataRevision by repo.dataRevision.collectAsState()
-
-    val today = LocalDate.now()
+    val snapshots = reports.data?.snapshots.orEmpty()
+    val comparison = reports.data?.comparison
+    val error = reports.error
+    val today = reports.today
     val range = when (period) {
         StatsPeriod.TODAY -> today to today
         StatsPeriod.WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).let { it to it.plusDays(6) }
@@ -1455,25 +1412,10 @@ private fun StatsScreen(repo: CourierRepository) {
         StatsPeriod.ALL -> null to null
     }
 
-    LaunchedEffect(period, customFrom, customTo, snapshots, financeEntries, advanceEntries, fuelEntries, liveRoutes, liveCustomerRows, liveShifts, dataRevision) {
-        runCatching {
-            withContext(Dispatchers.IO) {
-                StatsBundle(
-                    stats = repo.periodStatistics(range.first, range.second),
-                    comparison = repo.latestStatisticsComparison(),
-                    money = repo.periodMoney(range.first, range.second),
-                    analytics = repo.analyticsOverview(range.first, range.second)
-                )
-            }
-        }.onSuccess { result ->
-            stats = result.stats
-            comparison = result.comparison
-            periodMoney = result.money
-            analytics = result.analytics
-            error = null
-        }
-            .onFailure { error = it.message ?: "Не удалось рассчитать статистику" }
-    }
+    val report = remember(reports, range) { reports.period(range.first, range.second) }
+    val stats = report?.statistics
+    val periodMoney = report?.money
+    val analytics = report?.analytics
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -1502,6 +1444,7 @@ private fun StatsScreen(repo: CourierRepository) {
                 }
             }
         }
+        if (report == null && error == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         stats?.let { s ->
             item {
                 ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
@@ -2040,11 +1983,8 @@ private data class SalaryMonthUi(
 @Composable
 private fun SalaryScreen(repo: CourierRepository, onBack: () -> Unit) {
     val payments by repo.salaryPayments.collectAsState(initial = emptyList())
-    val liveRoutes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
-    val liveCustomerRows by repo.dao.observeCustomerOrders().collectAsState(initial = emptyList())
-    val liveShifts by repo.dao.observeShifts().collectAsState(initial = emptyList())
-    val liveFinancial by repo.financialEntries.collectAsState(initial = emptyList())
-    val dataRevision by repo.dataRevision.collectAsState()
+    val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
+    val reports by vm.reports.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var year by remember { mutableIntStateOf(YearMonth.now().year) }
@@ -2054,15 +1994,19 @@ private fun SalaryScreen(repo: CourierRepository, onBack: () -> Unit) {
     var showAdd by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(year, payments, liveRoutes, liveCustomerRows, liveShifts, liveFinancial, dataRevision) {
-        yearRows = (1..12).map { m ->
-            val ym = YearMonth.of(year, m)
-            val stats = repo.periodStatistics(ym.atDay(1), ym.atEndOfMonth())
-            val money = repo.monthSummary(ym)
-            val actual = payments
-                .filter { it.periodStart <= ym.atEndOfMonth().toString() && it.periodEnd >= ym.atDay(1).toString() }
-                .sumOf { it.amountHellers }
-            SalaryMonthUi(ym, stats, money, actual)
+    LaunchedEffect(year, payments, reports) {
+        val data = reports.data ?: return@LaunchedEffect
+        val selectedYear = year
+        val received = payments
+        yearRows = withContext(Dispatchers.Default) {
+            (1..12).map { m ->
+                val ym = YearMonth.of(selectedYear, m)
+                val report = data.period(ym.atDay(1), ym.atEndOfMonth())
+                val actual = received
+                    .filter { it.periodStart <= ym.atEndOfMonth().toString() && it.periodEnd >= ym.atDay(1).toString() }
+                    .sumOf { it.amountHellers }
+                SalaryMonthUi(ym, report.statistics, report.money, actual)
+            }
         }
         if (selectedMonth.year != year) selectedMonth = YearMonth.of(year, 1)
     }
@@ -2311,15 +2255,10 @@ private fun GoalsScreen(repo: CourierRepository, onBack: () -> Unit) {
 
 @Composable
 private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
-    val shifts by repo.dao.observeShifts().collectAsState(initial = emptyList())
-    val liveRoutes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
-    val dataRevision by repo.dataRevision.collectAsState()
-    var summaries by remember { mutableStateOf<List<ShiftHistorySummary>>(emptyList()) }
+    val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
+    val reports by vm.reports.collectAsState()
+    val summaries = reports.data?.history.orEmpty()
     var selectedId by remember { mutableStateOf<Long?>(null) }
-
-    LaunchedEffect(shifts, liveRoutes, dataRevision) {
-        summaries = withContext(Dispatchers.IO) { repo.shiftHistorySummaries() }
-    }
 
     val selected = selectedId?.let { id -> summaries.firstOrNull { it.shift.id == id } }
     if (selected != null) {
@@ -2826,10 +2765,6 @@ private fun SettingsScreen(repo: CourierRepository, onBack: () -> Unit) {
     var indexInfo by remember { mutableStateOf(streetIndex.info()) }
     var syncing by remember { mutableStateOf(false) }
     var syncMessage by remember { mutableStateOf<String?>(null) }
-    val featureStore = remember { KurierXFeatureStore(context) }
-    var updateMessage by remember { mutableStateOf<String?>(null) }
-    var updateWorking by remember { mutableStateOf(false) }
-
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
@@ -2927,26 +2862,7 @@ private fun SettingsScreen(repo: CourierRepository, onBack: () -> Unit) {
                     Text("Обновление KurierX", style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.SemiBold)
                     Text("Текущая версия: ${BuildConfig.VERSION_NAME}", color=MaterialTheme.colorScheme.onSurfaceVariant)
                     Text("APK обновляется поверх текущей установки — локальная база и настройки не удаляются.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    Button(enabled=!updateWorking, modifier=Modifier.fillMaxWidth(), onClick={
-                        scope.launch {
-                            updateWorking=true
-                            updateMessage="Проверяю GitHub…"
-                            runCatching {
-                                val release=fetchGithubRelease(featureStore.githubReleaseApiUrl)
-                                if(!versionIsNewer(release.version,BuildConfig.VERSION_NAME)) null else release
-                            }.onSuccess { release ->
-                                if(release==null) updateMessage="✓ Установлена актуальная версия"
-                                else {
-                                    updateMessage="Найдена ${release.version}. Скачиваю APK…"
-                                    runCatching { downloadReleaseApk(context,release) }
-                                        .onSuccess { apk -> updateMessage="✓ APK скачан. Подтверди системное обновление."; launchApkInstaller(context,apk) }
-                                        .onFailure { updateMessage="Ошибка загрузки: ${it.message}" }
-                                }
-                            }.onFailure { updateMessage="Ошибка проверки: ${it.message}" }
-                            updateWorking=false
-                        }
-                    }) { Text(if(updateWorking) "Проверяю…" else "Проверить обновление") }
-                    updateMessage?.let { Text(it,color=if(it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    UpdateSettings()
                 }
             }
         }
@@ -3061,7 +2977,7 @@ private fun financialTypeAccusative(type: FinancialType): String = when (type) {
 
 private fun formatSnapshotTime(value: Long): String = Instant.ofEpochMilli(value).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
 
-private fun warehouseLabel(warehouse: Warehouse) = when (warehouse) {
+internal fun warehouseLabel(warehouse: Warehouse) = when (warehouse) {
     Warehouse.LIBOC -> "Liboc"
     Warehouse.CHRASTANY -> "CH"
     Warehouse.HORNI_POCERNICE -> "HP"
@@ -3193,79 +3109,6 @@ private fun KurierXTutorial(onFinish: () -> Unit, onSkip: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onSkip) { Text("Пропустить обучение") } }
     )
-}
-
-private data class GithubReleaseInfo(val version: String, val apkUrl: String, val name: String)
-
-private suspend fun fetchGithubRelease(apiUrl: String): GithubReleaseInfo = withContext(Dispatchers.IO) {
-    require(apiUrl.startsWith("https://")) { "Укажи HTTPS GitHub API URL в Developer Mode" }
-    val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 12_000
-        readTimeout = 15_000
-        requestMethod = "GET"
-        setRequestProperty("Accept", "application/vnd.github+json")
-        setRequestProperty("User-Agent", "KurierX-Android")
-    }
-    try {
-        val code = connection.responseCode
-        require(code in 200..299) { "GitHub вернул HTTP $code" }
-        val json = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        val tag = json.optString("tag_name").ifBlank { json.optString("name") }
-        val assets = json.optJSONArray("assets") ?: error("В релизе нет assets")
-        var apkUrl = ""
-        var apkName = "KurierX.apk"
-        for (i in 0 until assets.length()) {
-            val a = assets.getJSONObject(i)
-            val name = a.optString("name")
-            if (name.endsWith(".apk", ignoreCase = true)) {
-                apkUrl = a.optString("browser_download_url")
-                apkName = name
-                break
-            }
-        }
-        require(tag.isNotBlank()) { "Не удалось определить версию релиза" }
-        require(apkUrl.startsWith("https://")) { "В latest release не найден APK" }
-        GithubReleaseInfo(tag.removePrefix("v"), apkUrl, apkName)
-    } finally { connection.disconnect() }
-}
-
-private fun versionIsNewer(remote: String, local: String): Boolean {
-    fun parts(v: String) = v.removePrefix("v").split('.', '-', '_').map { it.toIntOrNull() ?: 0 }
-    val r = parts(remote); val l = parts(local)
-    val n = maxOf(r.size, l.size)
-    return (0 until n).firstNotNullOfOrNull { i ->
-        val rv = r.getOrElse(i) { 0 }; val lv = l.getOrElse(i) { 0 }
-        when { rv > lv -> true; rv < lv -> false; else -> null }
-    } ?: false
-}
-
-private suspend fun downloadReleaseApk(context: android.content.Context, release: GithubReleaseInfo): File = withContext(Dispatchers.IO) {
-    val target = File(context.cacheDir, "kurierx_update.apk")
-    val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15_000; readTimeout = 60_000; instanceFollowRedirects = true
-        setRequestProperty("User-Agent", "KurierX-Android")
-    }
-    try {
-        require(connection.responseCode in 200..299) { "Не удалось скачать APK: HTTP ${connection.responseCode}" }
-        connection.inputStream.use { input -> target.outputStream().use { output -> input.copyTo(output) } }
-        require(target.length() > 100_000) { "Скачанный APK выглядит повреждённым" }
-        target
-    } finally { connection.disconnect() }
-}
-
-private fun launchApkInstaller(context: android.content.Context, apk: File) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-        val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${context.packageName}"))
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        return
-    }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
-    val intent = Intent(Intent.ACTION_VIEW).apply {
-        setDataAndType(uri, "application/vnd.android.package-archive")
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    context.startActivity(intent)
 }
 
 private fun String.moneyText(): String = filter { it.isDigit() || it == ',' || it == '.' }.take(10)

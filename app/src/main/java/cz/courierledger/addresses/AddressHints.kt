@@ -1,15 +1,14 @@
 package cz.courierledger.addresses
 
+import cz.courierledger.fuel.Geo
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
 
-internal enum class Flag(val label: String, val caution: Boolean = true) {
-    HARD("Сложный адрес"), WALK("Далеко пешком"),
-    NO_LIFT("Нет лифта"), LIFT("Есть лифт", false),
-    FLOOR("Высокий этаж"), STAIRS("Лестница"),
-    PARKING("Нет парковки"), ENTRANCE("Сложный вход"),
-    FLATS("Многоквартирный", false), HOUSE("Частный дом", false);
+internal enum class Flag(val label: String, val caution: Boolean = false) {
+    NO_LIFT("🚫 Нет лифта", true), LIFT("🛗 Есть лифт"),
+    FLATS("🏢 Многоквартирный"), HOUSE("🏡 Частный дом"),
+    PARKING("🅿️ Проблемы с парковкой", true), WALK("🚶 Далеко пешком", true);
 
     val opposite: Flag? get() = when (this) {
         NO_LIFT -> LIFT
@@ -20,8 +19,26 @@ internal enum class Flag(val label: String, val caution: Boolean = true) {
     }
 }
 
-internal data class Mark(val address: String, val tags: Set<Flag> = emptySet(), val note: String = "") {
-    val empty: Boolean get() = tags.isEmpty() && note.isBlank()
+internal enum class PinKind(val label: String) { ENTRANCE("🚪 Вход"), PARKING("🅿️ Парковка") }
+
+internal data class AddressPin(
+    val kind: PinKind, val point: Geo, val mine: Boolean = true, val shared: Boolean = false,
+    val id: String = java.util.UUID.randomUUID().toString()
+)
+
+internal data class Mark(
+    val address: String, val tags: Set<Flag> = emptySet(), val note: String = "",
+    val pins: List<AddressPin> = emptyList(), val published: Set<Flag> = emptySet()
+) {
+    val empty: Boolean get() = tags.isEmpty() && note.isBlank() && pins.isEmpty() && published.isEmpty()
+}
+
+internal data class RouteHint(
+    val point: Geo? = null, val tags: Set<Flag> = emptySet(), val note: String = "",
+    val loading: Boolean = false, val pins: List<AddressPin> = emptyList(),
+    val source: String? = null, val unavailable: Boolean = false, val mapsAllowed: Boolean = false
+) {
+    val difficult: Boolean get() = tags.any { it.caution }
 }
 
 internal object AddressHints {
@@ -59,22 +76,44 @@ internal object AddressHints {
         }
     }
 
-    /** Nearby buildings alone are insufficient. Match the street and a full numbered address. */
-    fun building(address: String, tags: Map<String, String>): Flag? {
-        val street = canonical(tags["addr:street"].orEmpty())
-        val number = canonical(tags["addr:housenumber"].orEmpty())
-        if (street.isBlank() || number.isBlank()) return null
+    fun mergeTags(personal: Set<Flag>, mine: Set<Flag>, others: Set<Flag>, suggested: Flag?): Set<Flag> {
+        val tags = linkedSetOf<Flag>()
+        for (group in listOf(personal, mine, others, setOfNotNull(suggested))) {
+            for (tag in group) {
+                val opposite = tag.opposite
+                if (opposite == null || (opposite !in tags && opposite !in group)) tags.add(tag)
+            }
+        }
+        return tags
+    }
+
+    // Czech addresses often store the street number separately from the descriptive number.
+    // Always match a complete pair when present; never match 123/4 to 123 alone.
+    fun matches(address: String, tags: Map<String, String>): Boolean {
+        val street = canonical(tags["addr:street"] ?: tags["addr:place"].orEmpty())
+        val raw = tags["addr:housenumber"].orEmpty()
+        val number = canonical(raw)
+        if (street.isBlank() || number.isBlank()) return false
         val normalized = canonical(address)
-        val match = "$street $number"
-        if (normalized != match && !normalized.startsWith("$match ")) return null
-        // A partial number should not match a longer Czech paired number.
-        if (normalized.startsWith("$match ") && normalized.removePrefix("$match ").substringBefore(' ').let {
-                it.length < 5 && it.firstOrNull()?.isDigit() == true
-            }) return null
-        return when (tags["building"]) {
-            "house", "detached", "semidetached_house", "bungalow" -> Flag.HOUSE
+        val options = listOf(number, canonical(tags["addr:streetnumber"] ?: raw.substringAfter('/', "")))
+            .filter { it.isNotBlank() }
+        return options.any {
+            val prefix = "$street $it"
+            normalized == prefix || (normalized.startsWith("$prefix ") &&
+                normalized.removePrefix("$prefix ").substringBefore(' ').let { n -> n.length >= 5 || n.firstOrNull()?.isDigit() != true })
+        }
+    }
+
+    fun kind(tags: Map<String, String>): Flag? = when (tags["building"]) {
+        "house", "detached", "semidetached_house", "bungalow" -> Flag.HOUSE
+        "apartments" -> Flag.FLATS
+        else -> when (tags["building:use"]) {
             "apartments" -> Flag.FLATS
+            "house", "detached" -> Flag.HOUSE
             else -> null
         }
     }
+
+    fun building(address: String, tags: Map<String, String>): Flag? =
+        if (matches(address, tags)) kind(tags) else null
 }

@@ -3,8 +3,6 @@ package cz.courierledger.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import cz.courierledger.domain.EarningsCalculator
 import cz.courierledger.domain.RouteMoneyInput
 import cz.courierledger.fuel.Warehouses
@@ -37,6 +35,7 @@ import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
 internal class TripInput(defaultWarehouse: Warehouse, draft: TripDraft?) {
+    var remainingKm by mutableStateOf<Int?>(null)
     var count by mutableStateOf(draft?.expected?.toString().orEmpty())
     var type by mutableStateOf(draft?.routeType ?: RouteType.OT)
     var warehouse by mutableStateOf(draft?.warehouse ?: defaultWarehouse)
@@ -49,16 +48,13 @@ internal class TripInput(defaultWarehouse: Warehouse, draft: TripDraft?) {
 
 @Composable
 internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: TripDraft?, input: TripInput,
-                       onFuel: (String) -> Unit, onHome: () -> Unit) {
-    val context = LocalContext.current
+                       onFuel: (String) -> Unit, onHome: () -> Unit, routeNo: Int) {
     val scope = rememberCoroutineScope()
-    val settings = remember { AppSettings(context) }
     var scanning by remember(draft?.token) { mutableStateOf(false) }
     var error by remember(draft?.token) { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var editing by remember(draft?.token) { mutableStateOf<Int?>(null) }
-    val haptic = LocalHapticFeedback.current
     val list = rememberLazyListState()
     var filter by remember(input, input.history) { mutableIntStateOf(0) }
     var historyReady by remember(input) { mutableStateOf(false) }
@@ -80,11 +76,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     val inList = input.inList
     val repeats = remember(rows) { RouteCheck.repeats(rows) }
     LaunchedEffect(input, history) { list.scrollToItem(0) }
-    var warnings by remember(input) { mutableStateOf(emptySet<String>()) }
     val checked = rows.count { it.tip != null || it.cancelled }
     val progress = if (history) checked else rows.size
-    var prevCounter by remember(scanning) { mutableStateOf<Int?>(null) }
-    var previousFrame by remember(scanning) { mutableStateOf(emptyList<cz.courierledger.trips.Card>()) }
     BackHandler(enabled = scanning || history) {
         if (scanning) scanning = false else input.history = false
     }
@@ -99,12 +92,18 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        if (shift != null && inList && !scanning && !history && rows.size == expected && rows.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                cz.courierledger.addresses.RouteWarnings(rows.map { it.address }) { warnings = it }
-            }
-        }
+    if (scanning) TripScanner(input, draft?.startedAt ?: 0L, earlier, onStop = {
+        scanning = false
+        error = null
+        filter = 0
+    })
+    if (shift != null && inList && !history && !scanning && rows.size == expected && expected > 0) {
+        RouteBoard(input, draft != null, routeNo, error, saving, onFuel, onHome,
+            onEdit = { editing = it },
+            onPlan = { input.inList = false },
+            onStart = { save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows) } },
+            onDiscard = { confirmDiscard = true })
+    } else Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -143,38 +142,6 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
             }
-            if (scanning) {
-                item {
-                    LiveReader(when {
-                        history -> "Листай Historie zakázek от новых к старым. Проверяй время и суммы."
-                        inList -> "Листай плавно. Оставляй одну карточку с прошлого кадра."
-                        else -> "Удерживай счётчик в кадре до подтверждения."
-                    }, onFrame = { frame ->
-                        if (!inList) {
-                            val v = RouteCheck.expected(frame.text)
-                            if (v != null && v == prevCounter) { input.count = v.toString(); scanning = false; haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
-                            prevCounter = v
-                        } else {
-                            val cards = FrameReader.cards(frame, history, draft?.startedAt ?: 0L)
-                            if (cards.isNotEmpty() && cards == previousFrame) {
-                                val old = input.rows
-                                input.rows = if (history) RouteCheck.reconcile(old, cards, earlier)
-                                    else RouteCheck.extend(old, cards, expected)
-                                if (input.rows != old) {
-                                    error = null
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                }
-                                if (if (history) input.rows.all { it.tip != null || it.cancelled } else input.rows.size == expected) {
-                                    scanning = false
-                                    filter = 0
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                }
-                            }
-                            previousFrame = cards
-                        }
-                    }, onStop = { scanning = false })
-                }
-            }
             if (!inList) {
                 item {
                     if (!scanning) Button(onClick = { scanning = true }, modifier = Modifier.fillMaxWidth()) {
@@ -183,6 +150,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     OutlinedTextField(input.count, { input.count = it.filter(Char::isDigit).take(3) },
                         label = { Text("Заказов на трассе") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    input.remainingKm?.let { Text("Остаток по Rohlík · $it км", color = Color(0xff5fe0b0)) }
                     Text("Тип трассы", modifier = Modifier.padding(top = 16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RouteType.entries.forEach { t ->
@@ -197,7 +165,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 label = { Text(when(w) { Warehouse.LIBOC -> "Liboc"; Warehouse.CHRASTANY -> "Chrášťany"; Warehouse.HORNI_POCERNICE -> "HP" }) })
                         }
                     }
-                    Button(onClick = { input.inList = true; scanning = false }, enabled = expected > 0,
+                    if (expected < rows.size) Text("Уже считано ${rows.size}. Удали лишние строки из списка или верни прежнее количество.", color = MaterialTheme.colorScheme.error)
+                    Button(onClick = { input.inList = true; scanning = false }, enabled = expected > 0 && expected >= rows.size,
                         modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("К списку клиентов") }
                 }
             } else if (draft == null || history) {
@@ -223,34 +192,6 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     }
                     if (repeats.isNotEmpty()) Text("Совпадений адресов  ·  ${repeats.size}. Каждый заказ считается отдельно.",
                         color = Color(0xFF92C2FF))
-                }
-            } else {
-                item {
-                    Text("ТОЧКА  ${input.selected + 1}  /  $expected", color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    val selected = rows.getOrNull(input.selected)
-                    if (selected != null) {
-                        Text(selected.address, fontWeight = FontWeight.Bold, modifier = Modifier.padding(vertical = 8.dp))
-                        AddressFlags(selected.address)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = {
-                                MapLauncher.openAddress(context, selected.address, settings.mapProvider)
-                                    .onFailure { error = "Не удалось открыть навигатор" }
-                            }, modifier = Modifier.weight(1f)) { Text("Навигатор") }
-                            Button(onClick = { onFuel(selected.address) }, modifier = Modifier.weight(1f)) { Text("АЗС по пути") }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { input.selected-- }, enabled = input.selected > 0) { Text("‹ Назад") }
-                        TextButton(onClick = {
-                            MapLauncher.openAddress(context, Warehouses.addresses.getValue(draft.warehouse), settings.mapProvider)
-                                .onFailure { error = "Не удалось открыть навигатор" }
-                        }) { Text("К складу") }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { input.selected++ }, enabled = input.selected < rows.lastIndex) { Text("Далее ›") }
-                    }
-                    OutlinedButton(onClick = { input.history = true; error = null },
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("На складе  ·  Сверить историю") }
                 }
             }
             if (inList && !scanning && history && checked == expected && historyReady) {
@@ -287,8 +228,6 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                         FilterChip(filter == 0, { filter = 0 }, { Text("Все  ${rows.size}") })
                         if (repeats.isNotEmpty() || filter == 1) FilterChip(filter == 1,
                             { filter = 1 }, { Text("Один адрес") })
-                        if (!history && (warnings.isNotEmpty() || filter == 3)) FilterChip(filter == 3,
-                            { filter = 3 }, { Text("Сложные") })
                         if (history && (checked < expected || filter == 2)) FilterChip(filter == 2,
                             { filter = 2 }, { Text("Проверить") })
                     }
@@ -297,14 +236,12 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     scanning -> true
                     filter == 1 -> rows[idx].key in repeats
                     filter == 2 -> rows[idx].tip == null && !rows[idx].cancelled
-                    filter == 3 -> rows[idx].address in warnings
                     else -> true
                 } }
                 itemsIndexed(visible, key = { _, idx -> idx }) { _, index ->
                     val stop = rows[index]
                     val active = draft != null && !history
-                    val tint = if (stop.address in warnings) Color(0xFF3C1E21)
-                               else if (active && index == input.selected) MaterialTheme.colorScheme.primaryContainer
+                    val tint = if (active && index == input.selected) MaterialTheme.colorScheme.primaryContainer
                                else MaterialTheme.colorScheme.surface
                     Surface(Modifier.fillMaxWidth().clickable(enabled = !scanning && !saving) {
                         if (active) {
@@ -321,7 +258,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 if (stop.key in repeats) Text("Один адрес", color = Color(0xFF92C2FF), fontSize = 12.sp)
                                 if (history && stop.key in earlier) Text("Уже был сегодня · сверь карго", color = Color(0xFFFFB265),fontSize = 12.sp)
                                 if (history && stop.cargo.isNotBlank()) Text("Карго " + stop.cargo, fontSize = 12.sp)
-                                if (!scanning && !history && (!active || input.selected != index)) AddressFlags(stop.address)
+                                if (stop.fullName.isNotBlank()) Text(stop.fullName, fontSize = 13.sp)
+                                if (stop.window.isNotBlank()) Text(stop.window,fontSize = 12.sp)
                             }
                             if (history) Text(when {
                                 stop.cancelled -> "Отмена"
@@ -353,7 +291,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     }
     editing?.let { index ->
         val original = rows.getOrNull(index)
-        EditStop(original ?: Stop(""), history, original != null && !history,
+        EditStop(original ?: Stop(""), history, original != null && !history && draft == null,
             onDismiss = { editing = null }, onSave = { updated ->
                 if (updated != null && updated.cargo.isNotBlank() && rows.indices.any { it != index &&
                     RouteCheck.cargoKey(rows[it].cargo) == RouteCheck.cargoKey(updated.cargo) }) {
@@ -379,6 +317,10 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
 @Composable
 private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss: () -> Unit, onSave: (Stop?) -> Unit) {
     var address by remember { mutableStateOf(row.address) }
+    var first by remember { mutableStateOf(row.firstName) }
+    var last by remember { mutableStateOf(row.lastName) }
+    var floor by remember { mutableStateOf(row.floor) }
+    var window by remember { mutableStateOf(row.window) }
     var bags by remember { mutableStateOf(row.bags.takeIf { it > 0 }?.toString().orEmpty()) }
     var tip by remember { mutableStateOf(row.tip?.let { BigDecimal.valueOf(it,2).toPlainString() }.orEmpty()) }
     var cargo by remember { mutableStateOf(row.cargo) }
@@ -391,9 +333,20 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (history) Text(address, fontWeight = FontWeight.Bold)
                 else OutlinedTextField(address, { address = it.take(200) }, label = { Text("Адрес") })
+                OutlinedTextField(first, { first = it.take(80) }, label = { Text("Имя") }, singleLine = true)
+                OutlinedTextField(last, { last = it.take(100) }, label = { Text("Фамилия") }, singleLine = true)
+                if (!history) {
+                    OutlinedTextField(window, { window = it.take(30) }, label = { Text("Окно доставки") }, singleLine = true)
+                    OutlinedTextField(floor, { floor = it.take(100) }, label = { Text("Этаж или ориентир") }, singleLine = true)
+                }
                 OutlinedTextField(bags, { bags = it.filter(Char::isDigit).take(3) }, singleLine = true,
                     label = { Text("Пакеты") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
                 if (history) {
+                    row.suggestedTip?.let { suggested ->
+                        TextButton(onClick = { tip = BigDecimal.valueOf(suggested, 2).toPlainString(); cancelled = false }) {
+                            Text("С экрана до выезда · " + Money(suggested).czkText())
+                        }
+                    }
                     OutlinedTextField(tip, { tip = it.take(9) }, label = { Text("Чаевые, Kč") }, enabled = !cancelled,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true)
                     TextButton(onClick = { tip = "0"; cancelled = false }) { Text("Без чаевых") }
@@ -413,6 +366,8 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
             }
         }, confirmButton = {
             TextButton(enabled = address.isNotBlank() && (!history || cancelled || amount != null && amount in 0..99_999_999L),
-                onClick = { onSave(Stop(address.trim(), bags.toIntOrNull() ?: 0, if (cancelled) null else amount, cancelled, cargo.trim())) }) { Text("Сохранить") }
+                onClick = { onSave(row.copy(address = address.trim(), bags = bags.toIntOrNull() ?: 0,
+                    tip = if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
+                    firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim())) }) { Text("Сохранить") }
         }, dismissButton = { TextButton(onClick = onDismiss) { Text("Назад") } })
 }

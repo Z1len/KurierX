@@ -9,11 +9,10 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
-    if: "!startsWith(github.event.head_commit.message, 'Retest signed KurierX 2.5.0 on Android 14')"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,10 +62,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/previous"
-          if gh release view v2.4.1 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
-            gh release download v2.4.1 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          if gh release view v2.5.0 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.5.0 -p '*.apk' -D "$RUNNER_TEMP/previous"
           else
-            echo "No published v2.4.1 APK found for comparison"
+            echo "No published v2.5.0 APK found for comparison"
           fi
       - name: Sign, verify and package the update
         if: env.PACKAGE_APK == 'true'
@@ -85,13 +84,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.0.apk
+          apk=KurierX-2.5.1.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20500' versionName='2.5.0'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20501' versionName='2.5.1'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -114,7 +113,7 @@ jobs:
                 echo "::error::Certificate does not match the previous release"
                 exit 1
               fi
-              echo "KX verified certificate matches v2.4.1"
+              echo "KX verified certificate matches v2.5.0"
             fi
           done
           sha256sum "$apk"
@@ -123,8 +122,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.0-Android
-          path: KurierX-2.5.0.apk
+          name: KurierX-2.5.1-Android
+          path: KurierX-2.5.1.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -134,8 +133,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      ((needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android')) ||
-      startsWith(github.event.head_commit.message, 'Retest signed KurierX 2.5.0 on Android 14'))
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android')
     needs: verify
     permissions:
       contents: read
@@ -146,18 +144,11 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.0-Android
-      - name: Retest the exact signed package from run 51809948236
-        if: needs.verify.result == 'skipped'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download 51809948236 --repo "$GITHUB_REPOSITORY" -n KurierX-2.5.0-Android
-          echo "f94675fe1fd2ef58a8c895b88e64fb87a5a8e6951f58c10fac62552059681d08  KurierX-2.5.0.apk" | sha256sum --check
+          name: KurierX-2.5.1-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v2.4.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+        run: gh release download v2.5.0 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -175,7 +166,7 @@ jobs:
           test -s "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-      - name: Install 2.4.1, update in place, check application startup offline
+      - name: Install 2.5.0, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -208,7 +199,7 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          adb install -r KurierX-2.5.0.apk
+          adb install -r KurierX-2.5.1.apk
           launch
-          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.0'
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.1'
           echo 'KX verified in-place upgrade and offline startup on Android 34'

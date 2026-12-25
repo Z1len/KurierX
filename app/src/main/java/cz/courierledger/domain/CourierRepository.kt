@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -383,23 +384,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
             val date = LocalDate.parse(summary.shift.date)
             (from == null || !date.isBefore(from)) && (to == null || !date.isAfter(to))
         }
-        val routes = histories.flatMap { it.routes }
-        return PeriodStatistics(
-            fromDate = from?.toString(),
-            toDate = to?.toString(),
-            shifts = histories.size,
-            factualOrders = histories.sumOf { it.factualOrders },
-            clients = histories.sumOf { it.clients },
-            rings = histories.sumOf { it.completedRings },
-            ot = routes.count { it.route.routeType == RouteType.OT },
-            region = routes.count { it.route.routeType == RouteType.REGION },
-            express = routes.count { it.route.routeType == RouteType.EXPRESS },
-            baseHellers = routes.sumOf { it.baseHellers },
-            regionBonusHellers = routes.sumOf { it.regionBonusHellers },
-            tipsHellers = histories.sumOf { it.tipsHellers },
-            grossHellers = histories.sumOf { it.grossHellers },
-            workedMillis = histories.sumOf { it.workedMillis }
-        )
+        return periodTotals(histories, from, to)
     }
 
     suspend fun saveStatisticsSnapshot(cumulativeOrders: Int, cumulativeTipsHellers: Long?, rawText: String, photoId: Long?): StatisticsSnapshotComparison = db.withTransaction {
@@ -451,37 +436,19 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         return ReconciliationEngine(dao).checkShift(shift)
     }
 
-    suspend fun shiftHistorySummaries(): List<ShiftHistorySummary> {
-        val shifts = dao.observeShifts().first()
-        return shifts.map { shift ->
-            val routes = dao.routesForShift(shift.id)
-            val routeSummaries = routes.map { route ->
-                val raw = dao.rawOrderCount(route.id)
-                val factual = dao.factualOrderCount(route.id)
-                val tips = dao.tipsForRoute(route.id)
-                val groups = dao.activeMergeGroups(route.id).size
-                val money = routeEarnings(route)
-                RouteHistorySummary(
-                    route = route,
-                    clients = raw,
-                    factualOrders = factual,
-                    mergeGroups = groups,
-                    tipsHellers = tips,
-                    baseHellers = money.base.hellers,
-                    regionBonusHellers = money.regionBonus.hellers,
-                    grossHellers = money.gross.hellers
-                )
-            }
-            ShiftHistorySummary(
-                shift = shift,
-                routes = routeSummaries,
-                plannedRings = shift.plannedRings,
-                completedRings = routes.sumOf { EarningsCalculator.rings(it.routeType) },
-                clients = routeSummaries.sumOf { it.clients },
-                factualOrders = routeSummaries.sumOf { it.factualOrders },
-                tipsHellers = routeSummaries.sumOf { it.tipsHellers },
-                grossHellers = routeSummaries.sumOf { it.grossHellers }
-            )
+    private suspend fun readHistory() = buildHistory(dao.reportShifts(), dao.reportRoutes(), dao.reportRates())
+
+    suspend fun shiftHistorySummaries(): List<ShiftHistorySummary> = db.withTransaction { readHistory() }
+
+    // One coherent snapshot after each relevant commit. Draft autosave and audit writes
+    // are intentionally excluded: neither affects earnings, tips or completed routes.
+    internal fun reports(): Flow<ReportSnapshot> = db.invalidationTracker.createFlow(
+        "shifts", "routes", "orders", "customers", "merge_groups", "rate_rules",
+        "statistics_snapshots", "financial_entries", "advances", "fuel_expenses"
+    ).map {
+        db.withTransaction {
+            ReportSnapshot(readHistory(), dao.reportSnapshots(), dao.reportTips(),
+                dao.financialBetween("", "9999-12-31"), dao.advancesBetween("", "9999-12-31"), dao.reportFuel())
         }
     }
 
