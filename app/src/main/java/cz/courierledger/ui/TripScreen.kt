@@ -28,6 +28,8 @@ import cz.courierledger.db.*
 import cz.courierledger.domain.CourierRepository
 import cz.courierledger.domain.Money
 import cz.courierledger.trips.*
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -42,13 +44,13 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     private val writes = Mutex()
     var editClients by mutableStateOf(false)
     var remainingKm by mutableStateOf(draft?.let(TripStore::remainingKm))
-    var count by mutableStateOf(draft?.expected?.toString().orEmpty())
+    var count by mutableStateOf(draft?.expected?.takeIf { it > 0 }?.toString().orEmpty())
     var type by mutableStateOf(draft?.routeType ?: RouteType.OT)
     var warehouse by mutableStateOf(draft?.warehouse ?: defaultWarehouse)
     var rows by mutableStateOf(draft?.let(TripStore::decode).orEmpty())
     var history by mutableStateOf(draft?.let(TripStore::reviewing) ?: false)
     var persistenceError by mutableStateOf(false)
-    var inList by mutableStateOf(draft != null)
+    var inList by mutableStateOf(draft != null && draft.expected > 0)
     var selected by mutableIntStateOf(draft?.let(TripStore::selected) ?: 0)
 
     fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
@@ -59,19 +61,23 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     }
 
     suspend fun discardPlan(store: TripStore, shiftId: Long) = writes.withLock {
-        store.discardPlan(shiftId, planToken)
-        // Invalidate queued snapshots before resetting the form.
-        planToken = UUID.randomUUID().toString()
-        rows = emptyList()
-        count = ""
-        remainingKm = null
-        type = RouteType.OT
-        warehouse = defaultWarehouse
-        inList = false
-        selected = 0
-        history = false
-        editClients = false
-        persistenceError = false
+        // A rotation after the database commit must not let the retained ViewModel
+        // restore a just-deleted plan on the next subscription.
+        withContext(NonCancellable) {
+            store.discardPlan(shiftId, planToken)
+            // Invalidate queued snapshots before resetting the form.
+            planToken = UUID.randomUUID().toString()
+            rows = emptyList()
+            count = ""
+            remainingKm = null
+            type = RouteType.OT
+            warehouse = defaultWarehouse
+            inList = false
+            selected = 0
+            history = false
+            editClients = false
+            persistenceError = false
+        }
     }
 
     fun moveStop(from: Int, to: Int) {
@@ -210,7 +216,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 label = { Text(when(w) { Warehouse.LIBOC -> "Liboc"; Warehouse.CHRASTANY -> "Chrášťany"; Warehouse.HORNI_POCERNICE -> "HP" }) })
                         }
                     }
-                    if (expected < rows.size) Text("Уже считано ${rows.size}. Удали лишние строки из списка или верни прежнее количество.", color = MaterialTheme.colorScheme.error)
+                    if (expected < rows.size) Text("Сохранено заказов · ${rows.size}. Повторно считай счётчик или введи полное количество.", color = MaterialTheme.colorScheme.error)
                     Button(onClick = { input.inList = true; scanning = false }, enabled = expected > 0 && expected >= rows.size,
                         modifier = Modifier.fillMaxWidth().height(54.dp)) { Text("К списку клиентов") }
                 }
@@ -342,7 +348,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     editing?.let { index ->
         val original = rows.getOrNull(index)
         EditStop(original ?: Stop("", bags = UNKNOWN_BAGS), history, original != null && !history && draft == null,
-            onDismiss = { editing = null }, onSave = { updated ->
+            addressLocked = draft != null || history, onDismiss = { editing = null }, onSave = { updated ->
                 if (updated != null && updated.cargo.isNotBlank() && rows.indices.any { it != index &&
                     RouteCheck.cargoKey(rows[it].cargo) == RouteCheck.cargoKey(updated.cargo) }) {
                     error = "Один карго введён дважды. Проверь номер у клиента №${index + 1}."
@@ -365,7 +371,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
 }
 
 @Composable
-private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss: () -> Unit, onSave: (Stop?) -> Unit) {
+private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLocked: Boolean, onDismiss: () -> Unit, onSave: (Stop?) -> Unit) {
     var address by remember { mutableStateOf(row.address) }
     var first by remember { mutableStateOf(row.firstName) }
     var last by remember { mutableStateOf(row.lastName) }
@@ -381,7 +387,7 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
     AlertDialog(onDismissRequest = onDismiss, title = { Text(if (history) "Детали доставки" else "Адрес доставки") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (history) Text(address, fontWeight = FontWeight.Bold)
+                if (addressLocked) Text(row.address, fontWeight = FontWeight.Bold)
                 else OutlinedTextField(address, { address = it.take(200) }, label = { Text("Адрес") })
                 OutlinedTextField(first, { first = it.take(80) }, label = { Text("Имя") }, singleLine = true)
                 OutlinedTextField(last, { last = it.take(100) }, label = { Text("Фамилия") }, singleLine = true)
@@ -421,7 +427,7 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, onDismiss:
             // A bag correction may leave a pending tip unresolved. Closing still requires a checked amount.
             val pendingTip = row.tip == null && tip.isBlank()
             TextButton(enabled = address.isNotBlank() && (!history || cancelled || pendingTip || amount != null && amount in 0..99_999_999L),
-                onClick = { onSave(row.copy(address = address.trim(), bags = bagsFromInput(bags),
+                onClick = { onSave(row.copy(address = if (addressLocked) row.address else address.trim(), bags = bagsFromInput(bags),
                     tip = if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
                     firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim())) }) { Text("Сохранить") }
         }, dismissButton = { TextButton(onClick = onDismiss) { Text("Назад") } })

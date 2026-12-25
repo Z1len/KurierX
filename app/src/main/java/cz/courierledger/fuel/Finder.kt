@@ -1,7 +1,6 @@
 package cz.courierledger.fuel
 
 import android.content.Context
-import android.location.Geocoder
 import android.location.LocationManager
 import android.os.CancellationSignal
 import androidx.core.content.ContextCompat
@@ -14,10 +13,9 @@ import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import cz.courierledger.maps.readForMap
 import okhttp3.Request
-import java.util.Locale
 import kotlin.coroutines.resume
 
-internal suspend fun resolveStops(stops: List<String>, resolve: (String) -> Geo): List<Geo> = coroutineScope {
+internal suspend fun resolveStops(stops: List<String>, resolve: suspend (String) -> Geo): List<Geo> = coroutineScope {
     // The next address starts as soon as any of the three workers is free.
     val workers = Semaphore(3)
     val resolved = stops.map { it.trim() }.distinct().map { address ->
@@ -39,10 +37,10 @@ internal suspend fun resolveStops(stops: List<String>, resolve: (String) -> Geo)
 
 class Finder(private val context: Context) {
     companion object {
-        private val addresses = FinderCache<String, Geo>(256, 30 * 60_000L)
+        private val addresses = FinderGeocoding()
         private val searches = FinderCache<SearchKey, Results>(6, 3 * 60_000L)
         private val stations = FinderCache<String, List<Station>>(1, Long.MAX_VALUE)
-        internal fun cachedAddress(query: String): Geo? = addresses[query.trim()]
+        internal fun cachedAddress(query: String): Geo? = addresses.cached(query)
     }
 
     private fun catalog() = stations.load("stations.json") {
@@ -55,16 +53,11 @@ class Finder(private val context: Context) {
         }
     }
 
-    @Suppress("DEPRECATION")
-    fun resolve(query: String): Geo {
+    suspend fun resolve(query: String): Geo {
         val pair = query.trim().split(',').map { it.trim().toDoubleOrNull() }
         if (pair.size == 2 && pair.all { it != null }) return Geo(pair.first()!!, pair.last()!!)
         require(query.isNotBlank()) { "Укажи адрес или координаты" }
-        return addresses.load(query.trim()) {
-            val point = Geocoder(context, Locale("cs","CZ")).getFromLocationName(query.trim(),1)?.firstOrNull()
-                ?: error("Адрес не найден. Уточни город или введи широту, долготу.")
-            Geo(point.latitude,point.longitude)
-        }
+        return addresses.resolve(query) { key -> SystemCoordinates.request(context, key) }
     }
 
     data class Fix(val point: Geo, val accuracy: Double, val time: Long)
@@ -156,7 +149,8 @@ class Finder(private val context: Context) {
         fun fallback(reason: String) = local.copy(
             warning = "$reason Показываю ближайшие АЗС по прямой. Время заезда неизвестно.")
         val destinations = try {
-            resolveStops(stops, ::resolve)
+            withTimeoutOrNull(16_000L) { resolveStops(stops, ::resolve) }
+                ?: return@withContext fallback("Не все адреса определены вовремя.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {

@@ -246,7 +246,7 @@ private fun EditAddressFlags(address: String, mapHint: RouteHint?, onClose: () -
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { failure = true }
     }
-    LaunchedEffect(vault, id, enabled) { if (enabled) vault.refresh(id) }
+    LaunchedEffect(vault, id, enabled, mapHint == null) { if (enabled && mapHint == null) vault.refresh(id) }
     val record = mark
     if (failure) {
         AlertDialog(onDismissRequest = onClose, title = { Text("Не удалось открыть личную запись") },

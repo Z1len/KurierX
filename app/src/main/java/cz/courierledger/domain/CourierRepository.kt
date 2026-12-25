@@ -360,6 +360,9 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         db.withTransaction {
             val shift=dao.shift(shiftId) ?: error("Смена не найдена")
             if(shift.deletedAt!=null) return@withTransaction
+            require(dao.draft(shiftId) == null) {
+                "У смены есть незаконченная трасса. Заверши её или удали на экране «Смена»."
+            }
             val now=System.currentTimeMillis()
             dao.softDeleteShift(shiftId,now)
             dao.softDeleteRoutesForShift(shiftId,now)
@@ -482,6 +485,11 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     suspend fun restoreShiftFromTrash(shift:ShiftEntity) {
         db.withTransaction {
             val deletedAt=shift.deletedAt ?: error("Смена не в корзине")
+            val stored = dao.shift(shift.id)
+            require(stored != null && stored.deletedAt == deletedAt) { "Смена в корзине уже изменилась." }
+            require(stored.status != ShiftStatus.ACTIVE || dao.activeShift() == null) {
+                "Сначала закрой текущую смену. Одновременно можно вести только одну смену."
+            }
             dao.restoreShift(shift.id,deletedAt)
             dao.restoreRoutesForShift(shift.id,deletedAt)
             dao.restoreOrdersForShift(shift.id,deletedAt)

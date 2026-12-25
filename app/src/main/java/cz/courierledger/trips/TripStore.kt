@@ -13,9 +13,17 @@ internal data class ScanPlan(
     val shiftId: Long, val token: String, val type: RouteType, val warehouse: Warehouse,
     val count: Int, val rows: List<Stop>, val remainingKm: Int?
 ) {
-    val expected get() = count.coerceAtLeast(rows.size)
+    // Zero means "ask for the count again". Never promote a partial scan to a
+    // complete trip merely because the user cleared the counter during editing.
+    val expected get() = count.takeIf { it in 1..999 && it >= rows.size } ?: 0
     fun canSaveOver(stored: TripDraft?) = stored == null ||
         (stored.shiftId == shiftId && stored.preparing && stored.token == token)
+}
+
+internal fun List<Stop>.requireOriginalAddresses(planned: List<Stop>) {
+    require(size == planned.size && indices.all { index ->
+        this[index].key == planned[index].key && this[index].address == planned[index].address
+    }) { "После выезда нельзя менять адреса и порядок доставок." }
 }
 
 internal fun List<Stop>.moveOrder(from: Int, to: Int): List<Stop> {
@@ -70,10 +78,15 @@ class TripStore(private val db: AppDatabase) {
                 expected, System.currentTimeMillis(), encode(stops)))
         }
 
-    suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean) {
-        if (draft.preparing || rows.size != draft.expected) return
+    suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean): Unit = db.withTransaction {
+        if (draft.preparing) return@withTransaction
+        val current = dao.draft(draft.shiftId) ?: return@withTransaction
+        if (current.preparing || current.token != draft.token) return@withTransaction
         val data = encode(rows, selected, reviewing)
-        if (dao.draft(draft.shiftId)?.stopsJson != data) dao.saveReview(draft.shiftId, draft.token, data)
+        if (current.stopsJson == data) return@withTransaction
+        // Never replace the departure addresses with the data we intend to verify at finish.
+        rows.requireOriginalAddresses(decode(current))
+        check(dao.saveReview(current.shiftId, current.token, data) == 1) { "Трасса уже изменилась" }
     }
 
     suspend fun discard(draft: TripDraft) = db.withTransaction {
@@ -88,8 +101,7 @@ class TripStore(private val db: AppDatabase) {
         RouteCheck.validate(checked, draft.expected, true)
         val previous = dao.dayOrders(shift.date).mapNotNull { it.cargo?.let(RouteCheck::cargoKey) }.toSet()
         RouteCheck.checkCargo(checked, previous)
-        val planned = decode(current)
-        require(checked.indices.all { i -> checked[i].key == planned[i].key }) { "Изменился порядок адресов" }
+        checked.requireOriginalAddresses(decode(current))
         val delivered = RouteCheck.delivered(checked)
         val now = System.currentTimeMillis()
         val id = dao.insertRoute(RouteEntity(shiftId = shift.id, routeDate = shift.date, routeType = draft.routeType,
@@ -132,7 +144,7 @@ class TripStore(private val db: AppDatabase) {
             ?.optInt("remainingKm", -1)?.takeIf { it >= 0 }
 
         fun selected(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
-            ?.optInt("selected", 0)?.coerceIn(0, draft.expected - 1) ?: 0
+            ?.optInt("selected", 0)?.coerceIn(0, (draft.expected - 1).coerceAtLeast(0)) ?: 0
 
         fun reviewing(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
             ?.optBoolean("review", false) ?: false

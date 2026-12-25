@@ -14,6 +14,13 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
@@ -144,6 +151,18 @@ internal class AddressStore private constructor(context: Context, private val ui
     private fun points(id: String) = FirebaseFirestore.getInstance().collection("address_hints")
         .document(id).collection("points")
 
+    // Release our slot immediately on screen change, even if Firestore is offline.
+    // The SDK can still finish the request, but the cancelled caller cannot publish it.
+    private suspend fun serverRows(query: Query): QuerySnapshot? =
+        withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<QuerySnapshot?> { cont ->
+                query.orderBy("updatedAt", Query.Direction.DESCENDING).limit(80).get(Source.SERVER)
+                    .addOnCompleteListener { result ->
+                        if (cont.isActive) cont.resume(if (result.isSuccessful) result.result else null)
+                    }
+            }
+        }
+
     // A one-shot server read avoids stale local Firestore results after revocation.
     suspend fun refresh(id: String, force: Boolean = false) = withContext(Dispatchers.IO) {
         reading.withPermit {
@@ -151,32 +170,40 @@ internal class AddressStore private constructor(context: Context, private val ui
             val previous = reports.value[id]
             if (!force && previous != null && android.os.SystemClock.elapsedRealtime() - previous.checkedAt <
                 (if (previous.unavailable) 30_000L else 180_000L)) return@withPermit
-            val latest = try {
-                val docs = Tasks.await(collection(id).orderBy("updatedAt",
-                    com.google.firebase.firestore.Query.Direction.DESCENDING).limit(80).get(Source.SERVER),
-                    8, TimeUnit.SECONDS).documents
-                val others = mutableSetOf<Flag>()
-                val mine = mutableSetOf<Flag>()
-                for (doc in docs) {
-                    val tags = AddressHints.decode(doc.get("tags") as? List<*> ?: continue)
-                    if (doc.id == uid) mine.addAll(tags) else others.addAll(tags)
+            coroutineScope {
+                val coordinates = async {
+                    try { serverRows(points(id))?.documents }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
                 }
-                Reports(others, mine, published = docs.any { it.id == uid })
-            } catch (_: Exception) { Reports(unavailable = true) }
-            if (!enabled.value || currentUid() != uid) return@withPermit
-            val result = if (latest.unavailable) latest.copy(pinsUnavailable = true) else try {
-                val docs = Tasks.await(points(id).orderBy("updatedAt",
-                    com.google.firebase.firestore.Query.Direction.DESCENDING).limit(80).get(Source.SERVER),
-                    8, TimeUnit.SECONDS).documents
-                latest.copy(pins = docs.mapNotNull { doc ->
-                    val lat = doc.getDouble("lat") ?: return@mapNotNull null
-                    val lon = doc.getDouble("lon") ?: return@mapNotNull null
-                    val kind = PinKind.entries.find { it.name == doc.getString("kind") } ?: return@mapNotNull null
-                    AddressPin(kind, Geo(lat, lon), doc.getString("author") == uid, true, doc.id)
-                })
-            } catch (e: CancellationException) { throw e }
-              catch (_: Exception) { latest.copy(pinsUnavailable = true) }
-            if (enabled.value && currentUid() == uid) reports.update { it + (id to result) }
+                val latest = try {
+                    val docs = checkNotNull(serverRows(collection(id))).documents
+                    val others = mutableSetOf<Flag>()
+                    val mine = mutableSetOf<Flag>()
+                    for (doc in docs) {
+                        val tags = AddressHints.decode(doc.get("tags") as? List<*> ?: continue)
+                        if (doc.id == uid) mine.addAll(tags) else others.addAll(tags)
+                    }
+                    Reports(others, mine, published = docs.any { it.id == uid })
+                } catch (e: CancellationException) { throw e }
+                  catch (_: Exception) { Reports(unavailable = true) }
+                val skipPins = !enabled.value || currentUid() != uid || latest.unavailable
+                if (skipPins) coordinates.cancel()
+                val result = if (skipPins) latest.copy(pinsUnavailable = true) else try {
+                    val docs = checkNotNull(coordinates.await())
+                    latest.copy(pins = docs.mapNotNull { doc ->
+                        val lat = doc.getDouble("lat") ?: return@mapNotNull null
+                        val lon = doc.getDouble("lon") ?: return@mapNotNull null
+                        val kind = PinKind.entries.find { it.name == doc.getString("kind") } ?: return@mapNotNull null
+                        AddressPin(kind, Geo(lat, lon), doc.getString("author") == uid, true, doc.id)
+                    })
+                } catch (e: CancellationException) { throw e }
+                  catch (_: Exception) { latest.copy(pinsUnavailable = true) }
+                if (enabled.value && currentUid() == uid) reports.update { all ->
+                    // Keep a newer local publication if the network reply was already in flight.
+                    if (all[id] === previous) all + (id to result) else all
+                }
+            }
         }
     }
 

@@ -256,10 +256,12 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     } + listOfNotNull(start?.let {MapDot(it,"",DotType.DEPOT)},shownFix?.let { MapDot(it,"",DotType.START) })
     val points = listOfNotNull(start) + known.map { it.second } + listOfNotNull(start)
     val complete = known.size==rows.size && start!=null
-    val road by key(points,online,complete) {
-        val ready = if (online && complete) RouteRoad.cached(points) else null
+    // Editing several positions must not queue a road request per tap for a hidden map.
+    val drawRoad = online && complete && panel == Panel.OVERVIEW
+    val road by key(points,drawRoad) {
+        val ready = if (drawRoad) RouteRoad.cached(points) else null
         produceState<RoadShape?>(ready) {
-            if (online && complete && ready == null) value = RouteRoad.route(points)
+            if (drawRoad && ready == null) value = RouteRoad.route(points)
         }
     }
     val label = when {

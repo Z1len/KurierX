@@ -335,6 +335,13 @@ jobs:
             adb exec-out cat /sdcard/screen.xml > layout.xml
             python3 ci/tap.py "$1"
           }
+          shot home
+          tap 'Удалить трассу'
+          sleep 1
+          tap 'Назад'
+          sleep 1
+          tap 'Вернуться к незаконченной трассе'
+          sleep 8
           shot route
           tap 'Адреса трассы'
           shot list

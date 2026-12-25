@@ -212,7 +212,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
 }
 
 @Composable
-private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?) {
+internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?) {
     val openTrip = activeTrip != null || input.rows.isNotEmpty()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -2363,7 +2363,7 @@ private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySumm
         }
         checkError?.let { message -> item { Text("Не удалось выполнить сверку: $message", color = MaterialTheme.colorScheme.error) } }
     }
-    if(showShiftDelete) AlertDialog(onDismissRequest={showShiftDelete=false},title={Text("Удалить смену?")},text={Text("Смена, её трассы и клиенты исчезнут из всех расчётов и попадут в корзину.")},confirmButton={Button(colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error),onClick={scope.launch{runCatching{repo.deleteShift(shift.id)}.onSuccess{showShiftDelete=false;onBack()}.onFailure{shiftActionMessage=it.message}}}){Text("В корзину")}},dismissButton={TextButton(onClick={showShiftDelete=false}){Text("Отмена")}})
+    if(showShiftDelete) AlertDialog(onDismissRequest={showShiftDelete=false},title={Text("Удалить смену?")},text={Text("Смена, её трассы и клиенты исчезнут из всех расчётов и попадут в корзину.")},confirmButton={Button(colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error),onClick={scope.launch{runCatching{repo.deleteShift(shift.id)}.onSuccess{showShiftDelete=false;onBack()}.onFailure{showShiftDelete=false;shiftActionMessage=it.message}}}){Text("В корзину")}},dismissButton={TextButton(onClick={showShiftDelete=false}){Text("Отмена")}})
     if(showTimeEdit) EditShiftTimeDialog(shift=shift,onDismiss={showTimeEdit=false},onSave={start,end->scope.launch{runCatching{repo.updateClosedShiftTimes(shift.id,start,end)}.onSuccess{shiftActionMessage="✓ Время смены изменено";showTimeEdit=false}.onFailure{shiftActionMessage=it.message}}})
 }
 
@@ -3048,7 +3048,7 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
 private val tutorialSteps = listOf(
     "Смена" to "Нажми «Встать в очередь» в момент входа в очередь Rohlík. График открывается по значку календаря.",
     "Новая трасса" to "После загрузки считай Zbýv. zakázek. Выбери тип трассы и плавно пролистай весь список перед камерой.",
-    "Метки домов" to "Нажми «Метки адреса» под доставкой. Чтобы видеть общие предупреждения, включи их в «Ещё → Метки адресов». Личные заметки другим курьерам не видны.",
+    "Метки домов" to "Нажми «Метки адреса» под доставкой. Общие предупреждения и карта включены по умолчанию. Изменить это можно в разделе «Адреса». Личные заметки другим курьерам не видны.",
     "FuelFinder" to "В трассе выбери ближайшую доставку и нажми «АЗС по пути». Режим «Кольцо» сравнит заезды до всех оставшихся точек и, по выбору, до склада.",
     "Возврат" to "Открой активную трассу и сверь её с Historie zakázek. Каждую доставку на один адрес считаем отдельно.",
     "Сверка" to "После суточного обновления зайди в «Ещё» и открой «Сверка с Rohlík». Показания сравниваются с предыдущим снимком."

@@ -19,6 +19,7 @@ import cz.courierledger.ocr.OcrEngine
 import cz.courierledger.trips.*
 import java.io.File
 import androidx.room.Room
+import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.courierledger.db.AppDatabase
 import cz.courierledger.db.ShiftEntity
 import cz.courierledger.db.ShiftStatus
@@ -85,6 +86,13 @@ class RouteGallery : ComponentActivity() {
             val resumed = TripInput(Warehouse.CHRASTANY,saved)
             check(resumed.rows == stops.take(3) && resumed.remainingKm == 44 && resumed.warehouse == Warehouse.LIBOC)
             check(dao.dayOrders(date).isEmpty())
+            val repo = cz.courierledger.domain.CourierRepository(db,applicationContext)
+            check(runCatching { repo.deleteShift(shift) }.isFailure)
+            resumed.count = ""
+            resumed.persist(store,resumed.snapshot(shift))
+            val noCount = TripInput(Warehouse.LIBOC, checkNotNull(dao.draft(shift)))
+            check(!noCount.inList && noCount.count.isEmpty() && noCount.rows == stops.take(3))
+            resumed.count = stops.size.toString()
             resumed.rows = stops
             resumed.moveStop(0,1)
             val plan = resumed.snapshot(shift)
@@ -101,6 +109,8 @@ class RouteGallery : ComponentActivity() {
             val active = checkNotNull(dao.draft(shift))
             check(!active.preparing && TripStore.decode(active) == stops)
             check(dao.dayOrders(date).isEmpty())
+            check(runCatching { store.rememberReview(active,stops.reversed(),0,false) }.isFailure)
+            check(TripStore.decode(checkNotNull(dao.draft(shift))) == stops)
             store.discard(active)
             check(dao.draft(shift) == null)
             // Use an isolated preferences namespace for an activated courier.
@@ -112,6 +122,24 @@ class RouteGallery : ComponentActivity() {
             val reopened = AddressStore.get(applicationContext,"gallery-user")
             check(!reopened.mapsAllowed.value && !reopened.enabled.value)
         } finally { db.close() }
+    }
+
+    // Measure the local step separately from GPS, rendering and the routing service.
+    private suspend fun previewFixture(): String = withContext(Dispatchers.IO) {
+        val finder = cz.courierledger.fuel.Finder(applicationContext)
+        val times = mutableListOf<Long>()
+        repeat(5) {
+            val started = android.os.SystemClock.elapsedRealtimeNanos()
+            try {
+                finder.search(Geo(50.06,14.35),listOf("50.07,14.40"),setOf("EuroOil","RobinOil")) { r ->
+                    check(r.items.isNotEmpty() && r.items.all { it.addedSeconds == null })
+                    times += (android.os.SystemClock.elapsedRealtimeNanos() - started)/1000L
+                    throw kotlinx.coroutines.CancellationException("Local preview received")
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) { }
+        }
+        check(times.size == 5)
+        "KX FuelFinder local preview only (microseconds) " + times.joinToString()
     }
 
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -152,16 +180,27 @@ class RouteGallery : ComponentActivity() {
         val input = TripInput(Warehouse.CHRASTANY,null).apply { rows=stops;count=rows.size.toString();selected=3 }
         setContent {
             LaunchedEffect(Unit) {
-                val report = runCatching { draftFixture(stops); cameraFixture() }.getOrElse { it.stackTraceToString() }
+                val report = runCatching { draftFixture(stops); previewFixture() + "\n" + cameraFixture() }.getOrElse { it.stackTraceToString() }
                 val tmp = File(filesDir, "fixture.tmp")
                 tmp.writeText(report)
                 check(tmp.renameTo(File(filesDir, "fixture.txt")))
             }
             var active by remember { mutableStateOf(false) }
+            var home by remember { mutableStateOf(true) }
+            val repo = remember {
+                val local = Room.inMemoryDatabaseBuilder(applicationContext,AppDatabase::class.java).build()
+                cz.courierledger.domain.CourierRepository(local,applicationContext)
+            }
+            val model: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
+            val shift = remember { ShiftEntity(id=1L, date=java.time.LocalDate.now().toString(),
+                plannedRings=4, status=ShiftStatus.ACTIVE, startedAt=System.currentTimeMillis()-5_400_000L) }
             MaterialTheme(colorScheme=AppDarkColors) {
-                Scaffold(bottomBar={KurierNavigation(Tab.TRIP){}}) { pad ->
+                Scaffold(bottomBar={KurierNavigation(if (home) Tab.HOME else Tab.TRIP){}}) { pad ->
                     Box(Modifier.fillMaxSize().padding(pad)) {
-                        RouteBoard(input,active,1,null,false,{},{},{},{},{active=true},{},hints)
+                        if (home) HomeScreen(repo,MainUiState(activeShift=shift,displayShift=shift),model,
+                            developerUnlocked=false, onBook={}, onOpenScanner={home=false}, onDeveloperUnlocked={},
+                            onCalendar={},onFuel={},input=input,activeTrip=null)
+                        else RouteBoard(input,active,1,null,false,{},{home=true},{},{},{active=true},{},hints)
                     }
                 }
             }

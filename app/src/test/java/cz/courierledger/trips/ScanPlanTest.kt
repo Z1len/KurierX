@@ -46,10 +46,35 @@ class ScanPlanTest {
         assertFalse(plan.canSaveOver(draft.copy(startedAt = 123456789L)))
     }
 
-    @Test fun temporarilyShorterPlanDuringEditingCannotTruncateScannedRows() {
-        assertEquals(18, plan.expected)
-        assertEquals(3, plan.copy(count = 0).expected)
-        assertEquals(3, plan.copy(count = 1).expected)
-        assertEquals(3, plan.copy(count = 3).expected)
+    @Test fun clearingCountNeverMarksAPartialScanComplete() {
+        val partial = plan.copy(rows = (1..5).map { Stop("Testovací $it", it) })
+        assertEquals(18, partial.expected)
+        for (invalid in listOf(0, 1, 4, 1000)) {
+            val changed = partial.copy(count = invalid)
+            assertEquals(0, changed.expected)
+            assertEquals(partial.rows, changed.rows)
+            assertThrows(IllegalArgumentException::class.java) {
+                RouteCheck.validate(changed.rows, changed.expected, false)
+            }
+        }
+        val corrected = partial.copy(count = 5)
+        RouteCheck.validate(corrected.rows, corrected.expected, false)
+    }
+
+    @Test fun aReviewCannotChangeTheOriginalAddressesOrTheirOrder() {
+        for (changed in listOf(
+            orders.dropLast(1),
+            orders.reversed(),
+            listOf(one.copy(address = "Testovací 81"), two, three),
+            listOf(one.copy(address = "TESTOVACÍ 8"), two, three)
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { changed.requireOriginalAddresses(orders) }
+        }
+    }
+
+    @Test fun aReviewStillAllowsCorrectionsAndTipReconciliation() {
+        val updated = listOf(one.copy(firstName = "Eva", floor = "5", tip = 2500L), two.copy(bags = 6),
+            three.copy(cancelled = true, cargo = "R-1234"))
+        updated.requireOriginalAddresses(orders)
     }
 }

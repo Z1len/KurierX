@@ -7,8 +7,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
-import java.net.HttpURLConnection
-import java.net.URL
+import cz.courierledger.maps.readForMap
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import java.net.URLEncoder
 import java.util.Locale
 import cz.courierledger.fuel.FinderCache
@@ -44,6 +48,10 @@ internal fun fromRuian(point: Geo, use: Int, lift: Int): BuildingResult? {
 internal class BuildingLookup {
     private val cache = FinderCache<String, BuildingResult>(256, 30 * 60_000L)
     private val resolving = Semaphore(4)
+    private val network by lazy {
+        OkHttpClient.Builder().followRedirects(false).connectTimeout(4,TimeUnit.SECONDS)
+            .readTimeout(14,TimeUnit.SECONDS).build()
+    }
     private val api = Mutex()
     private var next = 0L
 
@@ -107,7 +115,7 @@ internal class BuildingLookup {
         }
     }
 
-    private fun ruian(points: Map<String, Geo>): Map<String, BuildingResult> {
+    private suspend fun ruian(points: Map<String, Geo>): Map<String, BuildingResult> {
         val coords = points.values.joinToString(",") { "[${it.coord()}]" }
         val geometry = """{"points":[$coords],"spatialReference":{"wkid":4326}}"""
         val endpoint = "https://ags.cuzk.gov.cz/arcgis/rest/services/RUIAN/MapServer/3/query"
@@ -141,23 +149,17 @@ internal class BuildingLookup {
         }.toMap()
     }
 
-    private fun post(url: String, body: String, timeout: Int): JSONObject {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = false
-        conn.connectTimeout = 5_000
-        conn.readTimeout = timeout
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type","application/x-www-form-urlencoded")
-        conn.setRequestProperty("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)")
-        try {
-            conn.outputStream.use { it.write(body.toByteArray()) }
-            check(conn.responseCode == 200)
-            return conn.inputStream.bufferedReader().use { JSONObject(it.readText()) }
-        } finally { conn.disconnect() }
+    private suspend fun post(url: String, body: String, timeout: Int): JSONObject {
+        val data = body.toRequestBody("application/x-www-form-urlencoded".toMediaType())
+        val request = Request.Builder().url(url).post(data)
+            .header("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)").build()
+        val call = network.newCall(request)
+        call.timeout().timeout(timeout.toLong(),TimeUnit.MILLISECONDS)
+        val raw = call.readForMap { it.body?.string() } ?: error("Нет ответа сервиса зданий")
+        return JSONObject(raw)
     }
 
-    private fun overpass(points: Map<String, Geo>): Map<String, Flag?> {
+    private suspend fun overpass(points: Map<String, Geo>): Map<String, Flag?> {
         val blocks = points.values.joinToString("") {
             val around = String.format(Locale.ROOT, "around:60,%.5f,%.5f", it.lat, it.lon)
             """way($around)["building"];node($around)["addr:housenumber"];"""
