@@ -32,11 +32,15 @@ import kotlinx.coroutines.launch
 fun KurierXLicenseGate(manager: LicenseManager, content: @Composable (LicenseState) -> Unit) {
     val state by manager.state.collectAsState()
     val locked by manager.locked.collectAsState()
-    LaunchedEffect(Unit) { manager.start() }
+    DisposableEffect(manager) {
+        manager.start()
+        onDispose { manager.stop() }
+    }
     when (val s = state) {
         LicenseState.Loading -> FullCenterMessage("KurierX", "Проверяем лицензию…")
         is LicenseState.NeedsActivation -> ActivationScreen(manager, s.message)
         is LicenseState.Active -> if (locked) ReturnByPin(manager) else content(s)
+        LicenseState.OwnerSignIn -> OwnerReturnScreen(manager)
         LicenseState.Owner -> if(locked) ReturnByPin(manager) else content(s)
         is LicenseState.Blocked -> BlockedLicenseScreen(s)
         is LicenseState.Error -> ErrorLicenseScreen(manager, s.message)
@@ -96,19 +100,33 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
                             enabled = key.length >= 12 && !busy,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text(if (busy) "Активация…" else "Активировать KurierX") }
-                        TextButton(onClick = { step = 1 }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Изменить данные") }
+                        TextButton(enabled = !busy, onClick = { step = 1 }, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Изменить данные") }
                     }
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             }
             Spacer(Modifier.height(12.dp))
-            TextButton(onClick = { ownerLogin = true }) {
+            TextButton(enabled = !busy, onClick = { ownerLogin = true }) {
                 Icon(Icons.Rounded.AdminPanelSettings, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Вход владельца")
             }
         }
     }
 
     if (ownerLogin) OwnerLoginDialog(manager, onDismiss = { ownerLogin = false })
+}
+
+@Composable
+private fun OwnerReturnScreen(manager: LicenseManager) {
+    var login by remember { mutableStateOf(false) }
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
+            Text("KurierX", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Black)
+            Text("Войди с почтой и паролем владельца, чтобы вернуться к своим данным на этом телефоне.",
+                Modifier.padding(vertical = 14.dp))
+            Button(onClick = { login = true }, modifier = Modifier.fillMaxWidth()) { Text("Вход владельца") }
+        }
+    }
+    if (login) OwnerLoginDialog(manager, onDismiss = { login = false })
 }
 
 @Composable
@@ -119,7 +137,7 @@ private fun OwnerLoginDialog(manager: LicenseManager, onDismiss: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("KurierX Owner") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -139,7 +157,7 @@ private fun OwnerLoginDialog(manager: LicenseManager, onDismiss: () -> Unit) {
                 }
             }) { Text(if (busy) "Вход…" else "Войти") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Отмена") } }
     )
 }
 
@@ -179,6 +197,29 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
     val scope = rememberCoroutineScope()
     val authorize = rememberDeveloperAccess(false, {})
     val trainer by manager.trainer.collectAsState()
+    var confirmExit by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    fun leave(full: Boolean) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            runCatching { if (full) manager.signOutOwner() else manager.lock() }
+                .onFailure { error = "Не удалось выйти. Проверь сессию и попробуй снова." }
+            busy = false
+        }
+    }
+
+    if (confirmExit) AlertDialog(
+        onDismissRequest = { confirmExit = false },
+        title = { Text("Выйти из аккаунта владельца?") },
+        text = { Text("Данные сохранятся. Для следующего входа понадобятся интернет, почта и пароль владельца.") },
+        confirmButton = { Button(onClick = { confirmExit = false; leave(true) }) { Text("Выйти") } },
+        dismissButton = { TextButton(onClick = { confirmExit = false }) { Text("Отмена") } }
+    )
+
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item { AppBackHeader("Аккаунт", onBack = onBack) }
         item {
@@ -201,12 +242,19 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
                         }
                         else -> Text("Нет активной сессии")
                     }
-                    if(state is LicenseState.Active) {
-                        TeamStatus(state.profile.uid)
-                        Text("На этом телефоне можно заблокировать приложение и вернуться по PIN без нового ключа. Удаление приложения или его данных приведёт к потере локальной сессии.", style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = { authorize("Блокировка приложения") { scope.launch { manager.lock() } } }, modifier = Modifier.fillMaxWidth()) { Text("Заблокировать до ввода PIN") }
-                    } else if (state == LicenseState.Owner) {
-                        OutlinedButton(onClick = { scope.launch { manager.signOutToActivation() } }, modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта") }
+                    if (state is LicenseState.Active) TeamStatus(state.profile.uid)
+                    if (state is LicenseState.Active || state == LicenseState.Owner) {
+                        HorizontalDivider()
+                        Text("Заблокируй приложение и вернись в тот же аккаунт по PIN на этом телефоне. Не удаляй приложение и не очищай его данные.",
+                            style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(enabled = !busy, onClick = {
+                            authorize("Блокировка приложения с сохранением сессии") { leave(false) }
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Заблокировать до ввода PIN") }
+                        if (state == LicenseState.Owner) {
+                            TextButton(enabled = !busy, onClick = { confirmExit = true },
+                                modifier = Modifier.fillMaxWidth()) { Text("Выйти из аккаунта владельца") }
+                        }
+                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
                 }
             }
@@ -417,7 +465,7 @@ private fun ReturnByPin(manager: LicenseManager) {
     var waiting by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().padding(24.dp).imePadding(),verticalArrangement=Arrangement.Center) {
         Text("KurierX",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.Black)
-        Text("Приложение заблокировано",Modifier.padding(vertical=12.dp))
+        Text("Приложение заблокировано. Введи PIN, чтобы вернуться в тот же аккаунт.",Modifier.padding(vertical=12.dp))
         OutlinedTextField(pin,{pin=pinDigits(it)},Modifier.fillMaxWidth(),singleLine=true,
             label={Text("PIN из 6 цифр")},visualTransformation=PasswordVisualTransformation(),
             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.NumberPassword))

@@ -35,6 +35,7 @@ sealed interface LicenseState {
     data object Loading : LicenseState
     data class NeedsActivation(val message: String? = null) : LicenseState
     data class Active(val profile: RemoteProfile) : LicenseState
+    data object OwnerSignIn : LicenseState
     data object Owner : LicenseState
     data class Blocked(val status: String, val message: String) : LicenseState
     data class Error(val message: String) : LicenseState
@@ -95,14 +96,23 @@ class LicenseManager(private val context: Context) {
     val trainer = _trainer.asStateFlow()
     private var keyListener: ListenerRegistration? = null
 
+    private fun sameSession(): Boolean {
+        val activeUid = when (val current = state.value) {
+            is LicenseState.Active -> current.profile.uid
+            LicenseState.Owner -> KURIERX_OWNER_UID
+            else -> null
+        }
+        return SessionAccess.permitsUnlock(auth.currentUser?.uid, prefs.getString("uid", null), activeUid)
+    }
+
     suspend fun lock() = withContext(Dispatchers.IO) {
-        check(state.value is LicenseState.Active && PinManager(context).hasPin())
+        check(sameSession() && PinManager(context).hasPin()) { "Проверь сессию и PIN" }
         check(lockPrefs.edit().putBoolean("locked",true).commit())
         _locked.value = true
     }
 
     suspend fun unlock(pin: String) = withContext(Dispatchers.IO) {
-        check(state.value is LicenseState.Active || state.value==LicenseState.Owner)
+        check(sameSession()) { "Сессия изменилась. Открой приложение заново." }
         val now = System.currentTimeMillis()
         check(now >= lockPrefs.getLong("next",0L)) { "Подожди 30 секунд и повтори ввод" }
         if (!PinManager(context).verify(pin)) {
@@ -110,12 +120,14 @@ class LicenseManager(private val context: Context) {
             lockPrefs.edit().putInt("attempts",n).putLong("next",if(n>=5) now+30000 else 0L).commit()
             error(if(n>=5) "Повтори через 30 секунд" else "Неверный PIN")
         }
+        check(sameSession()) { "Сессия изменилась. Открой приложение заново." }
         check(lockPrefs.edit().clear().commit())
         _locked.value = false
     }
 
     private fun watchTrainer(profile: RemoteProfile?) {
         keyListener?.remove()
+        keyListener = null
         _trainer.value = false
         if (profile == null || profile.status != "ACTIVE" || profile.activationKeyId.isBlank()) return
         keyListener = db.collection("activation_keys").document(profile.activationKeyId)
@@ -129,21 +141,38 @@ class LicenseManager(private val context: Context) {
 
     private var profileListener: ListenerRegistration? = null
 
-    suspend fun start() = withContext(Dispatchers.IO) {
-        val current = auth.currentUser
-        if (current == null) {
-            runCatching { Tasks.await(auth.signInAnonymously()) }
-                .onSuccess { attachForCurrentUser() }
-                .onFailure { _state.value = cachedStateOrError("Для первой активации нужен интернет: ${it.message}") }
-        } else {
-            attachForCurrentUser()
+    private var observing = false
+    private val authListener = FirebaseAuth.AuthStateListener {
+        if (observing) attachForCurrentUser()
+    }
+
+    // Firebase reports the persisted identity immediately, and later reports token loss.
+    // Wait for explicit device registration before creating an anonymous identity.
+    fun start() {
+        if (observing) attachForCurrentUser()
+        else {
+            observing = true
+            auth.addAuthStateListener(authListener)
         }
     }
+
+    fun stop() {
+        observing = false
+        auth.removeAuthStateListener(authListener)
+        profileListener?.remove()
+        watchTrainer(null)
+    }
+
+    private fun recoveryError() = LicenseState.Error(
+        "Прежняя сессия недоступна. Данные на телефоне сохранены. Проверь интернет и повтори вход. " +
+            "Если это не поможет, сообщи владельцу код устройства ${currentDeviceCode()}. Не удаляй приложение."
+    )
 
     private fun cachedStateOrError(error: String): LicenseState {
         val uid = auth.currentUser?.uid
         val status = prefs.getString("status", null)
-        if (uid != null && uid == prefs.getString("uid", null) && status == "ACTIVE") {
+        if (uid != null && uid == prefs.getString("uid", null) && status == "ACTIVE" &&
+            prefs.getString("deviceId", null) == deviceId()) {
             return LicenseState.Active(
                 RemoteProfile(
                     uid = uid,
@@ -163,24 +192,33 @@ class LicenseManager(private val context: Context) {
     private fun attachForCurrentUser() {
         profileListener?.remove()
         watchTrainer(null)
-        val user = auth.currentUser ?: run {
-            _state.value = LicenseState.NeedsActivation()
-            return
-        }
-        if (user.uid == KURIERX_OWNER_UID) {
-            _state.value = LicenseState.Owner
+        val current = auth.currentUser
+        val route = SessionAccess.resolve(current?.uid, prefs.getString("uid",null), current?.isAnonymous == true)
+        if (route != SessionAccess.CHECK_PROFILE) {
+            _state.value = when (route) {
+                SessionAccess.OWNER -> {
+                    prefs.edit().putString("uid",KURIERX_OWNER_UID).apply()
+                    LicenseState.Owner
+                }
+                SessionAccess.OWNER_LOGIN -> LicenseState.OwnerSignIn
+                SessionAccess.REGISTER -> LicenseState.NeedsActivation()
+                else -> recoveryError()
+            }
             return
         }
 
+        val user = requireNotNull(current)
         val ref = db.collection("users").document(user.uid)
-        profileListener = ref.addSnapshotListener { snap, err ->
-            if (auth.currentUser?.uid != user.uid) return@addSnapshotListener
-            watchTrainer(null)
+        profileListener = ref.addSnapshotListener(com.google.firebase.firestore.MetadataChanges.INCLUDE) { snap, err ->
+            if (!observing || auth.currentUser?.uid != user.uid ||
+                snap?.metadata?.hasPendingWrites() == true) return@addSnapshotListener
             if (err != null) {
+                watchTrainer(null)
                 _state.value = cachedStateOrError("Не удалось проверить лицензию: ${err.message}")
                 return@addSnapshotListener
             }
             if (snap == null || !snap.exists()) {
+                watchTrainer(null)
                 if (prefs.getString("uid",null)==user.uid && prefs.contains("activationKeyId")) {
                     if (snap?.metadata?.isFromCache == true) {
                         _state.value=cachedStateOrError("Подключись к интернету для проверки лицензии")
@@ -191,8 +229,10 @@ class LicenseManager(private val context: Context) {
                     _state.value=LicenseState.Blocked("REVOKED","Профиль удалён владельцем. Свяжись с ним для восстановления доступа.")
                     return@addSnapshotListener
                 }
-                clearCachedProfile()
-                _state.value = LicenseState.NeedsActivation()
+                // An empty local cache is not proof that the old UID has no registration.
+                _state.value = if (snap?.metadata?.isFromCache == true && state.value !is LicenseState.NeedsActivation)
+                    LicenseState.Error("Подключись к интернету для проверки регистрации устройства.")
+                else LicenseState.NeedsActivation()
                 return@addSnapshotListener
             }
             val profile = RemoteProfile(
@@ -205,6 +245,15 @@ class LicenseManager(private val context: Context) {
                 status = snap.getString("status") ?: "REVOKED",
                 role = snap.getString("role") ?: "USER",
             )
+            if (profile.deviceId != deviceId() || profile.activationKeyId.isBlank()) {
+                watchTrainer(null)
+                _state.value = recoveryError()
+                return@addSnapshotListener
+            }
+            // Receiving the same profile from the server after a cached snapshot
+            // must not briefly revoke the trainer role in the middle of an exam.
+            if (profile == (state.value as? LicenseState.Active)?.profile && keyListener != null)
+                return@addSnapshotListener
             cache(profile)
             watchTrainer(profile)
             _state.value = when (profile.status.uppercase(Locale.ROOT)) {
@@ -221,13 +270,14 @@ class LicenseManager(private val context: Context) {
         require(lastName.matches(Regex("^[A-Za-z][A-Za-z '\\-]{1,49}$"))) { "Фамилию укажи латиницей" }
         require(courierId.matches(Regex("^[A-Za-z0-9_-]{2,30}$"))) { "Проверь ID курьера" }
 
-        if (auth.currentUser == null || auth.currentUser?.uid == KURIERX_OWNER_UID) {
-            auth.signOut()
-            Tasks.await(auth.signInAnonymously())
-        }
-        val uid = auth.currentUser?.uid ?: error("Не удалось создать сессию")
         val key = normalizeKey(rawKey)
         require(key.startsWith("KX") && key.length == 14) { "Неверный формат ключа" }
+        check(state.value is LicenseState.NeedsActivation && !prefs.contains("uid")) {
+            "На этом устройстве уже есть учётная запись."
+        }
+        val user = auth.currentUser ?: Tasks.await(auth.signInAnonymously()).user
+        check(user != null && user.isAnonymous && user.uid != KURIERX_OWNER_UID) { "Проверь сессию" }
+        val uid = user.uid
         val keyId = sha256(key)
         val deviceId = deviceId()
         val userRef = db.collection("users").document(uid)
@@ -271,30 +321,27 @@ class LicenseManager(private val context: Context) {
             ))
             null
         })
-        attachForCurrentUser()
     }
 
     suspend fun signInOwner(email: String, password: String) = withContext(Dispatchers.IO) {
-        auth.signOut()
+        check(state.value == LicenseState.OwnerSignIn || state.value is LicenseState.NeedsActivation) {
+            "На этом телефоне уже есть профиль."
+        }
+        check(prefs.getString("uid", null).let { it == null || it == KURIERX_OWNER_UID })
         val result = Tasks.await(auth.signInWithEmailAndPassword(email.trim(), password))
         if (result.user?.uid != KURIERX_OWNER_UID) {
             auth.signOut()
-            Tasks.await(auth.signInAnonymously())
-            attachForCurrentUser()
             error("Этот аккаунт не имеет прав владельца")
         }
-        attachForCurrentUser()
     }
 
-    suspend fun signOutToActivation() = withContext(Dispatchers.IO) {
-        profileListener?.remove()
-        watchTrainer(null)
-        check(state.value == LicenseState.Owner)
+    // Explicit full sign-out is reserved for the password-backed owner. Keep the
+    // device bound to this owner so a new courier cannot see its local database.
+    suspend fun signOutOwner() = withContext(Dispatchers.IO) {
+        check(state.value == LicenseState.Owner && sameSession())
+        check(prefs.edit().putString("uid", KURIERX_OWNER_UID).commit())
         auth.signOut()
-        _state.value = LicenseState.NeedsActivation()
-        clearCachedProfile()
-        Tasks.await(auth.signInAnonymously())
-        attachForCurrentUser()
+        _state.value = LicenseState.OwnerSignIn
     }
 
     fun deviceLabel(): String = listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ").trim()
@@ -411,8 +458,6 @@ class LicenseManager(private val context: Context) {
             .putString("courierId", p.courierId).putString("deviceId", p.deviceId)
             .putString("activationKeyId", p.activationKeyId).putString("status", p.status).apply()
     }
-
-    private fun clearCachedProfile() = prefs.edit().clear().apply()
 
     private fun deviceId(): String {
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID).orEmpty()

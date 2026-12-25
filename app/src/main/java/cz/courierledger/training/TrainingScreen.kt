@@ -89,6 +89,9 @@ private enum class Page(val title: String) {
     LIST("Школение"), FORM("Ученик"), RECORD("Запись обучения"), GUIDE("Гид для Školitel")
 }
 
+// Keep the version the trainer actually saw, even if a refresh finishes during editing.
+private data class LessonChange(val original: Session, val form: SessionForm?)
+
 @Composable
 fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.courierledger.security.LicenseManager, onBack:()->Unit) {
     key(uid) {
@@ -97,22 +100,44 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
         val list = rememberLazyListState()
         var page by remember { mutableStateOf(Page.LIST) }
         var chosen by remember { mutableStateOf<String?>(null) }
+        var editing by remember { mutableStateOf<Session?>(null) }
+        var change by remember { mutableStateOf<LessonChange?>(null) }
         var askPin by remember { mutableStateOf(false) }
         var exam by remember { mutableStateOf(false) }
         val selected = chosen?.let { store.entries[it] }
         LaunchedEffect(store) { store.open() }
         DisposableEffect(store) { onDispose { manager.closeTraining();store.detach() } }
 
+        fun showList() {
+            chosen=null
+            editing=null
+            change=null
+            askPin=false
+            exam=false
+            page=Page.LIST
+        }
+        if ((chosen!=null && selected==null) || (exam && selected?.variant==null)) {
+            // A removed record must never dismiss the protected exam into an unlocked app.
+            LaunchedEffect(Unit) {
+                if (exam) manager.closeTraining()
+                showList()
+                Toast.makeText(context,"Запись больше недоступна.",Toast.LENGTH_SHORT).show()
+            }
+            return@key
+        }
         fun back() {
-            if (page == Page.LIST) onBack()
-            else page = if (page == Page.FORM && selected != null) Page.RECORD else Page.LIST
+            when {
+                page==Page.LIST -> onBack()
+                page==Page.FORM && editing!=null -> { editing=null; page=Page.RECORD }
+                else -> showList()
+            }
         }
         BackHandler(onBack=::back)
         Column(Modifier.fillMaxSize().background(dark).imePadding().padding(horizontal=16.dp)) {
             Row(Modifier.fillMaxWidth().padding(vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                 IconButton(onClick=::back) { Icon(Icons.Rounded.ArrowBack,"Назад") }
                 Text(page.title,Modifier.weight(1f),fontSize=20.sp,lineHeight=24.sp,fontWeight=FontWeight.Bold)
-                if (page == Page.LIST) IconButton(onClick=store::refresh,enabled=!store.loading) {
+                if (page == Page.LIST || page == Page.RECORD) IconButton(onClick=store::refresh,enabled=!store.loading) {
                     Icon(Icons.Rounded.Refresh,"Обновить")
                 }
             }
@@ -122,14 +147,27 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
                 Page.LIST -> Records(store,list,add={ chosen=null; page=Page.FORM },
                     show={ chosen=it.id; page=Page.RECORD },guide={ page=Page.GUIDE })
                 Page.GUIDE -> CoachGuide(store,owner)
-                Page.FORM -> SessionEditor(selected,initialName) { form ->
-                    val old = selected
-                    val next = if (old == null) store.add(form)
-                        else old.copy(form=form.trimmed(),pending=true).also { store.put(it) }
-                    chosen=next.id
-                    page=Page.RECORD
+                Page.FORM -> SessionEditor(editing,initialName) { form ->
+                    val original=editing
+                    if (original!=null) {
+                        change=LessonChange(original,form.trimmed())
+                    } else if (chosen==null && page==Page.FORM) {
+                        chosen=store.add(form).id
+                        page=Page.RECORD
+                    }
                 }
-                Page.RECORD -> if (selected != null) Record(selected,store,edit={ page=Page.FORM },start={ askPin=true })
+                Page.RECORD -> if (selected != null) Record(selected,store,
+                    edit={ editing=selected; page=Page.FORM },
+                    remove={ change=LessonChange(selected,null) },start={ askPin=true })
+            }
+        }
+        change?.let { request ->
+            ConfirmLessonChange(request,store,cancel={ change=null }) {
+                if (change===request) {
+                    if (request.form==null) showList()
+                    else { change=null; editing=null; page=Page.RECORD }
+                    Toast.makeText(context,if (request.form==null) "Запись удалена" else "Изменения сохранены",Toast.LENGTH_SHORT).show()
+                }
             }
         }
         if (askPin && selected != null) TrainingPin("Подтверди запуск теста",cancel={ askPin=false }) {
@@ -144,6 +182,58 @@ fun TrainingScreen(uid:String, owner:Boolean, initialName:String, manager:cz.cou
         }
         if (exam && selected?.variant!=null) ExamDialog(selected,store) { manager.finishExamGuard(); exam=false }
     }
+}
+
+@Composable
+private fun ConfirmLessonChange(request: LessonChange, store: TrainingStore, cancel:()->Unit, saved:()->Unit) {
+    val original=request.original
+    val deleting=request.form==null
+    var reason by remember(request) { mutableStateOf("") }
+    var waiting by remember(request) { mutableStateOf(false) }
+    var failure by remember(request) { mutableStateOf<String?>(null) }
+    val clean=reason.trim()
+    val valid=clean.length in 1..500 && clean.any { it.isLetterOrDigit() }
+    val latest=store.entries[original.id]
+    val stale=latest!=original || original.pending
+    val date=LocalDate.parse(original.form.date).format(trainingDate)
+    AlertDialog(
+        onDismissRequest={ if (!waiting) cancel() },
+        title={ Text(if (deleting) "Удалить запись обучения?" else "Подтвердить изменения") },
+        text={
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                Text("${original.form.studentName}  ·  $date",fontWeight=FontWeight.Bold)
+                if (deleting) KText("Запись исчезнет из твоего списка. Владелец увидит запись и причину удаления. Он сможет восстановить её.")
+                else KText("Владелец увидит данные до и после изменения, а также причину. Он сможет вернуть предыдущую версию. Вариант и балл теста сохранятся.")
+                OutlinedTextField(reason,{ reason=it; failure=null },
+                    Modifier.fillMaxWidth(),enabled=!waiting,minLines=2,maxLines=5,
+                    label={ Text(if (deleting) "Причина удаления" else "Причина изменения") },
+                    supportingText={ Text("Обязательно  ·  ${clean.length}/500") },
+                    isError=reason.isNotEmpty() && !valid)
+                when {
+                    waiting -> KText("Ждём подтверждения сервера…",mint)
+                    stale -> KText("Запись изменилась. Вернись к списку и открой её снова.",MaterialTheme.colorScheme.error)
+                    failure!=null -> KText(failure.orEmpty(),MaterialTheme.colorScheme.error)
+                    reason.isNotEmpty() && !valid -> KText("Укажи причину словами, до 500 символов.",MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton={
+            Button(enabled=valid && !stale && !waiting,
+                colors=if (deleting) ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error,
+                    contentColor=MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
+                onClick={
+                    if (!waiting && valid && store.entries[original.id]==original && !original.pending) {
+                        waiting=true
+                        failure=null
+                        store.change(original,request.form,clean) { error ->
+                            if (error==null) saved()
+                            else { waiting=false; failure=error }
+                        }
+                    }
+                }) { Text(if (deleting) "Удалить" else "Сохранить") }
+        },
+        dismissButton={ TextButton(onClick=cancel,enabled=!waiting) { Text("Отмена") } }
+    )
 }
 
 @Composable
@@ -211,7 +301,8 @@ private fun SessionEditor(current: Session?, initialName: String, onSave:(Sessio
     var menu by remember { mutableStateOf(false) }
     val date = LocalDate.parse(form.date)
     val time = LocalTime.parse(form.start)
-    val error = form.error()
+    val error = form.error() ?: if (current!=null && form.trimmed()==current.form.trimmed())
+        "Данные не изменились. Исправь хотя бы одно поле." else null
     Column(Modifier.verticalScroll(rememberScrollState()).padding(top=6.dp,bottom=28.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
         TrainingCard {
@@ -273,7 +364,7 @@ private fun SessionEditor(current: Session?, initialName: String, onSave:(Sessio
         }
         KText("Данные обучения и итоговый балл будут доступны владельцу KurierX. Тексты ответов остаются на этом телефоне.")
         if (attempted && error!=null) KText(error,MaterialTheme.colorScheme.error)
-        KButton(if (current==null) "Сохранить ученика" else "Сохранить изменения",Icons.Rounded.Check) {
+        KButton(if (current==null) "Сохранить ученика" else "Указать причину изменения",Icons.Rounded.Check) {
             attempted=true
             if (error==null) onSave(form)
         }
@@ -281,7 +372,7 @@ private fun SessionEditor(current: Session?, initialName: String, onSave:(Sessio
 }
 
 @Composable
-private fun Record(row: Session, store: TrainingStore, edit:()->Unit, start:()->Unit) {
+private fun Record(row: Session, store: TrainingStore, edit:()->Unit, remove:()->Unit, start:()->Unit) {
     val date=LocalDate.parse(row.form.date).format(trainingDate)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top=6.dp,bottom=28.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)) {
@@ -292,9 +383,17 @@ private fun Record(row: Session, store: TrainingStore, edit:()->Unit, start:()->
             HorizontalDivider(color=outline)
             KText("Školitel    ${row.form.trainerName}")
             if (row.pending) {
+                KText("Изменить или удалить запись можно после синхронизации.",orange)
                 TextButton(onClick=store::refresh) { Text("Ожидает отправки · Повторить") }
-            } else KText("Синхронизировано",mint)
-            if (row.variant==null) Jump("Изменить данные",Icons.Rounded.Edit,edit)
+            } else {
+                KText("Синхронизировано",mint)
+                Jump("Изменить данные",Icons.Rounded.Edit,edit)
+                TextButton(onClick=remove,colors=ButtonDefaults.textButtonColors(contentColor=MaterialTheme.colorScheme.error)) {
+                    Icon(Icons.Rounded.DeleteOutline,null,Modifier.size(19.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Удалить запись")
+                }
+            }
         }
         if (row.score==null) {
             TrainingCard {

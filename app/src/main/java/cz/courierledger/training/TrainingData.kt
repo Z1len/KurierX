@@ -59,7 +59,9 @@ internal data class Session(
     val answers: List<String> = List(20) { "" },
     val score: Int? = null,
     val finishedAt: Long? = null,
-    val pending: Boolean = true
+    val pending: Boolean = true,
+    val rev: Long = 0,
+    val uploaded: Boolean = !pending
 ) {
     val progress: Int get() = answers.count { it.isNotBlank() }
     val stage: Int get() = when { score != null -> 2; variant != null -> 1; else -> 0 }
@@ -80,4 +82,27 @@ internal data class Session(
         val questions = CzechExam.variant(requireNotNull(variant))
         return copy(score = CzechExam.score(questions, answers), finishedAt = System.currentTimeMillis(), pending = true)
     }
+}
+
+
+// Manual changes are separate from automatic test progress. A new stage may
+// add the variant or score, but must never copy old form fields over the owner.
+internal fun Session.acceptRemote(remote: Session): Session {
+    require(id == remote.id)
+    if (variant == null || variant != remote.variant || remote.score != score && remote.score != null) return remote
+    return remote.copy(answers = answers)
+}
+
+internal fun Session.progressFor(remote: Session): Session {
+    require(id == remote.id)
+    if ((remote.rev != rev && remote.variant == null) || remote.stage >= stage || remote.variant != null && remote.variant != variant)
+        return acceptRemote(remote)
+    return copy(form = remote.form, createdAt = remote.createdAt, rev = remote.rev, uploaded = true)
+}
+
+internal fun Session.changeTo(form: SessionForm?, reason: String): Session {
+    require(!pending && uploaded && reason.trim().length in 1..500 && reason.any(Char::isLetterOrDigit))
+    val updated = form?.trimmed()
+    if (updated != null) require(updated.error() == null && updated != this.form)
+    return copy(form = updated ?: this.form, rev = rev + 1)
 }

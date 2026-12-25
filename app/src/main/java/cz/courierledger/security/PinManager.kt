@@ -15,11 +15,15 @@ class PinManager(context: Context) {
         require(pin.matches(Regex("\\d{6}"))) { "PIN должен содержать ровно 6 цифр" }
         val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }
         val hash = derive(pin.toCharArray(), salt)
-        prefs.edit()
-            .putString("pin_salt", android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
-            .putString("pin_hash", android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP))
-            .apply()
-        hash.fill(0)
+        try {
+            // The account or the training exam may be locked as soon as this returns.
+            check(prefs.edit()
+                .putString("pin_salt", android.util.Base64.encodeToString(salt, android.util.Base64.NO_WRAP))
+                .putString("pin_hash", android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP))
+                .commit()) { "Не удалось сохранить PIN" }
+        } finally {
+            hash.fill(0)
+        }
     }
 
     fun verify(pin: String): Boolean {
