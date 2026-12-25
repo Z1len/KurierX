@@ -11,7 +11,7 @@ jobs:
   publish:
     if: >-
       github.repository == 'Z1len/KurierX' &&
-      github.event.before == '16b9ec7ae4ce19f301d7775a29e6d733af546fa3' &&
+      github.event.before == '5bd567f76dabbffac33b2e0aef17bc1d8adda113' &&
       startsWith(github.event.head_commit.message, 'Publish verified KurierX v2.5.0 for Android')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -68,11 +68,15 @@ jobs:
           Поиск маршрута использует системный геокодер и OSRM, проверка зданий — данные OpenStreetMap. Каталог АЗС от 29.04.2026. Сверяйте распознанные данные с рабочим телефоном.
           NOTES
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.4.2
-          gh release create v2.5.0 "$APK" --draft --target "$SOURCE" --title "KurierX v2.5.0" --notes-file notes.md
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" > changes.json
+          jq -e '.status=="ahead" and .behind_by==0 and .ahead_by==4 and (.files|length)==2 and all(.files[]; .filename==".github/workflows/publish-android-250.yml" or .filename==".github/workflows/verify-android.yml")' changes.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v2.5.0")] | length')" = 0
+          gh release create v2.5.0 "$APK" --draft --target "$GITHUB_SHA" --title "KurierX v2.5.0" --notes-file notes.md
           rid=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v2.5.0" and .draft==true) | .id')
           [[ "$rid" =~ ^[0-9]+$ ]]
           gh api "repos/$GH_REPO/releases/$rid" > draft.json
-          jq -e --arg sha "$SOURCE" --arg name "$APK" '.target_commitish==$sha and .draft and (.prerelease==false) and (.assets | length)==1 and .assets[0].name==$name and .assets[0].state=="uploaded" and .assets[0].size==72779899' draft.json >/dev/null
+          jq -e --arg sha "$GITHUB_SHA" --arg name "$APK" '.target_commitish==$sha and .draft and (.prerelease==false) and (.assets | length)==1 and .assets[0].name==$name and .assets[0].state=="uploaded" and .assets[0].size==72779899' draft.json >/dev/null
           asset=$(jq -r '.assets[0].id' draft.json)
           gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > verified.apk
           echo "$DIGEST  verified.apk" | sha256sum --check
