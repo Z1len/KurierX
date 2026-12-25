@@ -24,6 +24,28 @@ internal fun <T> cropAttempt(width: Int, height: Int, read: () -> T): T? {
     catch (_: ExecutionException) { null }
 }
 
+/** Similar windows are common on a route. They can trigger a second look,
+ * but only two new readings of the original row can change its minute. */
+internal object MinuteCheck {
+    private val format = Regex("""(?:[01]\d|2[0-3]):[0-5]\d\s*[-–—]\s*(?:[01]\d|2[0-3]):[0-5]\d""")
+    private fun digits(s: String) = if (format.matches(s)) s.filter(Char::isDigit) else ""
+
+    fun verify(text: String, windows: List<String>, read: (Float) -> String?): String {
+        val source = digits(text)
+        if (source.isEmpty()) return text
+        val votes = windows.map(::digits).groupingBy { it }.eachCount()
+        if (votes[source] != 1) return text
+        val candidate = votes.filter { (value, n) ->
+            n >= 2 && value.length == source.length &&
+                source.indices.singleOrNull { source[it] != value[it] }?.let { it == 3 || it == 7 } == true
+        }.keys.singleOrNull() ?: return text
+        val first = read(2.2f) ?: return text
+        if (digits(first) != candidate) return text
+        val second = read(3.2f) ?: return text
+        return if (digits(second) == candidate) first else text
+    }
+}
+
 /** Only the overlay boxes use preview coordinates. Parsing uses rectified coordinates. */
 internal data class ScreenRead(
     val text:OcrText, val cards:List<LocatedCard>, val count:Int?,
@@ -143,8 +165,6 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         return n==1
     }
 
-    // Only consult the same pixels to resolve a possible street spelling collision.
-    // Addresses at neighbouring houses can legitimately have different street names.
     private fun cropText(bitmap: Bitmap, x: Int, y: Int, width: Int, height: Int, scale: Float): OcrText? {
         val w = (width * scale).roundToInt()
         val h = (height * scale).roundToInt()
@@ -172,6 +192,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
 
     private fun verifySpelling(bitmap:Bitmap,raw:OcrText):OcrText {
         val addresses=raw.lines.filter{addressNumber.containsMatchIn(it.text) && it.text.contains(',')}
+        val windows=raw.lines.map { it.text }.filter { clock.matches(it) }
         var budget=3
         val corrected=raw.lines.map { line ->
             if(budget==0) return@map line
@@ -189,6 +210,12 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     val reread=zoomLine(bitmap,line,scale) ?: continue
                     if(reread.startsWith("$alternate ")) return@map line.copy(text=alternate+s.substring(street.length))
                 }
+            } else if (budget>=2 && windows.size>=3 && clock.matches(s)) {
+                val checked=MinuteCheck.verify(s,windows) { scale ->
+                    budget--
+                    zoomLine(bitmap,line,scale)
+                }
+                if(checked!=s) return@map line.copy(text=checked)
             } else if (budget>=2 && maybePerson.matches(s) && unusualAccent.containsMatchIn(s)) {
                 budget-=2
                 val first=zoomLine(bitmap,line,1.8f)

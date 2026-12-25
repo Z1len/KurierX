@@ -51,4 +51,16 @@ class ScreenGeometryTest {
     fun interruptedWorkerDoesNotRunMoreRetries() {
         cropAttempt<String>(160, 32) { throw InterruptedException() }
     }
+    @Test fun anUnusualMinuteNeedsTwoIndependentReadsOfThatRow() {
+        val row = "16:35 – 17:36"
+        val other = "16:35-17:35"
+        val all = listOf(other, row, "16:35 - 17:35")
+        assertEquals(row, MinuteCheck.verify(row, all) { row })
+        assertEquals(row, MinuteCheck.verify(row, all) { if (it < 3f) other else row })
+        assertEquals(row, MinuteCheck.verify(row, all) { null })
+        assertEquals(other, MinuteCheck.verify(row, all) { other })
+        assertEquals(row, MinuteCheck.verify(row, listOf(other, row)) { error("one other row") })
+        val differentHour = "17:35 – 17:36"
+        assertEquals(row, MinuteCheck.verify(row, listOf(differentHour, row, differentHour)) { error("hour") })
+    }
 }
