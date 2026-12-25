@@ -14,14 +14,17 @@ object FrameReader {
     private val address = Regex("""(?iu)^[\p{L}\d][\p{L}\d .’'/-]{0,70}\s+\d{1,5}[a-z]?(?:/\d{1,5}[a-z]?)?(?:\s*,.*|\s+\p{L}.*\d{3}\s?\d{2})?$""")
     private val exclude = Regex("""(?iu)^(?:praha\s*\d|zak[aá]zk|odjet|odchylka|teplota|zb[yýj]v|sklad|pl[aá]nov|navigovat|liboc\b|objedn|doru|ta[sš]k|patro|cena|d[yý][sš]ko|rampa|cargo|platba|poschod|zb[yý]v|vchod|zvonek|id\b|telefon|v[aá]ha|[cč][ií]slo|bal[ií][ck]|kur[yý]r|sou[cč]et|typ platby|placeno|historie|seznam|vyzved|trasa\b|pozn[aá]m|nakl[aá]d|celkem|z[aá]kazn[ií]k)""")
     private val bagLabel = Regex("""(?iu)\bta[sšd][kķ][yauei]?\s*[:.]?\s*""")
-    private val category = Regex("""(?iu)\b([ACF])\s*\(\s*([0-9oO]{1,3})\s*\)""")
-    private val total = Regex("""(?:=\s*\(?|[-–—]\s*\(\s*)(\d{1,3})\s*\)?""")
+    private val category = Regex("""(?iu)\b([ACF])\s*[\[(]\s*([0-9o]{1,3})\s*[\])]""")
+    private val bagTerm = Regex("""(?iu)(?:([ACF])\s*)?[\[(]\s*([0-9o]{1,3})\s*[\])]""")
+    private val afterFrozen = Regex("""^\s*[-–—−=]?\s*[\[(]\s*(\d{1,3})\s*[\])]""")
+    private val markedTotal = Regex("""=\s*\(?\s*(\d{1,3})(?!\d)""")
     private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*)""")
     private val floorValue = Regex("""^(-?\d{1,3})[.]?(?:\s+.*)?$""")
-    private val money = Regex("""(?iu)\bd[yý][sš8][kķ][o0]\s*[:.]?\s*(\d{1,5}(?:[.,]\d{1,2})?)\s*(?:K[cčeé]|CZK)(?![\p{L}\d])""")
+    private val tipLabel = Regex("""(?iu)\bd[yýÿ][sšś58][kķ][oó0]\s*[:.]?\s*""")
+    private val money = Regex("""(?iu)^(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
     // Android's navigation buttons can appear as isolated OCR glyphs between
     // the tip label and its value. This relaxed rule is for previews only.
-    private val suggestedMoney = Regex("""(?iu)\bd[yý][sš8][kķ][o0]\s*[:.]?\s+[|¦IJОO]{1,3}\s+(\d{1,5}[.,]\d{2})\s*(?:K[cčeé]|CZK)(?![\p{L}\d])""")
+    private val suggestedMoney = Regex("""(?iu)^(?:[|¦IJОO]{1,3}\s+)?(\d{1,5}[.,]\s*\d{2})\s*(?:K\s*[cčeé]|CZK|$)(?![\p{L}\d])""")
     private val postal = Regex("""\s+\d{3}\s?\d{2}$""")
     private val continuation = Regex("""^\d{1,5}[a-zA-Z]?(?:/\d{1,5}[a-zA-Z]?)?\s*,.*""")
     private val clock = Regex("""\b\d\d?:\d\d\b""")
@@ -58,7 +61,7 @@ object FrameReader {
     private val price = Regex("""(?iu)\d+\s*(?:[.,]\d\d)?\s*(?:K\s*[cčeé]|CZK)\b""")
     private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|cena|ta[sš]ky|d[yý][sš8]ko|typ platby)\s*[:.])""")
     private val endOfAddress = Regex("""(?iu)\s+(?=(?:patro\b|pl[aá]nov|objedn|\d{1,2}:\d{2}\b))|(?<=\d{5})\s+(?=\p{L})""")
-    private val directBags = Regex("""^\(?\s*(\d{1,3})\s*\)?(?:$|\s)""")
+    private val directBags = Regex("""^\d{1,3}$""")
 
     // A rotated line's axis-aligned box includes the tilt across its entire width.
     // In particular, stacked name, street and Patro boxes often overlap vertically.
@@ -116,16 +119,23 @@ object FrameReader {
             else blocks.add(mutableListOf(line))
         }
         return blocks.flatMap { row ->
-            val text = row.sortedBy { it.left }.joinToString(" ") { it.text }.replace(spaces," ")
+            val text = row.sortedBy { it.left }.joinToString(" ") { it.text }
+                .replace('\u00a0',' ').replace('\u202f',' ').replace(spaces," ")
                 .replace(spacedSlash,"$1/$2")
                 .let { if (price.containsMatchIn(it)) it else it.replace(trailingControl,"") }
-                .replace(noise, "").trim()
+                .let { if (bagTerm.containsMatchIn(it)) it else it.replace(noise, "") }.trim()
             embeddedField.split(text).filter { it.isNotBlank() }.map { span(row,it) }
         }
     }
 
     private fun name(text: String): String {
-        val s = text.replace(rowNumber, "").trim()
+        // History sometimes appends the account holder in parentheses after
+        // the delivery name. Keep the primary name even when the tail is cut off.
+        val main = text.substringBefore('(').trim().replace(rowNumber, "").trim()
+        val words = main.split(' ')
+        val s = if (words.size >= 4 && words.size % 2 == 0 &&
+            words.take(words.size/2) == words.drop(words.size/2))
+            words.take(words.size/2).joinToString(" ") else main
         return s.takeIf { it.length in 2..70 && !exclude.containsMatchIn(it) && customer.matches(it) &&
             it.count(Char::isLetter) >= 2 && !it.equals("Praha",true) } ?: ""
     }
@@ -134,19 +144,54 @@ object FrameReader {
         val index = lines.indexOfFirst { bagLabel.containsMatchIn(it) || category.containsMatchIn(it) }
         if (index < 0) return UNKNOWN_BAGS
         val row = lines[index]
-        val next = lines.getOrNull(index+1).orEmpty().trim()
-        val value = row.substring(bagLabel.find(row)?.range?.last?.plus(1) ?: 0).trim() +
-            if (category.containsMatchIn(next) || total.matches(next) || next.toIntOrNull() != null) " $next" else ""
-        val explicit = total.find(value)?.groupValues?.get(1)?.toIntOrNull()
-        val direct = directBags.find(value.trim())?.groupValues?.get(1)?.toIntOrNull()
-        // A cropped formula such as A(2)-C(0) is not evidence that there were two
-        // bags in total. Require a printed total, plain count or all three categories.
-        val parts = category.findAll(value).associate {
-            it.groupValues[1].uppercase() to it.groupValues[2].uppercase().replace('O','0').toInt()
+        val label = bagLabel.find(row)
+        var value = row.substring(label?.range?.last?.plus(1) ?: 0).trim()
+        for (next in lines.drop(index+1).take(4)) {
+            if (bagLabel.containsMatchIn(next) ||
+                !(category.containsMatchIn(next) || afterFrozen.matches(next) ||
+                    markedTotal.matches(next) || value.isEmpty() && directBags.matches(next))) break
+            value = "$value $next".trim()
         }
-        val sum = if (parts.size == 3 && (parts.values.any { it > 0 } ||
-            category.findAll(value).all { it.groupValues[2].all(Char::isDigit) })) parts.values.sum() else null
-        return (explicit ?: direct ?: sum)?.takeIf { it in 0..999 } ?: UNKNOWN_BAGS
+        fun positive(n: Int?) = n?.takeIf { it in 1..999 } ?: UNKNOWN_BAGS
+        if (label != null && directBags.matches(value)) return positive(value.toIntOrNull())
+
+        // A dash and parentheses alone are NOT a total. A lost C or F makes
+        // "A(3) - (3) - F(0) - (6)" look like a total of three to a first-match regex.
+        val terms = bagTerm.findAll(value).toList()
+        val groups = terms.take(3)
+        fun amount(term: MatchResult) = term.groupValues[2].uppercase().replace('O','0').toInt()
+        val slots = groups.map { it.groupValues[1].uppercase() }
+        val ordered = slots.size == 3 && slots.indices.all { slots[it].isEmpty() || slots[it] == "ACF"[it].toString() }
+        val sum = groups.sumOf(::amount)
+        val fourth = terms.getOrNull(3)?.takeIf { it.groupValues[1].isEmpty() }?.let(::amount)
+        if (ordered && slots.any { it.isNotEmpty() } && fourth == sum) return positive(sum)
+        val f = category.findAll(value).lastOrNull { it.groupValues[1].equals("F",true) }
+        val printed = (markedTotal.find(value) ?: f?.let {
+            afterFrozen.find(value.substring(it.range.last+1))
+        })?.groupValues?.get(1)?.toIntOrNull()
+        if (ordered && slots.none { it.isEmpty() }) {
+            // A positive but contradictory printed sum needs another frame.
+            if (printed != null && printed > 0 && printed != sum) return UNKNOWN_BAGS
+            return positive(sum)
+        }
+        // When clipped, only a total after F or an explicit equals sign is usable.
+        val subtotal = terms.filter { it.groupValues[1].isNotEmpty() }.sumOf(::amount)
+        return positive(printed?.takeIf { it >= subtotal })
+    }
+
+    private fun readTip(details: List<String>, history: Boolean): Long? {
+        for ((i, row) in details.withIndex()) {
+            val label = tipLabel.find(row) ?: continue
+            // Never scan across arbitrary intervening labels. In particular
+            // the price above the tip can also be 0,00 Kč on prepaid orders.
+            val value = row.substring(label.range.last + 1).trim().ifEmpty {
+                details.getOrNull(i+1).orEmpty().trim()
+            }
+            val amount = money.find(value) ?: if (!history) suggestedMoney.find(value) else null
+            if (amount != null) return BigDecimal(amount.groupValues[1].replace(spaces,"").replace(',', '.'))
+                .movePointRight(2).longValueExact()
+        }
+        return null
     }
 
     private fun readFloor(details: List<String>): String {
@@ -223,12 +268,8 @@ object FrameReader {
             val details = clean.subList(a.end+1, end).take(14).takeWhile {
                 !section.containsMatchIn(it) && !window.containsMatchIn(it) && !dateAndTime.containsMatchIn(it)
             }
-            val block = details.joinToString(" ").replace("K č", "Kč").replace("K c","Kc")
             val count = bags(details)
-            val amount = money.find(block) ?: if (!history) suggestedMoney.find(block) else null
-            val tip = amount?.groupValues?.get(1)?.let {
-                BigDecimal(it.replace(',', '.')).movePointRight(2).longValueExact()
-            }
+            val tip = readTip(details, history)
             if (history && tip == null) return@mapIndexedNotNull null
             val level = readFloor(details)
             val boxStart = if (person.isNotEmpty() && nameIndex != null) nameIndex else a.start
@@ -237,7 +278,7 @@ object FrameReader {
             // A lone weak, unlabelled glyph near a screen edge should not become an order.
             if (rows[a.end].confidence?.let { it > 0f && it < .38f } == true && count < 0 && person.isEmpty()) return@mapIndexedNotNull null
             LocatedCard(Card(a.address, count, if (history) tip else null, history && deliveryTime.containsMatchIn(header),
-                first, last, whenDue, level, if (!history && (person.isNotBlank() || whenDue.isNotBlank())) tip else null),
+                first, last, whenDue, level, if (!history) tip else null),
                 span(rows.subList(boxStart,boxEnd+1),a.address))
         }
     }

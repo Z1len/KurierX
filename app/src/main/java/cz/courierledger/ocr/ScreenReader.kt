@@ -3,6 +3,7 @@ package cz.courierledger.ocr
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
@@ -56,6 +57,16 @@ internal data class ScreenRead(
 /** Runs on the single camera worker, never on the main thread. All images stay in memory. */
 internal class ScreenReader(private val recognizer:TextRecognizer) {
     private val filtering=Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    // On dark screens the warning triangle and customer name are red.
+    // Only the optional crop uses the red channel for better text contrast.
+    private val warningText = Paint(filtering).apply {
+        colorFilter = ColorMatrixColorFilter(floatArrayOf(
+            1f,0f,0f,0f,0f,
+            1f,0f,0f,0f,0f,
+            1f,0f,0f,0f,0f,
+            0f,0f,0f,1f,0f
+        ))
+    }
     private val clock=Regex("""\b\d\d?:\d\d\s*[-–—]\s*\d\d?:\d\d\b""")
     private val dashboard=Regex("""(?iu)sklad|teplota|odjet|odchylka|zak[aáeé]zek|zb[yýij]""")
     private val addressNumber=Regex("""\p{L}.*\s+\d{1,5}(?:/\d{1,5})?\s*,""")
@@ -165,7 +176,8 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         return n==1
     }
 
-    private fun cropText(bitmap: Bitmap, x: Int, y: Int, width: Int, height: Int, scale: Float): OcrText? {
+    private fun cropText(bitmap: Bitmap, x: Int, y: Int, width: Int, height: Int, scale: Float,
+                         paint: Paint = filtering): OcrText? {
         val w = (width * scale).roundToInt()
         val h = (height * scale).roundToInt()
         return cropAttempt(w, h) {
@@ -173,7 +185,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             try {
                 Canvas(crop).apply {
                     scale(scale, scale)
-                    drawBitmap(bitmap, -x.toFloat(), -y.toFloat(), filtering)
+                    drawBitmap(bitmap, -x.toFloat(), -y.toFloat(), paint)
                 }
                 recognize(crop)
             } finally { crop.recycle() }
@@ -229,12 +241,12 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
 
     // Re-read a single troubled region at a larger text size. Never introduce
     // a second copy of an order from that same image into the temporal votes.
-    private fun region(bitmap:Bitmap,top:Int,bottom:Int):OcrText? {
+    private fun region(bitmap:Bitmap,top:Int,bottom:Int,recoverName:Boolean=false):OcrText? {
         val t=top.coerceIn(0,bitmap.height)
         val b=bottom.coerceIn(t,bitmap.height)
         if(b-t<40) return null
         val scale=(1260f/bitmap.width).coerceIn(.9f,1.8f)
-        val raw=cropText(bitmap,0,t,bitmap.width,b-t,scale) ?: return null
+        val raw=cropText(bitmap,0,t,bitmap.width,b-t,scale,if(recoverName) warningText else filtering) ?: return null
         fun restore(r:OcrLine)=r.copy(left=(r.left/scale).roundToInt(),right=(r.right/scale).roundToInt(),
             top=t+(r.top/scale).roundToInt(),bottom=t+(r.bottom/scale).roundToInt())
         return raw.copy(lines=raw.lines.map(::restore),elements=raw.elements.map(::restore))
@@ -267,9 +279,11 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             val found=if(wantList) FrameReader.locate(raw,history,startedAt).toMutableList() else mutableListOf()
             // Time windows delimit adjacent customer cards. Do not retry a bottom
             // crop just because the bags line is entirely outside the viewfinder.
-            if(wantList && !history) {
-                val boundaries=raw.lines.filter{clock.containsMatchIn(it.text)}.sortedBy{it.centerY}
-                    .map{(it.top-it.height*2).coerceAtLeast(0)}.distinct()
+            if(wantList) {
+                // Include the first visible order even if its window scrolled
+                // off the top. In history only enrich already admitted orders.
+                val boundaries=(listOf(0) + raw.lines.filter{clock.containsMatchIn(it.text)}
+                    .map{(it.top-it.height*2).coerceAtLeast(0)}).distinct().sorted()
                 for((i,top) in boundaries.withIndex()) {
                     if(retries>=2) break
                     val bottom=boundaries.getOrNull(i+1)?:bitmap.height
@@ -277,19 +291,24 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     val old=found.filter{it.box.centerY in top until bottom}
                     if(old.size>1 || zone.size<3) continue
                     val before=old.singleOrNull()
-                    if(before!=null && before.card.fullName.isNotBlank() &&
+                    if(history && before==null) continue
+                    val missingTip = !history && before?.card?.suggestedTip == null &&
+                        zone.any { it.text.contains("Dýš",true) || it.text.contains("Dys",true) }
+                    if(before!=null && before.card.fullName.isNotBlank() && !missingTip &&
                         (before.card.bags>=0 || zone.none{it.text.contains("A(",true) || it.text.contains("Tašk",true)})) continue
                     if(before==null && zone.none { addressNumber.containsMatchIn(it.text) || it.text.contains("Tašk",true) }) continue
                     if(bottom-top>bitmap.height*.81 && boundaries.size==1) continue
-                    val part=region(bitmap,top,bottom) ?: continue
+                    val part=region(bitmap,top,bottom,before?.card?.fullName.isNullOrBlank()) ?: continue
                     retries++
-                    val better=FrameReader.locate(part,false,startedAt).singleOrNull() ?: continue
+                    val better=FrameReader.locate(part,history,startedAt).singleOrNull() ?: continue
                     if(better.box.centerY !in top until bottom) continue
                     if(before==null) {
                         if(better.card.fullName.isNotBlank() || better.card.bags>=0) found.add(better)
                     } else if(before.card.key==better.card.key) {
                         val a=before.card
                         val b=better.card
+                        if(history && a.tip != b.tip) continue
+                        if(a.fullName.isNotBlank() && b.fullName.isNotBlank() && a.fullName != b.fullName) continue
                         found[found.indexOf(before)]=before.copy(card=a.copy(
                             firstName=if(a.fullName.isBlank()) b.firstName else a.firstName,
                             lastName=if(a.fullName.isBlank()) b.lastName else a.lastName,

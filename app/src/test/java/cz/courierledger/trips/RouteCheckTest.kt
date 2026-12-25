@@ -67,7 +67,7 @@ class RouteCheckTest {
     @Test fun readsCzechAddressBagsAndMoney() {
         val frame = OcrText("Historie zakázek\nJavorová 7\nPraha 13\nTašky 4\nDýško 20,50 Kč",.95)
         assertEquals(listOf(a.copy(tip=2050L)), FrameReader.cards(frame,true))
-        assertEquals(listOf(a), FrameReader.cards(frame,false))
+        assertEquals(listOf(a.copy(suggestedTip=2050L)), FrameReader.cards(frame,false))
     }
 
     @Test fun preservesPostcodesAndAddsBagCategories() {

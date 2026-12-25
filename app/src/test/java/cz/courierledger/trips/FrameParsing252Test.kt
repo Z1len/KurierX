@@ -62,14 +62,14 @@ class FrameParsing252Test {
         assertEquals(3,rows[1].bags)
     }
 
-    @Test fun unreadableBagsAreDifferentFromAConfirmedZero() {
+    @Test fun impossibleOcrZeroIsUnconfirmedUntilTheCourierChecksIt() {
         fun read(tail: String) = FrameReader.cards(OcrText("Jan Vzor\nPokusná 9\n$tail",.9),false).single().bags
         assertEquals(UNKNOWN_BAGS,read(""))
         assertEquals(UNKNOWN_BAGS,read("Tašky:"))
         assertEquals(UNKNOWN_BAGS,read("Tašky: A(1) - C(0)"))
         assertEquals(UNKNOWN_BAGS,read("Tašky: A(O) - C(O) - F(O)"))
-        assertEquals(0,read("Tašky: 0"))
-        assertEquals(0,read("Tašky: A(0) - C(0) - F(0)"))
+        assertEquals(UNKNOWN_BAGS,read("Tašky: 0"))
+        assertEquals(UNKNOWN_BAGS,read("Tašky: A(0) - C(0) - F(0)"))
         assertEquals(5,read("Tašky:\nA(3)-C(1)-F(1)"))
     }
 
