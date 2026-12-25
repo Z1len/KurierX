@@ -47,7 +47,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     var error by remember(draft?.token) { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<Int?>(null) }
+    var editing by remember(draft?.token) { mutableStateOf<Int?>(null) }
     val expected = input.count.toIntOrNull() ?: 0
     val rows = input.rows
     val history = input.history
@@ -118,7 +118,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                             if (v != null && v == prevCounter) { input.count = v.toString(); scanning = false }
                             prevCounter = v
                         } else {
-                            val cards = FrameReader.cards(frame, history)
+                            val cards = FrameReader.cards(frame, history, draft?.startedAt ?: 0L)
                             if (cards.isNotEmpty() && cards == previousFrame) {
                                 input.rows = if (history) RouteCheck.reconcile(input.rows, cards)
                                     else RouteCheck.extend(input.rows, cards, expected)

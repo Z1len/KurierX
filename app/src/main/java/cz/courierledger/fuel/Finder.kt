@@ -34,19 +34,24 @@ class Finder(private val context: Context) {
         return Geo(point.latitude,point.longitude)
     }
 
+    data class Fix(val point: Geo, val accuracy: Double, val time: Long)
+    suspend fun locate(): Geo = locateFix().point
+
     @android.annotation.SuppressLint("MissingPermission")
-    suspend fun locate(): Geo {
+    suspend fun locateFix(): Fix {
         val manager = context.getSystemService(LocationManager::class.java) ?: error("Нет службы геолокации")
         val enabled = manager.getProviders(true)
         val providers = listOf("fused", LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER).filter { it in enabled }
         for (provider in providers) {
             val result = try {
                 withTimeoutOrNull(7_000L) {
-                    suspendCancellableCoroutine<Geo?> { c ->
+                    suspendCancellableCoroutine<Fix?> { c ->
                         val signal = CancellationSignal()
                         c.invokeOnCancellation { signal.cancel() }
                         LocationManagerCompat.getCurrentLocation(manager, provider, signal, ContextCompat.getMainExecutor(context)) { point ->
-                            if (c.isActive) c.resume(point?.let { Geo(it.latitude,it.longitude) })
+                            if (c.isActive) c.resume(point?.let {
+                                Fix(Geo(it.latitude,it.longitude),if (it.hasAccuracy()) it.accuracy.toDouble() else Double.POSITIVE_INFINITY,it.time)
+                            })
                         }
                     }
                 }

@@ -194,6 +194,14 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 }
             }
         }
+        draft?.let { current ->
+            key(current.token) {
+                WarehouseReminder(current,input.history) {
+                    input.history = true
+                    tab = Tab.TRIP
+                }
+            }
+        }
         if (showTutorial) {
             KurierXTutorial(
                 onFinish = { featureStore.tutorialCompleted = true; showTutorial = false },
@@ -2773,6 +2781,8 @@ private fun SettingsScreen(onBack: () -> Unit) {
     var homeMessage by remember { mutableStateOf<String?>(null) }
     var loadingDistance by remember { mutableStateOf(false) }
     var showLaunch by remember { mutableStateOf(settings.showLaunch) }
+    val preferences = remember { context.getSharedPreferences("courier_ledger_settings", 0) }
+    var arrival by remember { mutableStateOf(preferences.getBoolean("arrival_enabled",true)) }
     val fuelEstimator = remember { cz.courierledger.fuel.FuelEstimator(context) }
     var indexInfo by remember { mutableStateOf(streetIndex.info()) }
     var syncing by remember { mutableStateOf(false) }
@@ -2832,6 +2842,15 @@ private fun SettingsScreen(onBack: () -> Unit) {
                         }
                     }) { Text("Сохранить и рассчитать") }
                     homeMessage?.let { Text(it) }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Напомнить о возврате на склад", Modifier.weight(1f))
+                        Switch(arrival, { value ->
+                            arrival = value
+                            preferences.edit().putBoolean("arrival_enabled",value).putBoolean("asked_arrival",false).apply()
+                        })
+                    }
+                    Text("Во время трассы при открытом приложении и доступе к точному GPS.",
+                        style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Заставка при запуске", Modifier.weight(1f))
                         Switch(showLaunch, {showLaunch = it; settings.showLaunch = it})

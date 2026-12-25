@@ -69,4 +69,31 @@ class RouteCheckTest {
         assertEquals(listOf(a.copy(tip=2050L)), FrameReader.cards(frame,true))
         assertEquals(listOf(a), FrameReader.cards(frame,false))
     }
+
+    @Test fun preservesPostcodesAndAddsBagCategories() {
+        val label = "Testovací 123/4, Město 100 00"
+        val frame = OcrText("$label\nTašky: A(2) - C(1) - F(1)\nDýško: 0,00 Kč",.9)
+        assertEquals(listOf(Card(label,4,0L)),FrameReader.cards(frame,true))
+        val split = OcrText("Testovací\n123/4, Město 100 00\nTašky 4",.9)
+        assertEquals(listOf(Card(label,4)),FrameReader.cards(split,false))
+    }
+
+    @Test fun filtersEarlierRunsButDoesNotTreatOrderTimeAsCompletionTime() {
+        val day = LocalDate.of(2026,12,16).atStartOfDay(java.time.ZoneId.systemDefault())
+        val start = day.plusHours(8).toInstant().toEpochMilli()
+        val end = day.plusHours(11).toInstant().toEpochMilli()
+        val text = "Doručeno v 07:10\nJavorová 7\nTašky 4\nDýško 29,00 Kč"
+        assertTrue(FrameReader.cards(OcrText(text,.95),true,start,end).isEmpty())
+        val valid = text.replace("Doručeno v","Objednáno")
+        assertEquals(1,FrameReader.cards(OcrText(valid,.95),true,start,end).size)
+    }
+
+    @Test fun arrivalRequiresDepartureAndRejectsNoisyLocations() {
+        assertEquals(Arrival.AT_START, Arrival.AT_START.observe(25.0,12.0))
+        val away = Arrival.AT_START.observe(1000.0,15.0)
+        assertEquals(Arrival.AWAY,away)
+        assertEquals(away,away.observe(80.0,260.0))
+        assertEquals(Arrival.SUGGEST,away.observe(80.0,20.0))
+        assertEquals(Arrival.DISMISSED,Arrival.DISMISSED.observe(25.0,12.0))
+    }
 }
