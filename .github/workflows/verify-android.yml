@@ -205,7 +205,9 @@ jobs:
           echo 'KX verified in-place upgrade and offline startup on Android 34'
 
   gallery:
-    if: startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android')
+    if: >-
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android') ||
+      startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
     timeout-minutes: 22
     permissions:
@@ -286,7 +288,15 @@ jobs:
           adb shell am start -W -n cz.courierledger/.ui.RouteGallery
           mkdir -p shots
           sleep 17
-          adb logcat -d -s KXFixture:I | tail -10
+          # A cold emulator can evict the recognition log before the first screenshot.
+          # The debug-only activity writes the synthetic fixture result atomically.
+          for n in {1..45}; do
+            if adb shell run-as cz.courierledger cat files/fixture.txt > /dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          adb exec-out run-as cz.courierledger cat files/fixture.txt | tr -d '\r' > synthetic.txt
+          cat synthetic.txt
+          grep -Fx 'KX synthetic dashboard counter=18 cards=2 named=2 bags=[4, 4]' synthetic.txt
           shot() {
             sleep 2
             adb shell pidof cz.courierledger || { adb logcat -d -b crash -t 45; exit 1; }

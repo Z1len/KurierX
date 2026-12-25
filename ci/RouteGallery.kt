@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.*
@@ -25,7 +24,7 @@ import java.io.File
  * This activity is copied into the debug source set only in the isolated gallery job.
  */
 class RouteGallery : ComponentActivity() {
-    private suspend fun cameraFixture() {
+    private suspend fun cameraFixture(): String {
         val b = Bitmap.createBitmap(950,1420,Bitmap.Config.ARGB_8888)
         val canvas = Canvas(b)
         canvas.drawColor(0xff141922.toInt())
@@ -52,8 +51,13 @@ class RouteGallery : ComponentActivity() {
         val ocr = OcrEngine(this).recognize(Uri.fromFile(test))
         test.delete()
         val cards = FrameReader.cards(ocr,false)
-        Log.i("KXFixture","counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
-        Log.i("KXFixture",ocr.text.replace("\n"," | "))
+        return buildString {
+            appendLine("KX synthetic dashboard counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
+            appendLine("Names: ${cards.map { it.fullName }}")
+            appendLine("Addresses: ${cards.map { it.address }}")
+            appendLine("Times: ${cards.map { it.window }}")
+            appendLine("Raw fixture: " + ocr.text.replace("\n", " | "))
+        }
     }
 
     override fun onCreate(savedInstanceState:Bundle?) {
@@ -73,7 +77,12 @@ class RouteGallery : ComponentActivity() {
             (Warehouses.addresses.getValue(Warehouse.CHRASTANY) to RouteHint(point=Geo(50.0501,14.2635),mapsAllowed=true))
         val input = TripInput(Warehouse.CHRASTANY,null).apply { rows=stops;count=rows.size.toString();selected=3 }
         setContent {
-            LaunchedEffect(Unit) { runCatching {cameraFixture()}.onFailure { Log.e("KXFixture","OCR failed",it) } }
+            LaunchedEffect(Unit) {
+                val report = runCatching { cameraFixture() }.getOrElse { it.stackTraceToString() }
+                val tmp = File(filesDir, "fixture.tmp")
+                tmp.writeText(report)
+                check(tmp.renameTo(File(filesDir, "fixture.txt")))
+            }
             var active by remember { mutableStateOf(false) }
             MaterialTheme(colorScheme=AppDarkColors) {
                 Scaffold(bottomBar={KurierNavigation(Tab.TRIP){}}) { pad ->
