@@ -108,3 +108,52 @@ export function validateTeam(collection,doc) {
     if(!Number.isInteger(doc.score))delete doc.finishedAt
   }
 }
+
+// Shared by the record editor and transactions. Empty optional fields remove
+// a test value, while 0 is a valid result. Never write UI metadata to a record.
+export function lessonVersion(before,patch,mode,now) {
+  const revert=mode==='REVERT'
+  if(!['OWNER_EDIT','RESTORE','REVERT'].includes(mode)) throw Error('Неизвестное действие')
+  const src=revert?patch:{...before,...patch}
+  const text=s=>String(s??'').trim().replace(/\s+/gu,' ')
+  const name=s=>{
+    s=text(s)
+    if(s.length>100 || !/^[\p{L} .’'-]+$/u.test(s) || s.split(' ').length<2 ||
+       !s.split(' ').every(part=>/\p{L}/u.test(part))) throw Error('Укажи имя и фамилию ученика и наставника')
+    return s
+  }
+  const number=(s,min,max,label)=>{
+    if(!/^\d+$/.test(String(s)) || +s<min || +s>max)throw Error(label+' · от '+min+' до '+max)
+    return +s
+  }
+  const result={studentName:name(src.studentName),trainerName:name(src.trainerName),
+    date:src.date,start:src.start,warehouse:text(src.warehouse),cycle:src.cycle,
+    rounds:number(src.rounds,0,99,'Колец'),createdAt:before.createdAt,
+    rev:(before.rev??0)+1,action:mode==='OWNER_EDIT'?'OWNER_EDIT':'RESTORE',
+    state:mode==='RESTORE'?'ACTIVE':(src.state==='DELETED'?'DELETED':'ACTIVE'),
+    actor:OWNER,reason:mode==='OWNER_EDIT'?String(patch.reason??'').trim().slice(0,240):''}
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(src.date) || !Number.isFinite(Date.parse(src.date)) ||
+      new Date(src.date).toISOString().slice(0,10)!==src.date) throw Error('Проверь дату обучения')
+  if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(src.start)) throw Error('Проверь время начала')
+  if(result.warehouse.length<2 || result.warehouse.length>60) throw Error('Укажи склад')
+  if(!['OT','REG'].includes(src.cycle)) throw Error('Выбери OT или REG')
+  if(text(src.variant)) result.variant=number(src.variant,1,100,'Вариант')
+  if(text(src.score)) {
+    if(!result.variant)throw Error('Для результата укажи вариант теста')
+    result.score=number(src.score,0,20,'Балл')
+    result.finishedAt=(revert?patch:before).finishedAt??now
+  }
+  return result
+}
+export function sameLesson(row,fresh) {
+  if(!fresh)return false
+  const fields=['rev','state','action','actor','reason','studentName','trainerName','date','start','warehouse',
+    'cycle','rounds','variant','score','createdAt','finishedAt','updatedAt']
+  return fields.every(k=>row[k]===fresh[k] || (row[k]?.isEqual?.(fresh[k])??false))
+}
+export function lessonStats(records) {
+  const active=records.filter(t=>t.state!=='DELETED')
+  const completed=active.filter(t=>Number.isInteger(t.score))
+  return {active:active.length,deleted:records.length-active.length,completed:completed.length,
+    average:completed.length?sum(completed,'score')/completed.length:null}
+}
