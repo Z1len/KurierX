@@ -2,10 +2,11 @@ name: Verify Android feature
 on:
   push:
     branches: [feature/kurierx-fuelfinder-android]
+    paths-ignore: ["firebase/**", ".github/workflows/verify-hints.yml", "owner-web/**", ".github/workflows/publish-android-*.yml"]
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-fuel-255-scroll
+  group: verify-kx-fuel-256-integration
   cancel-in-progress: true
 jobs:
   verify:
