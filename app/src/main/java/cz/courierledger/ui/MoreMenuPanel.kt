@@ -58,6 +58,7 @@ fun MoreMenuPanel(
     onAccount: () -> Unit,
     onControl: (() -> Unit)? = null,
     onClients: () -> Unit,
+    onAddressBook: () -> Unit,
     onShifts: () -> Unit,
     onBonuses: () -> Unit,
     onPenalties: () -> Unit,
@@ -110,6 +111,7 @@ fun MoreMenuPanel(
 
         item { MoreSectionDivider() }
 
+        item { MoreMenuRow(Icons.Rounded.WarningAmber, "Метки адресов", "Личные заметки и предупреждения курьеров", onAddressBook) }
         item { MoreMenuRow(Icons.Rounded.PersonOutline, "Клиенты", "Все клиенты и история", onClients) }
         item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Смены", "Все смены и их параметры", onShifts) }
         item { MoreMenuRow(Icons.Rounded.Redeem, "Бонусы и компенсации", "Бонусы, компенсации и доплаты", onBonuses) }

@@ -126,8 +126,21 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     val shiftId = state.activeShift?.id ?: -1L
     val draft by remember(shiftId) { repo.trips.observe(shiftId) }.collectAsState(initial = null)
-    val input = remember(shiftId, draft?.token) { vm.tripInput(shiftId, AppSettings(context).defaultWarehouse, draft) }
-    var fuelAddress by remember { mutableStateOf("") }
+    val baseWarehouse = state.calendar.filter { it.date == state.activeShift?.date }.minByOrNull { it.plannedStartMinutes }?.warehouse
+        ?: AppSettings(context).defaultWarehouse
+    val currentDraft = draft?.takeIf { it.shiftId == shiftId }
+    val input = remember(shiftId, currentDraft?.token, baseWarehouse) { vm.tripInput(shiftId, baseWarehouse, currentDraft) }
+    LaunchedEffect(currentDraft?.token, input) {
+        val trip = currentDraft ?: return@LaunchedEffect
+        snapshotFlow { Triple(input.rows, input.selected, input.history) }.collect { (rows, selected, reviewing) ->
+            try {
+                repo.trips.rememberReview(trip,rows,selected,reviewing)
+                input.persistenceError = false
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { input.persistenceError = true }
+        }
+    }
+    var fromTrip by rememberSaveable { mutableStateOf(false) }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }
     var forceDeveloperAuth by remember { mutableStateOf(false) }
@@ -157,7 +170,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                             selected = tab == item,
                             onClick = {
                                 if (item == Tab.MORE) moreResetKey++
-                                if (item == Tab.FINDER) fuelAddress = ""
+                                if (item == Tab.FINDER) fromTrip = false
                                 tab = item
                             },
                             icon = {
@@ -183,18 +196,25 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 when (tab) {
                     Tab.HOME -> HomeScreen(repo, state, vm, developerUnlocked,
                         onOpenScanner = { tab = Tab.TRIP }, onRequireDeveloper = requestDeveloperAuth,
-                        onCalendar = { tab = Tab.CALENDAR }, onFuel = { fuelAddress = ""; tab = Tab.FINDER },
+                        onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
                         openTrip = draft != null)
                     Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
                     Tab.STATS -> StatsScreen(repo)
-                    Tab.FINDER -> key(fuelAddress) { FinderScreen(fuelAddress) }
-                    Tab.TRIP -> TripScreen(repo, state.activeShift, draft, input,
-                        onFuel = { fuelAddress = it; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
+                    Tab.FINDER -> {
+                        BackHandler(enabled = fromTrip && currentDraft != null) { tab = Tab.TRIP }
+                        if (fromTrip && currentDraft != null) {
+                            val remaining = input.rows.drop(input.selected).filterNot { it.cancelled }.map { it.address }
+                            FinderScreen(remaining.firstOrNull().orEmpty(), remaining,
+                                cz.courierledger.fuel.Warehouses.addresses.getValue(currentDraft.warehouse))
+                        } else FinderScreen()
+                    }
+                    Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input,
+                        onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
                     Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, forceDeveloperAuth, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onDeveloperAuthConsumed = { forceDeveloperAuth = false }, onStartTutorial = { showTutorial = true })
                 }
             }
         }
-        draft?.let { current ->
+        currentDraft?.let { current ->
             key(current.token) {
                 WarehouseReminder(current,input.history) {
                     input.history = true
@@ -238,6 +258,7 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
     val scope = rememberCoroutineScope()
     val featureStore = remember { KurierXFeatureStore(context) }
     var selectedRouteId by remember { mutableStateOf<Long?>(null) }
+    var confirmClose by remember { mutableStateOf(false) }
     var showPartialDialog by remember { mutableStateOf(false) }
     var partialComment by remember { mutableStateOf("") }
     var showPlanDialog by remember { mutableStateOf(false) }
@@ -403,7 +424,7 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
                     showPlanDialog = true
                 }) {
                     if (state.completedRings < shift.plannedRings) showPartialDialog = true
-                    else vm.closeShift(null)
+                    else confirmClose = true
                 }
             }
         }
@@ -459,6 +480,22 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
         }
     }
 
+    if (confirmClose && shift != null) {
+        AlertDialog(onDismissRequest = { confirmClose = false }, title = { Text("Завершить смену?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Трасс  ${state.routeSummaries.size}    ·    Колец  ${state.completedRings}")
+                    Text("Выполнено заказов   ${state.factualOrders}")
+                    Text("Чаевые   ${formatKc(state.tipsHellers)}")
+                    Text("За трассы с чаевыми", style = MaterialTheme.typography.labelLarge)
+                    Text(formatKc(state.routeGrossHellers), style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    Text("После обновления Rohlík проверь суточные итоги в «Ещё → Сверка с Rohlík».")
+                }
+            },
+            confirmButton = { Button(onClick = { confirmClose = false; vm.closeShift(null) }) { Text("Закрыть смену") } },
+            dismissButton = { TextButton(onClick = { confirmClose = false }) { Text("Назад") } })
+    }
     if (showPlanDialog) {
         AlertDialog(
             onDismissRequest = { showPlanDialog = false },
@@ -1650,7 +1687,7 @@ private fun DeveloperRequiredDialog(onDismiss: () -> Unit, onGo: () -> Unit) {
     )
 }
 
-private enum class MorePage { MENU, ACCOUNT, CONTROL, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
+private enum class MorePage { MENU, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
 private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, forceDeveloperAuth: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onDeveloperAuthConsumed: () -> Unit, onStartTutorial: () -> Unit) {
@@ -1662,6 +1699,7 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
         MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
+        MorePage.ADDRESSES -> cz.courierledger.addresses.AddressBookScreen { page = MorePage.MENU }
         MorePage.CLIENTS -> ClientsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
         MorePage.MILEAGE -> MileageRoutesScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
         MorePage.BONUSES -> FinancialEntriesScreen(repo, FinancialType.BONUS, "Бонусы / компенсации", onBack = { page = MorePage.MENU })
@@ -1674,12 +1712,13 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
         MorePage.JOURNAL -> JournalScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.TRASH -> TrashScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.DEVELOPER -> DeveloperModeScreen(developerUnlocked, onDeveloperUnlocked, onBack = { page = MorePage.MENU })
-        MorePage.SETTINGS -> SettingsScreen(onBack = { page = MorePage.MENU })
+        MorePage.SETTINGS -> SettingsScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.MENU -> Column(Modifier.fillMaxSize()) {
             MoreMenuPanel(
                 onAccount = { page = MorePage.ACCOUNT },
                 onControl = if (licenseState is LicenseState.Owner) ({ page = MorePage.CONTROL }) else null,
                 onClients = { page = MorePage.CLIENTS },
+                onAddressBook = { page = MorePage.ADDRESSES },
                 onShifts = { page = MorePage.SHIFTS },
                 onBonuses = { page = MorePage.BONUSES },
                 onPenalties = { page = MorePage.PENALTIES },
@@ -2770,7 +2809,7 @@ private fun auditActionLabel(action: String): String = when(action) {
 
 
 @Composable
-private fun SettingsScreen(onBack: () -> Unit) {
+private fun SettingsScreen(repo: CourierRepository, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val settings = remember { AppSettings(context) }
@@ -2799,6 +2838,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
         item {
             AppBackHeader("Настройки", onBack = onBack)
         }
+        item { RateSettings(repo) }
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
@@ -2849,7 +2889,7 @@ private fun SettingsScreen(onBack: () -> Unit) {
                             preferences.edit().putBoolean("arrival_enabled",value).putBoolean("asked_arrival",false).apply()
                         })
                     }
-                    Text("Во время трассы при открытом приложении и доступе к точному GPS.",
+                    Text("С точным GPS и уведомлениями работает и в навигаторе. Остановить проверку можно из уведомления.",
                         style = MaterialTheme.typography.bodySmall)
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Заставка при запуске", Modifier.weight(1f))
@@ -3126,7 +3166,8 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
 private val tutorialSteps = listOf(
     "Смена" to "Нажми «Встать в очередь» в момент входа в очередь Rohlík. График открывается по значку календаря.",
     "Новая трасса" to "После загрузки считай Zbýv. zakázek. Выбери тип трассы и плавно пролистай весь список перед камерой.",
-    "FuelFinder" to "Найди АЗС рядом или по пути. Во время трассы выбери доставку и нажми «АЗС по пути».",
+    "Метки домов" to "Нажми «Метки адреса» под доставкой. Чтобы видеть общие предупреждения, включи их в «Ещё → Метки адресов». Личные заметки другим курьерам не видны.",
+    "FuelFinder" to "В трассе выбери ближайшую доставку и нажми «АЗС по пути». Режим «Кольцо» сравнит заезды до всех оставшихся точек и, по выбору, до склада.",
     "Возврат" to "Открой активную трассу и сверь её с Historie zakázek. Каждую доставку на один адрес считаем отдельно.",
     "Сверка" to "После суточного обновления зайди в «Ещё» и открой «Сверка с Rohlík». Показания сравниваются с предыдущим снимком."
 )

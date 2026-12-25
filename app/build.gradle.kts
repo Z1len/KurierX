@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 20500
-        versionName = "2.5.0-alpha01"
+        versionName = "2.5.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -30,12 +30,10 @@ android {
         resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1")
     }
 
-    // Direct APK distribution: use the same local debug keystore for release builds on this machine.
-    // This makes assembleRelease produce an installable APK without Play Console.
+    // Feature builds are signed separately with apksigner. Never distribute a debug-signed release.
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 }

@@ -10,7 +10,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+    env:
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.0 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,17 +22,95 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Configure a build-only Firebase project
+      - name: Configure a build-only Firebase project for ordinary checks
+        if: env.PACKAGE_APK != 'true'
         run: |
-          cat > app/google-services.json <<'EOF'
-          {
-            "project_info":{"project_number":"123456789000","project_id":"kurierx-build-only"},
-            "client":[{
-              "client_info":{"mobilesdk_app_id":"1:123456789000:android:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","android_client_info":{"package_name":"cz.courierledger"}},
-              "api_key":[{"current_key":"placeholder-not-for-runtime"}]
-            }],
-            "configuration_version":"1"
-          }
-          EOF
+          cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"123456789000","project_id":"kurierx-build-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789000:android:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","android_client_info":{"package_name":"cz.courierledger"}},"api_key":[{"current_key":"placeholder-not-for-runtime"}]}],"configuration_version":"1"}
+          JSON
+      - name: Restore Android Firebase configuration for installation
+        if: env.PACKAGE_APK == 'true'
+        env:
+          CONFIG: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$CONFIG"
+          printf '%s' "$CONFIG" | base64 --decode > app/google-services.json
+          jq -e '(.project_info.project_id != "kurierx-build-only") and any(.client[]; .client_info.android_client_info.package_name == "cz.courierledger" and (.api_key[0].current_key | length) > 10)' app/google-services.json >/dev/null
+      - name: Use Google's Central mirror before Maven Central on shared runners
+        run: |
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral()|g' settings.gradle.kts
       - name: Compile app and run unit tests
-        run: bash gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug
+        run: |
+          set -euo pipefail
+          if [[ "$PACKAGE_APK" == true ]]; then
+            bash gradlew --no-daemon --console=plain testReleaseUnitTest assembleRelease
+          else
+            bash gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug
+          fi
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob('app/build/test-results/test*UnitTest/TEST-*.xml')]
+          assert suites and all(int(s.get('failures','0')) + int(s.get('errors','0')) + int(s.get('skipped','0')) == 0 for s in suites)
+          print(sum(int(s.get('tests')) for s in suites),'tests in total')
+          PY
+      - name: Check published Android certificate when available
+        if: env.PACKAGE_APK == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/previous"
+          if gh release view v2.4.1 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.4.1 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          else
+            echo "No published v2.4.1 APK found for comparison"
+          fi
+      - name: Sign, verify and package the update
+        if: env.PACKAGE_APK == 'true'
+        env:
+          KEYSTORE_DATA: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile="$RUNNER_TEMP/kx-key.jks"
+          trap 'rm -f "$keyfile"' EXIT
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          tools=$(dirname "$tools")
+          test -n "$KEYSTORE_DATA"
+          printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
+          unset KEYSTORE_DATA
+          apk=KurierX-2.5.0.apk
+          "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
+          unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
+          rm -f "$keyfile"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20500' versionName='2.5.0'" "$RUNNER_TEMP/badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
+          fingerprint() { "$tools/apksigner" verify --print-certs "$1" | awk '/Signer #1 certificate SHA-256 digest:/ {print $NF}'; }
+          test -n "$(fingerprint "$apk")"
+          for old in "$RUNNER_TEMP"/previous/*.apk; do
+            if [[ -f "$old" ]]; then
+              test "$(fingerprint "$old")" = "$(fingerprint "$apk")"
+              echo "KX verified certificate matches v2.4.1"
+            fi
+          done
+          sha256sum "$apk"
+          stat --printf="APK size %s bytes\n" "$apk"
+      - name: Store only the signed installer
+        if: env.PACKAGE_APK == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: KurierX-2.5.0-Android
+          path: KurierX-2.5.0.apk
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove build configuration
+        if: always()
+        run: rm -f app/google-services.json "$RUNNER_TEMP/kx-key.jks"

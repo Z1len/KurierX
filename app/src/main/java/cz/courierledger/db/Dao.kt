@@ -152,6 +152,7 @@ interface CourierDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertFuel(v: FuelExpenseEntity)
     @Query("SELECT * FROM fuel_expenses ORDER BY month DESC") fun observeFuelExpenses(): Flow<List<FuelExpenseEntity>>
     @Query("SELECT * FROM fuel_expenses WHERE month=:month LIMIT 1") suspend fun fuel(month: String): FuelExpenseEntity?
+    @Query("SELECT COUNT(*) FROM rate_rules") fun observeRatesRevision(): Flow<Int>
     @Insert suspend fun insertRateRule(v: RateRuleEntity): Long
     @Query("SELECT * FROM rate_rules WHERE startDate<=:date AND endDate>=:date ORDER BY priority DESC, id DESC LIMIT 1") suspend fun rateFor(date: String): RateRuleEntity?
     @Insert suspend fun insertSalaryPayment(v: SalaryPaymentEntity): Long

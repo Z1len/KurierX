@@ -76,7 +76,7 @@ class MainViewModel(private val repo: CourierRepository) : ViewModel() {
         if (shift == null) flowOf(emptyList()) else repo.dao.observeOrdersForShift(shift.id)
     }
 
-    private val routeSummaries: Flow<List<RouteUiSummary>> = combine(activeRoutes, activeOrders) { routes, orders -> routes to orders }
+    private val routeSummaries: Flow<List<RouteUiSummary>> = combine(activeRoutes, activeOrders, repo.dao.observeRatesRevision()) { routes, orders, _ -> routes to orders }
         .mapLatest { (routes, orders) ->
             routes.map { route ->
                 // DAO queries are the single source of truth for deletion + merge semantics.

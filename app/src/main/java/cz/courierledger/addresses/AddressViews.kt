@@ -227,3 +227,67 @@ private fun EditMark(vault: AddressStore, mark: Mark, close: () -> Unit) {
         dismissButton = { TextButton(enabled = !busy, onClick = close) { Text("Назад") } }
     )
 }
+
+/** One opted-in check for the route, including stops below the fold. No automatic publications. */
+@Composable
+internal fun RouteWarnings(addresses: List<String>, onWarnings: (Set<String>) -> Unit) {
+    val context = LocalContext.current
+    val vault = store()
+    val enabled by vault.enabled.collectAsState()
+    val reports by vault.reports.collectAsState()
+    val revision by vault.version.collectAsState()
+    val idMap = remember(addresses) { addresses.associateWith { AddressHints.id(it) } }
+    var marked by remember(idMap) { mutableStateOf(emptySet<String>()) }
+    var confirm by remember { mutableStateOf(false) }
+    var checking by remember(idMap) { mutableStateOf(false) }
+    var finished by remember(idMap) { mutableStateOf(0) }
+    val mapped = remember(idMap) { mutableStateMapOf<String,Flag>() }
+    val onChange by rememberUpdatedState(onWarnings)
+    LaunchedEffect(vault, idMap, revision) {
+        try {
+            marked = idMap.values.filter { id -> vault.one(id)?.tags?.any { it.caution } == true }.toSet()
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { /* Per-address cards display storage errors. */ }
+    }
+    LaunchedEffect(enabled, idMap) {
+        if (enabled) for (id in idMap.values.distinct()) vault.refresh(id)
+    }
+    val important = idMap.filterValues { id ->
+        id in marked || reports[id]?.others?.any { it.caution } == true || reports[id]?.mine?.any { it.caution } == true
+    }.keys
+    LaunchedEffect(important) { onChange(important) }
+    LaunchedEffect(checking, idMap) {
+        if (checking) {
+            for ((address, id) in idMap.entries.distinctBy { it.value }.drop(finished)) {
+                if (finished > 0) kotlinx.coroutines.delay(2000L)
+                try {
+                    val kind = lookupBuilding(context, address)
+                    if (kind != null) mapped[id] = kind
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Unknown buildings remain unlabelled. */ }
+                finished++
+            }
+            checking = false
+        }
+    }
+    if (important.isNotEmpty()) Text("Сложные точки  ·  " +
+        addresses.indices.filter { addresses[it] in important }.joinToString { "#${it + 1}" },
+        color = Color(0xFFFF8777), fontWeight = FontWeight.Bold)
+    val total = idMap.values.distinct().size
+    if (finished < total) {
+        TextButton(onClick = { if (checking) checking = false else confirm = true }) {
+            Text(if (checking) "Проверено домов  $finished / $total  ·  Стоп" else "Проверить дома по карте")
+        }
+    }
+    if (finished > 0) {
+        val flats = addresses.indices.filter { mapped[idMap.getValue(addresses[it])] == Flag.FLATS }
+        val houses = addresses.indices.filter { mapped[idMap.getValue(addresses[it])] == Flag.HOUSE }
+        Text("По карте  ·  определено ${mapped.size} из $finished", style = MaterialTheme.typography.bodySmall)
+        if (flats.isNotEmpty()) Text("Многоквартирные  " + flats.joinToString { "#${it+1}" },color = MaterialTheme.colorScheme.tertiary)
+        if (houses.isNotEmpty()) Text("Частные дома  " + houses.joinToString { "#${it+1}" })
+    }
+    if (confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("Проверить дома на трассе?")},
+        text={Text("Системный геокодер получит адреса, Overpass — координаты домов. Карта © OpenStreetMap contributors. Данные могут быть неполными. Лифт и доступ ко входу отмечай вручную.")},
+        confirmButton={TextButton(onClick={confirm=false;checking=true}) { Text("Проверить") }},
+        dismissButton={TextButton(onClick={confirm=false}) { Text("Назад") }})
+}

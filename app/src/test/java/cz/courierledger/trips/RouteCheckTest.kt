@@ -104,4 +104,34 @@ class RouteCheckTest {
         assertEquals(2,paid.size)
         assertEquals(1500L,paid.sumOf { it.tip!! })
     }
+
+    @Test fun doNotCountSameUntimedAddressFromPreviousRun() {
+        val plan = listOf(Stop(a.address,a.bags))
+        val earlier = setOf(a.key)
+        val untimed = a.copy(tip=1200L)
+        assertEquals(plan,RouteCheck.reconcile(plan,listOf(untimed),earlier))
+        assertEquals(1200L,RouteCheck.reconcile(plan,listOf(untimed.copy(timed=true)),earlier).single().tip)
+    }
+
+    @Test fun cargoRequiresLabelAndMustNotBeCountedTwiceAcrossRings() {
+        assertEquals("AA123", RouteCheck.readCargo("Cargo: AA-123"))
+        assertNull(RouteCheck.readCargo("Objednávka 12345"))
+        assertNull(RouteCheck.readCargo("Cargo: 12345\nCargo: 67890"))
+        assertThrows(IllegalArgumentException::class.java) {
+            RouteCheck.checkCargo(listOf(Stop(a.address,cargo="aa-123")),setOf("AA123"))
+        }
+        RouteCheck.checkCargo(listOf(Stop(a.address,cargo="aa-124")),setOf("AA123"))
+    }
+
+    @Test fun keepCzechHouseNumberOrder() {
+        val pair = listOf(Card("Polní 12/3",2),Card("Polní 3/12",2))
+        val all = RouteCheck.extend(emptyList(), pair, 2)
+        assertTrue(RouteCheck.repeats(all).isEmpty())
+        assertEquals(2,RouteCheck.extend(all.take(1),pair.drop(1),2).size)
+    }
+
+    @Test fun conflictingTipsAreNeverGuessed() {
+        val plan = listOf(Stop(a.address,a.bags))
+        assertEquals(plan, RouteCheck.reconcile(plan,listOf(a.copy(tip=0),a.copy(tip=4000))))
+    }
 }
