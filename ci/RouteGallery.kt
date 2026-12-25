@@ -21,11 +21,16 @@ import java.io.File
 import androidx.room.Room
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.courierledger.db.AppDatabase
+import cz.courierledger.db.RouteType
 import cz.courierledger.db.ShiftEntity
 import cz.courierledger.db.ShiftStatus
+import cz.courierledger.db.TripDraft
 import cz.courierledger.security.PinManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 /**
  * CI only. No Firebase credentials, no account, no customer database.
@@ -124,6 +129,96 @@ class RouteGallery : ComponentActivity() {
         } finally { db.close() }
     }
 
+    // Exercise the file-backed, encrypted Room path, including cold subscriptions after
+    // reopening. A unique name and transient key keep this separate from the app database.
+    private suspend fun coldDraftFixture(stops: List<Stop>): String = withContext(Dispatchers.IO) {
+        System.loadLibrary("sqlcipher")
+        val name = "gallery-${java.util.UUID.randomUUID()}.db"
+        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        suspend fun <T> opened(test: suspend (AppDatabase, TripStore) -> T): T {
+            val db = Room.databaseBuilder(applicationContext, AppDatabase::class.java, name)
+                .openHelperFactory(SupportOpenHelperFactory(key.copyOf())).build()
+            return try { test(db, TripStore(db)) } finally { db.close() }
+        }
+        val date = "2026-01-08"
+        try {
+            val (shift, prior, original) = opened { db, store ->
+                val dao = db.courierDao()
+                val id = dao.insertShift(ShiftEntity(date=date, plannedRings=3, status=ShiftStatus.ACTIVE))
+                val first = listOf(Stop("Test 1", bags=2, firstName="Test"))
+                store.start(id, RouteType.OT, Warehouse.LIBOC, first.size, first)
+                val route = store.finish(checkNotNull(dao.draft(id)), listOf(first.single().copy(tip=1200L)))
+                // This is the 2.5.3 on-disk contract, independent of the current writer.
+                val legacy = TripDraft(id, java.util.UUID.randomUUID().toString(), RouteType.REGION,
+                    Warehouse.LIBOC, 8, 0L,
+                    """[{"address":"Test 2","bags":3,"firstName":"Test","remainingKm":44,"selected":0,"review":false}]""")
+                dao.insertDraft(legacy)
+                Triple(id, route, legacy)
+            }
+            suspend fun restored(store: TripStore): TripDraft =
+                checkNotNull(withTimeout(10_000L) { store.observe(shift).first() })
+            val second = opened { db, store ->
+                val saved = restored(store)
+                check(saved == original && saved.preparing)
+                val resumed = TripInput(Warehouse.CHRASTANY, saved)
+                check(resumed.count == "8" && resumed.remainingKm == 44 && resumed.planToken == saved.token)
+                check(resumed.rows == listOf(Stop("Test 2", bags=3, firstName="Test")))
+                val queued = resumed.snapshot(shift)
+                resumed.discardPlan(store, shift)
+                resumed.persist(store, queued)
+                check(resumed.rows.isEmpty() && db.courierDao().draft(shift) == null)
+                resumed.count = stops.size.toString()
+                resumed.rows = stops
+                resumed.persist(store, resumed.snapshot(shift))
+                check(resumed.planToken != original.token)
+                resumed.planToken
+            }
+            val live = opened { db, store ->
+                val saved = restored(store)
+                val resumed = TripInput(Warehouse.CHRASTANY, saved)
+                check(saved.preparing && resumed.planToken == second && resumed.rows == stops)
+                // A stale screen still holds the old token and an unrelated list.
+                // Neither attempted action may remove or start the current scan.
+                val stale = TripInput(Warehouse.LIBOC, original)
+                val different = stops.map { it.copy(address = "Test 90") }
+                stale.rows = different
+                runCatching { store.start(shift, stale.type, stale.warehouse, different.size, different, stale.planToken) }
+                check(db.courierDao().draft(shift) == saved)
+                runCatching { stale.discardPlan(store, shift) }
+                check(db.courierDao().draft(shift) == saved)
+                store.start(shift, resumed.type, resumed.warehouse, resumed.count.toInt(),
+                    resumed.rows, resumed.planToken)
+                val started = restored(store)
+                check(!started.preparing && TripStore.decode(started) == stops)
+                // Keep the 2.5.3 screen at its prior snapshot after the SQL transaction.
+                val startError = runCatching { store.start(shift, resumed.type, resumed.warehouse,
+                    stops.size, stops, resumed.planToken) }.exceptionOrNull()
+                val deleteError = runCatching { resumed.discardPlan(store, shift) }.exceptionOrNull()
+                check(startError?.message == "Сначала заверши предыдущую трассу")
+                check(deleteError?.message == "Трасса уже изменилась")
+                check(db.courierDao().draft(shift) == started)
+                started
+            }
+            opened { db, store ->
+                val active = restored(store)
+                check(active == live)
+                store.discard(active)
+                check(db.courierDao().draft(shift) == null)
+            }
+            opened { db, store ->
+                val dao = db.courierDao()
+                check(withTimeout(10_000L) { store.observe(shift).first() } == null)
+                check(dao.activeShift()?.id == shift && dao.routesForShift(shift).single().id == prior)
+                val order = dao.dayOrders(date).single()
+                check(order.routeId == prior && order.tipHellers == 1200L && order.packages == 2)
+            }
+            "KX SQLCipher reproduced v2.5.3 stale start and delete errors, restored 2.5.3 draft, deleted, rejected stale actions, departed, discarded active trip, preserved shift and prior delivery"
+        } finally {
+            key.fill(0)
+            applicationContext.deleteDatabase(name)
+        }
+    }
+
     // Measure the local step separately from GPS, rendering and the routing service.
     private suspend fun previewFixture(): String = withContext(Dispatchers.IO) {
         val finder = cz.courierledger.fuel.Finder(applicationContext)
@@ -180,7 +275,10 @@ class RouteGallery : ComponentActivity() {
         val input = TripInput(Warehouse.CHRASTANY,null).apply { rows=stops;count=rows.size.toString();selected=3 }
         setContent {
             LaunchedEffect(Unit) {
-                val report = runCatching { draftFixture(stops); previewFixture() + "\n" + cameraFixture() }.getOrElse { it.stackTraceToString() }
+                val report = runCatching {
+                    draftFixture(stops)
+                    coldDraftFixture(stops) + "\n" + previewFixture() + "\n" + cameraFixture()
+                }.getOrElse { it.stackTraceToString() }
                 val tmp = File(filesDir, "fixture.tmp")
                 tmp.writeText(report)
                 check(tmp.renameTo(File(filesDir, "fixture.txt")))
