@@ -6,6 +6,24 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+// A scan is a local plan until departure. It must not start GPS, the trip timer or payroll.
+internal val TripDraft.preparing: Boolean get() = startedAt == 0L
+
+internal data class ScanPlan(
+    val shiftId: Long, val token: String, val type: RouteType, val warehouse: Warehouse,
+    val count: Int, val rows: List<Stop>, val remainingKm: Int?
+) {
+    val expected get() = count.coerceAtLeast(rows.size)
+    fun canSaveOver(stored: TripDraft?) = stored == null ||
+        (stored.shiftId == shiftId && stored.preparing && stored.token == token)
+}
+
+internal fun List<Stop>.moveOrder(from: Int, to: Int): List<Stop> {
+    if (from !in indices || to !in indices || from == to) return this
+    // Positions distinguish two deliveries even when their addresses and names match.
+    return toMutableList().apply { add(to, removeAt(from)) }
+}
+
 // The signed Room column stores the exact count or UNKNOWN_BAGS, just like the draft.
 internal fun Stop.toSavedOrder(routeId: Long, customerId: Long, normalized: String) = OrderEntity(
     routeId = routeId, customerId = customerId, normalizedAddress = normalized,
@@ -19,17 +37,41 @@ class TripStore(private val db: AppDatabase) {
 
     fun observe(shiftId: Long) = dao.watchDraft(shiftId)
 
-    suspend fun start(shiftId: Long, type: RouteType, warehouse: Warehouse, expected: Int, stops: List<Stop>) =
+    internal suspend fun savePlan(plan: ScanPlan): Unit = db.withTransaction {
+        val stored = dao.draft(plan.shiftId)
+        // A delayed camera snapshot can never replace a started trip or another scan.
+        if (!plan.canSaveOver(stored)) return@withTransaction
+        if (plan.rows.isEmpty()) {
+            if (stored != null) dao.clearDraft(plan.shiftId, plan.token)
+            return@withTransaction
+        }
+        check(dao.activeShift()?.id == plan.shiftId) { "Смена изменилась" }
+        val record = TripDraft(plan.shiftId, plan.token, plan.type, plan.warehouse,
+            plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm))
+        if (stored == null) dao.insertDraft(record)
+        else if (stored != record) check(dao.updateDraft(record) == 1)
+    }
+
+    internal suspend fun discardPlan(shiftId: Long, token: String): Unit = db.withTransaction {
+        val stored = dao.draft(shiftId) ?: return@withTransaction
+        check(stored.preparing && stored.token == token) { "Трасса уже изменилась" }
+        check(dao.clearDraft(shiftId, token) == 1)
+    }
+
+    suspend fun start(shiftId: Long, type: RouteType, warehouse: Warehouse, expected: Int, stops: List<Stop>,
+                      planToken: String? = null) =
         db.withTransaction {
             require(dao.activeShift()?.id == shiftId) { "Смена изменилась" }
-            require(dao.draft(shiftId) == null) { "Сначала заверши предыдущую трассу" }
+            val stored = dao.draft(shiftId)
+            require(stored == null || stored.preparing && stored.token == planToken) { "Сначала заверши предыдущую трассу" }
             RouteCheck.validate(stops, expected, false)
+            if (stored != null) check(dao.clearDraft(shiftId, stored.token) == 1)
             dao.insertDraft(TripDraft(shiftId, UUID.randomUUID().toString(), type, warehouse,
                 expected, System.currentTimeMillis(), encode(stops)))
         }
 
     suspend fun rememberReview(draft: TripDraft, rows: List<Stop>, selected: Int, reviewing: Boolean) {
-        if (rows.size != draft.expected) return
+        if (draft.preparing || rows.size != draft.expected) return
         val data = encode(rows, selected, reviewing)
         if (dao.draft(draft.shiftId)?.stopsJson != data) dao.saveReview(draft.shiftId, draft.token, data)
     }
@@ -42,7 +84,7 @@ class TripStore(private val db: AppDatabase) {
         val shift = dao.activeShift()
         check(shift != null && shift.id == draft.shiftId) { "Смена изменилась" }
         val current = dao.draft(shift.id)
-        check(current != null && current.token == draft.token) { "Трасса уже закрыта или изменена" }
+        check(current != null && !current.preparing && current.token == draft.token) { "Трасса уже закрыта или изменена" }
         RouteCheck.validate(checked, draft.expected, true)
         val previous = dao.dayOrders(shift.date).mapNotNull { it.cargo?.let(RouteCheck::cargoKey) }.toSet()
         RouteCheck.checkCargo(checked, previous)
@@ -67,7 +109,7 @@ class TripStore(private val db: AppDatabase) {
     }
 
     companion object {
-        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false) = JSONArray().apply {
+        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false, remainingKm: Int? = null) = JSONArray().apply {
             rows.forEachIndexed { index, row ->
                 put(JSONObject().apply {
                     put("address", row.address.trim())
@@ -78,12 +120,16 @@ class TripStore(private val db: AppDatabase) {
                     if (row.firstName.isNotBlank()) put("firstName", row.firstName.trim())
                     if (row.lastName.isNotBlank()) put("lastName", row.lastName.trim())
                     if (index == 0) { put("selected", selected); put("review", reviewing) }
+                    if (index == 0 && remainingKm != null) put("remainingKm", remainingKm)
                     row.tip?.let { put("tip", it) }
                     if (row.cancelled) put("cancelled", true)
                     if (row.cargo.isNotBlank()) put("cargo", row.cargo)
                 })
             }
         }.toString()
+
+        fun remainingKm(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
+            ?.optInt("remainingKm", -1)?.takeIf { it >= 0 }
 
         fun selected(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
             ?.optInt("selected", 0)?.coerceIn(0, draft.expected - 1) ?: 0

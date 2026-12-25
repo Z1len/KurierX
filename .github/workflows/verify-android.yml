@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -94,13 +94,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.2.apk
+          apk=KurierX-2.5.3.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20502' versionName='2.5.2'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20503' versionName='2.5.3'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -132,8 +132,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.2-Android
-          path: KurierX-2.5.2.apk
+          name: KurierX-2.5.3-Android
+          path: KurierX-2.5.3.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -143,7 +143,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android')
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android')
     needs: verify
     permissions:
       contents: read
@@ -154,11 +154,19 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.2-Android
+          name: KurierX-2.5.3-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download v2.5.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+        run: |
+          set -euo pipefail
+          gh release download v2.5.1 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+          # Where still available, test the exact signed intermediate build as well.
+          if gh run download 51833730241 --repo "$GITHUB_REPOSITORY" -n KurierX-2.5.2-Android -D intermediate; then
+            echo "37e289c59d3dcd49c218ee966c1c3274fe9a3d78fd008dec780f63e397c13667  intermediate/KurierX-2.5.2.apk" | sha256sum --check
+          else
+            echo "Prior test artifact unavailable. Testing the direct stable-to-new upgrade."
+          fi
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -211,14 +219,20 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          adb install -r KurierX-2.5.2.apk
+          if test -f intermediate/KurierX-2.5.2.apk; then
+            adb install -r intermediate/KurierX-2.5.2.apk
+            launch
+            adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.2'
+            adb shell am force-stop cz.courierledger
+          fi
+          adb install -r KurierX-2.5.3.apk
           launch
-          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.2'
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.3'
           echo 'KX verified in-place upgrade and offline startup on Android 34'
 
   gallery:
     if: >-
-      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.2 for Android') ||
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.3 for Android') ||
       startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
     timeout-minutes: 22
@@ -324,6 +338,18 @@ jobs:
           shot route
           tap 'Адреса трассы'
           shot list
+          tap 'Заказ №1 ниже'
+          shot reordered
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET, re
+          rows = {e.get("text"):int(re.findall(r"\d+",e.get("bounds"))[1])
+                  for e in ET.parse("layout.xml").iter("node") if e.get("text") in ("K metru 2","Hábova 7")}
+          assert rows["Hábova 7"] < rows["K metru 2"], rows
+          PY
+          tap 'Заказ №2 выше'
+          sleep 1
           tap 'Сложные '
           shot warnings
           tap 'Petržílkova 18'
@@ -335,12 +361,25 @@ jobs:
           sleep 1
           tap 'Начать трассу'
           shot active
-          echo "KX checked map, stops, filter, detail and active trip"
+          echo "KX checked draft recovery, settings defaults, map, reorder, filter, detail and active trip"
+          adb shell am force-stop cz.courierledger
+          fake=$(python3 -c 'import secrets; print(secrets.randbelow(900000)+100000)')
+          adb shell am start -W -n cz.courierledger/.ui.RouteGallery --es fixturePin "$fake"
+          sleep 5
+          adb shell dumpsys input_method > ime.txt
+          grep -Eo 'inputType=0x[0-9a-fA-F]+' ime.txt | head -8 || true
+          adb shell input text "$fake"
+          for n in {1..18}; do
+            if adb shell run-as cz.courierledger cat files/pin-fixture 2>/dev/null | grep -q same-screen; then break; fi
+            sleep 1
+          done
+          adb shell run-as cz.courierledger cat files/pin-fixture | grep -q same-screen
+          echo "KX checked inline PIN verification and return to the same screen"
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.2-Screens
+          name: KurierX-2.5.3-Screens
           path: shots/*.png
           retention-days: 7
           if-no-files-found: warn

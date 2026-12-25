@@ -48,13 +48,32 @@ private fun ChoiceRow(label: String, checked: Boolean, change: (Boolean) -> Unit
     }
 }
 
+/** Only geocode accepted, stable addresses. No per-frame restarts or tile prefetch. */
+@Composable
+internal fun PrepareRouteMap(addresses: List<String>) {
+    val context = LocalContext.current.applicationContext
+    val vault = store()
+    val allowed by vault.mapsAllowed.collectAsState()
+    if (!allowed) return
+    val unique = remember(addresses) { addresses.filter { it.any(Char::isDigit) && it.any(Char::isLetter) }.distinct() }
+    unique.forEach { address ->
+        key(vault, address) {
+            LaunchedEffect(Unit) {
+                if (vault.buildings.peek(address) == null) {
+                    kotlinx.coroutines.delay(360)
+                    if (vault.mapsAllowed.value) vault.buildings.prepare(context, address)
+                }
+            }
+        }
+    }
+}
+
 /** Called once above the route list, including off-screen stops. All I/O runs off the UI thread. */
 @Composable
 internal fun rememberRouteHints(addresses: List<String>): Map<String, RouteHint> {
     val vault = store()
     val context = LocalContext.current
     val enabled by vault.enabled.collectAsState()
-    val asked by vault.consentAsked.collectAsState()
     val maps by vault.mapsAllowed.collectAsState()
     val reports by vault.reports.collectAsState()
     val revision by vault.version.collectAsState()
@@ -62,23 +81,10 @@ internal fun rememberRouteHints(addresses: List<String>): Map<String, RouteHint>
     val distinct = remember(ids) { ids.entries.distinctBy { it.value }.associate { it.key to it.value } }
     val textual = remember(ids) { ids.mapValues { AddressHints.inText(it.key) } }
     val marks = remember(vault, ids) { mutableStateMapOf<String, Mark>() }
-    val buildings = remember(vault, ids, maps) { mutableStateMapOf<String, BuildingResult>() }
-    if (!asked && ids.isNotEmpty()) {
-        var share by remember(vault) { mutableStateOf(vault.previouslyShared) }
-        AlertDialog(onDismissRequest = {}, title = { Text("Карта и подсказки") }, text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(MAP_NOTICE)
-                if (vault.online) {
-                    ChoiceRow("Метки и точки курьеров", share) { share = it }
-                    Text(SHARE_NOTICE, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("Изменить выбор можно в «Ещё → Метки адресов».", Modifier.padding(top = 12.dp))
-            }
-        }, confirmButton = { TextButton(onClick = {
-            vault.allowReads(share); vault.allowMaps(true)
-        }) { Text("Включить карту") } }, dismissButton = { TextButton(onClick = {
-            vault.allowReads(share); vault.allowMaps(false)
-        }) { Text("Без карты") } })
+    val buildings = remember(vault, ids, maps) {
+        mutableStateMapOf<String, BuildingResult>().apply {
+            if (maps) distinct.forEach { (address,id) -> vault.buildings.peek(address)?.let { put(id,it) } }
+        }
     }
     LaunchedEffect(vault, ids, revision) {
         for ((address, id) in distinct) {
@@ -218,8 +224,7 @@ fun AddressBookScreen(onBack: () -> Unit) {
     }
     selected?.let { address ->
         val hint = rememberRouteHints(listOf(address))[address]
-        val asked by vault.consentAsked.collectAsState()
-        if (asked) EditAddressFlags(address, hint) { selected = null }
+        EditAddressFlags(address, hint) { selected = null }
     }
 }
 

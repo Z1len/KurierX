@@ -4,10 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import androidx.fragment.app.FragmentActivity
 import cz.courierledger.backup.BackupManager
-import cz.courierledger.security.BiometricGate
-import cz.courierledger.security.PinManager
 import cz.courierledger.security.LicenseManager
 import cz.courierledger.security.LicenseState
 import androidx.activity.compose.BackHandler
@@ -127,8 +124,19 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     val draft by remember(shiftId) { repo.trips.observe(shiftId) }.collectAsState(initial = null)
     val baseWarehouse = state.calendar.filter { it.date == state.activeShift?.date }.minByOrNull { it.plannedStartMinutes }?.warehouse
         ?: AppSettings(context).defaultWarehouse
-    val currentDraft = draft?.takeIf { it.shiftId == shiftId }
-    val input = remember(shiftId, currentDraft?.token, baseWarehouse) { vm.tripInput(shiftId, baseWarehouse, currentDraft) }
+    val storedTrip = draft?.takeIf { it.shiftId == shiftId }
+    val currentDraft = storedTrip?.takeIf { it.startedAt > 0L }
+    val input = remember(shiftId, storedTrip?.token, baseWarehouse) { vm.tripInput(shiftId, baseWarehouse, storedTrip) }
+    LaunchedEffect(shiftId, currentDraft?.token, input) {
+        if (shiftId < 0 || currentDraft != null) return@LaunchedEffect
+        snapshotFlow { input.snapshot(shiftId) }.collect { plan ->
+            try {
+                input.persist(repo.trips, plan)
+                input.persistenceError = false
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+              catch (_: Exception) { input.persistenceError = true }
+        }
+    }
     LaunchedEffect(currentDraft?.token, input) {
         val trip = currentDraft ?: return@LaunchedEffect
         snapshotFlow { Triple(input.rows, input.selected, input.history) }.collect { (rows, selected, reviewing) ->
@@ -143,9 +151,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     var fromTrip by rememberSaveable { mutableStateOf(false) }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }
-    var forceDeveloperAuth by remember { mutableStateOf(false) }
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
-    val requestDeveloperAuth: () -> Unit = { forceDeveloperAuth = true; tab = Tab.MORE }
 
     MaterialTheme(colorScheme = AppDarkColors) {
         BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
@@ -165,9 +171,9 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 when (tab) {
                     Tab.HOME -> if(showAddresses) cz.courierledger.addresses.AddressBookScreen { showAddresses=false }
                     else HomeScreen(repo, state, vm, developerUnlocked, onBook={showAddresses=true},
-                        onOpenScanner = { tab = Tab.TRIP }, onRequireDeveloper = requestDeveloperAuth,
+                        onOpenScanner = { tab = Tab.TRIP }, onDeveloperUnlocked = { developerUnlocked = true },
                         onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
-                        openTrip = draft != null)
+                        input = input, activeTrip = currentDraft)
                     Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
                     Tab.STATS -> StatsScreen(vm)
                     Tab.FINDER -> {
@@ -183,7 +189,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                     }
                     Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
                         onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
-                    Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, forceDeveloperAuth, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onDeveloperAuthConsumed = { forceDeveloperAuth = false }, onStartTutorial = { showTutorial = true })
+                    Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true })
                 }
             }
         }
@@ -206,7 +212,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
 }
 
 @Composable
-private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onRequireDeveloper: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, openTrip: Boolean) {
+private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?) {
+    val openTrip = activeTrip != null || input.rows.isNotEmpty()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val featureStore = remember { KurierXFeatureStore(context) }
@@ -230,7 +237,7 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
 
     val selectedSummary = selectedRouteId?.let { routeId -> state.routeSummaries.firstOrNull { it.route.id == routeId } }
     if (selectedSummary != null) {
-        RouteDetailScreen(repo = repo, summary = selectedSummary, developerUnlocked = developerUnlocked, onBack = { selectedRouteId = null }, onRequireDeveloper = onRequireDeveloper)
+        RouteDetailScreen(repo = repo, summary = selectedSummary, developerUnlocked = developerUnlocked, onBack = { selectedRouteId = null }, onDeveloperUnlocked = onDeveloperUnlocked)
         return
     }
 
@@ -249,7 +256,7 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton(onClick = onCalendar) { Icon(Icons.Rounded.CalendarMonth, "Календарь смен") }
             }
-            Text(if (shift == null) "Моя смена" else if (openTrip) "Трасса в пути" else "Смена идёт",
+            Text(if (shift == null) "Моя смена" else if (activeTrip != null) "Трасса в пути" else "Смена идёт",
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
             Box(Modifier.fillMaxWidth().aspectRatio(2.45f)) {
                 Image(painterResource(R.drawable.kx_van), contentDescription = null,
@@ -269,6 +276,9 @@ private fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainView
             }
         }
 
+        if (shift != null && openTrip) item(key = "unfinished-trip") {
+            UnfinishedTripCard(repo.trips, shift.id, activeTrip, input, onOpenScanner)
+        }
         homeGoalProgress?.takeIf { it.targetOrders != null && it.targetOrders > 0 }?.let { goal ->
             item {
                 val target = goal.targetOrders ?: 0
@@ -539,7 +549,7 @@ private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openT
                 Text("План смены ещё не импортирован из календаря.", color = MaterialTheme.colorScheme.tertiary)
                 OutlinedButton(onClick = onEditPlan, modifier = Modifier.fillMaxWidth()) { Text("Задать план вручную") }
             }
-            Button(onClick = onOpenScanner, modifier = Modifier.fillMaxWidth()) { Text(if (openTrip) "Вернуться к трассе" else "Новая трасса после загрузки") }
+            if (!openTrip) Button(onClick = onOpenScanner, modifier = Modifier.fillMaxWidth()) { Text("Новая трасса после загрузки") }
             if (!openTrip) OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Закрыть смену") }
         }
     }
@@ -574,7 +584,7 @@ private fun RouteCard(summary: RouteUiSummary, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val settings = remember { AppSettings(context) }
@@ -587,7 +597,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
     var deletingCustomerRow by remember { mutableStateOf<RouteCustomerRow?>(null) }
     var showRouteEdit by remember { mutableStateOf(false) }
     var showRouteDelete by remember { mutableStateOf(false) }
-    var showDeveloperRequired by remember { mutableStateOf(false) }
+    val authorize = rememberDeveloperAccess(developerUnlocked, onDeveloperUnlocked, summary.route.id)
     var showMileageDialog by remember { mutableStateOf(false) }
     var mileageInput by remember { mutableStateOf(featureStore.routeKm(summary.route.id)?.let { "%.1f".format(Locale.US, it) }.orEmpty()) }
     var mileageRevision by remember { mutableIntStateOf(0) }
@@ -623,7 +633,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { showRouteEdit = true }, modifier = Modifier.weight(1f)) { Text("Изменить трассу") }
-                        OutlinedButton(onClick = { if (developerUnlocked) showRouteDelete = true else showDeveloperRequired = true }, modifier = Modifier.weight(1f), colors = if(developerUnlocked) ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error) else ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
+                        OutlinedButton(onClick = { authorize("Удаление трассы") { showRouteDelete = true } }, modifier = Modifier.weight(1f), colors = if(developerUnlocked) ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error) else ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
                     }
                 }
             }
@@ -658,10 +668,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                                     row,
                                     onAddress = { MapLauncher.openAddress(context, row.displayAddress, settings.mapProvider) },
                                     onEdit = { editingRow = row },
-                                    onDelete = {
-                                        if (developerUnlocked) deletingCustomerRow = row
-                                        else showDeveloperRequired = true
-                                    },
+                                    onDelete = { authorize("Удаление клиента") { deletingCustomerRow = row } },
                                     deleteEnabled = developerUnlocked
                                 )
                             }
@@ -688,14 +695,16 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Километраж трассы", fontWeight = FontWeight.SemiBold)
                     Text(km?.let { "%.1f км".format(it) } ?: "Не указан", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val canEdit = km == null || developerUnlocked
                     OutlinedButton(
                         onClick = {
-                            if (canEdit) { mileageInput = km?.let { "%.1f".format(Locale.US, it) }.orEmpty(); showMileageDialog = true }
-                            else showDeveloperRequired = true
+                            val edit = {
+                                mileageInput = km?.let { "%.1f".format(Locale.US, it) }.orEmpty()
+                                showMileageDialog = true
+                            }
+                            if (km == null) edit() else authorize("Изменение километража", edit)
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (km == null) "Добавить км" else "Изменить км${if (!developerUnlocked) " · только Developer Mode" else ""}") }
+                    ) { Text(if (km == null) "Добавить км" else "Изменить км") }
                 }
             }
         }
@@ -709,10 +718,7 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
                         modifier = Modifier.padding(14.dp),
                         onAddress = { MapLauncher.openAddress(context, row.displayAddress, settings.mapProvider) },
                         onEdit = { editingRow = row },
-                        onDelete = {
-                            if (developerUnlocked) deletingCustomerRow = row
-                            else showDeveloperRequired = true
-                        },
+                        onDelete = { authorize("Удаление клиента") { deletingCustomerRow = row } },
                         deleteEnabled = developerUnlocked
                     )
                 }
@@ -729,9 +735,6 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
         }
     }
 
-    if (showDeveloperRequired) {
-        DeveloperRequiredDialog(onDismiss = { showDeveloperRequired = false }, onGo = { showDeveloperRequired = false; onRequireDeveloper() })
-    }
 
     editingRow?.let { row ->
         EditCustomerDialog(
@@ -1609,32 +1612,21 @@ private fun StatMetric(label: String, value: String, modifier: Modifier = Modifi
 }
 
 
-@Composable
-private fun DeveloperRequiredDialog(onDismiss: () -> Unit, onGo: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Нужен расширенный доступ") },
-        text = { Text("Это действие невозможно выполнить в обычном режиме. Перейди в расширенный режим и авторизуйся, чтобы продолжить.") },
-        confirmButton = { Button(onClick = onGo) { Text("Перейти в расширенный режим") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
-    )
-}
-
 private enum class MorePage { MENU, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
-private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, forceDeveloperAuth: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onDeveloperAuthConsumed: () -> Unit, onStartTutorial: () -> Unit) {
+private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit) {
     var page by remember { mutableStateOf(MorePage.MENU) }
-    LaunchedEffect(resetKey) { if (!forceDeveloperAuth) page = MorePage.MENU }
-    LaunchedEffect(forceDeveloperAuth) { if (forceDeveloperAuth) { page = MorePage.DEVELOPER; onDeveloperAuthConsumed() } }
+    LaunchedEffect(resetKey) { page = MorePage.MENU }
+    val authorize = rememberDeveloperAccess(developerUnlocked, { onDeveloperUnlocked(true) }, page)
     BackHandler(enabled = page != MorePage.MENU) { page = MorePage.MENU }
     when (page) {
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
-        MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
+        MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
         MorePage.ADDRESSES -> cz.courierledger.addresses.AddressBookScreen { page = MorePage.MENU }
-        MorePage.CLIENTS -> ClientsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
-        MorePage.MILEAGE -> MileageRoutesScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onRequireDeveloper = { page = MorePage.DEVELOPER })
+        MorePage.CLIENTS -> ClientsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
+        MorePage.MILEAGE -> MileageRoutesScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
         MorePage.BONUSES -> FinancialEntriesScreen(repo, FinancialType.BONUS, "Бонусы / компенсации", onBack = { page = MorePage.MENU })
         MorePage.PENALTIES -> FinancialEntriesScreen(repo, FinancialType.PENALTY, "Штрафы", onBack = { page = MorePage.MENU })
         MorePage.ADVANCES -> AdvancesScreen(repo, onBack = { page = MorePage.MENU })
@@ -1662,7 +1654,7 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
                 onBackups = { page = MorePage.BACKUPS },
                 onJournal = { page = MorePage.JOURNAL },
                 onTrash = { page = MorePage.TRASH },
-                onDeveloper = { page = MorePage.DEVELOPER },
+                onDeveloper = { authorize("Расширенные настройки") { page = MorePage.DEVELOPER } },
                 onSettings = { page = MorePage.SETTINGS },
                 modifier = Modifier.weight(1f)
             )
@@ -2244,7 +2236,7 @@ private fun GoalsScreen(repo: CourierRepository, onBack: () -> Unit) {
 }
 
 @Composable
-private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
     val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
     val reports by vm.reports.collectAsState()
     val summaries = reports.data?.history.orEmpty()
@@ -2252,7 +2244,7 @@ private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, on
 
     val selected = selectedId?.let { id -> summaries.firstOrNull { it.shift.id == id } }
     if (selected != null) {
-        ShiftDetailScreen(repo, selected, developerUnlocked, onBack = { selectedId = null }, onRequireDeveloper = onRequireDeveloper)
+        ShiftDetailScreen(repo, selected, developerUnlocked, onBack = { selectedId = null }, onDeveloperUnlocked = onDeveloperUnlocked)
         return
     }
 
@@ -2300,12 +2292,12 @@ private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, on
 }
 
 @Composable
-private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySummary, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySummary, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
     BackHandler(onBack = onBack)
     var reconciliation by remember(summary.shift.id) { mutableStateOf<cz.courierledger.domain.ReconciliationResult?>(null) }
     var checkError by remember { mutableStateOf<String?>(null) }
     var shiftActionMessage by remember { mutableStateOf<String?>(null) }
-    var showDeveloperRequired by remember { mutableStateOf(false) }
+    val authorize = rememberDeveloperAccess(developerUnlocked, onDeveloperUnlocked, summary.shift.id)
     var showShiftDelete by remember { mutableStateOf(false) }
     var showTimeEdit by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -2339,10 +2331,10 @@ private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySumm
                     shift.underfulfillmentComment?.takeIf { it.isNotBlank() }?.let { Text("Комментарий: $it", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     HorizontalDivider()
                     Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick={ if(developerUnlocked) showTimeEdit=true else showDeveloperRequired=true },modifier=Modifier.weight(1f),colors=ButtonDefaults.outlinedButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)){Text("Изменить время")}
-                        OutlinedButton(onClick={ if(developerUnlocked) showShiftDelete=true else showDeveloperRequired=true },modifier=Modifier.weight(1f),colors=ButtonDefaults.outlinedButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)){Text("Удалить")}
+                        OutlinedButton(onClick={ authorize("Изменение времени смены") { showTimeEdit = true } },modifier=Modifier.weight(1f),colors=ButtonDefaults.outlinedButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)){Text("Изменить время")}
+                        OutlinedButton(onClick={ authorize("Удаление смены") { showShiftDelete = true } },modifier=Modifier.weight(1f),colors=ButtonDefaults.outlinedButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)){Text("Удалить")}
                     }
-                    if(!developerUnlocked) Text("Критические действия заблокированы · включи расширенный режим",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(!developerUnlocked) Text("Для изменения времени и удаления понадобится PIN или биометрия.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     shiftActionMessage?.let{Text(it,color=if(it.startsWith("✓"))MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)}
                 }
             }
@@ -2371,9 +2363,6 @@ private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySumm
         }
         checkError?.let { message -> item { Text("Не удалось выполнить сверку: $message", color = MaterialTheme.colorScheme.error) } }
     }
-    if (showDeveloperRequired) {
-        DeveloperRequiredDialog(onDismiss = { showDeveloperRequired = false }, onGo = { showDeveloperRequired = false; onRequireDeveloper() })
-    }
     if(showShiftDelete) AlertDialog(onDismissRequest={showShiftDelete=false},title={Text("Удалить смену?")},text={Text("Смена, её трассы и клиенты исчезнут из всех расчётов и попадут в корзину.")},confirmButton={Button(colors=ButtonDefaults.buttonColors(containerColor=MaterialTheme.colorScheme.error),onClick={scope.launch{runCatching{repo.deleteShift(shift.id)}.onSuccess{showShiftDelete=false;onBack()}.onFailure{shiftActionMessage=it.message}}}){Text("В корзину")}},dismissButton={TextButton(onClick={showShiftDelete=false}){Text("Отмена")}})
     if(showTimeEdit) EditShiftTimeDialog(shift=shift,onDismiss={showTimeEdit=false},onSave={start,end->scope.launch{runCatching{repo.updateClosedShiftTimes(shift.id,start,end)}.onSuccess{shiftActionMessage="✓ Время смены изменено";showTimeEdit=false}.onFailure{shiftActionMessage=it.message}}})
 }
@@ -2398,7 +2387,7 @@ private fun shiftStatusLabel(status: ShiftStatus): String = when (status) { Shif
 private fun routeTypeLabel(type: RouteType): String = when (type) { RouteType.OT -> "OT"; RouteType.REGION -> "Region"; RouteType.EXPRESS -> "Express" }
 
 @Composable
-private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
     val context = LocalContext.current
     val settings = remember { AppSettings(context) }
     val rawRows by repo.dao.observeCustomerOrders().collectAsState(initial = emptyList())
@@ -2411,7 +2400,7 @@ private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, o
     var editingOrder by remember { mutableStateOf<CustomerOrderRow?>(null) }
     var deleteOrder by remember { mutableStateOf<CustomerOrderRow?>(null) }
     var editMessage by remember { mutableStateOf<String?>(null) }
-    var showDeveloperRequired by remember { mutableStateOf(false) }
+    val authorize = rememberDeveloperAccess(developerUnlocked, onDeveloperUnlocked)
     val byDate = rows.groupBy { it.routeDate }.toSortedMap(compareByDescending { it })
 
     LazyColumn(
@@ -2441,7 +2430,7 @@ private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, o
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Пакеты ${bagLabel(row.packages)} · чаевые ${formatKc(row.tipHellers)}", modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 TextButton(onClick = { editingOrder = row }) { Text("Изменить") }
-                                TextButton(onClick = { if(developerUnlocked) deleteOrder=row else showDeveloperRequired=true }, colors=ButtonDefaults.textButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
+                                TextButton(onClick = { authorize("Удаление клиента") { deleteOrder = row } }, colors=ButtonDefaults.textButtonColors(contentColor=if(developerUnlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
                             }
                         }
                     }
@@ -2452,9 +2441,6 @@ private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, o
         editMessage?.let { item { Text(it, color = if (it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) } }
     }
 
-    if (showDeveloperRequired) {
-        DeveloperRequiredDialog(onDismiss = { showDeveloperRequired = false }, onGo = { showDeveloperRequired = false; onRequireDeveloper() })
-    }
 
     editingOrder?.let { row ->
         EditCustomerDialog(
@@ -2645,10 +2631,8 @@ private fun BackupsScreen(onBack: () -> Unit) {
 @Composable
 private fun DeveloperModeScreen(unlocked: Boolean, onUnlockedChange: (Boolean)->Unit, onBack: () -> Unit) {
     val context = LocalContext.current
-    val pinManager = remember { PinManager(context) }
+    val authorize = rememberDeveloperAccess(unlocked, { onUnlockedChange(true) })
     val featureStore = remember { KurierXFeatureStore(context) }
-    var pin by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
     var message by remember { mutableStateOf<String?>(null) }
     var baselineInput by remember { mutableStateOf(featureStore.orderBaseline?.toString().orEmpty()) }
     var regionWeekday by remember { mutableStateOf((featureStore.regionWeekdayHellers / 100.0).toString()) }
@@ -2656,28 +2640,18 @@ private fun DeveloperModeScreen(unlocked: Boolean, onUnlockedChange: (Boolean)->
     var regionWeekend by remember { mutableStateOf((featureStore.regionWeekendHellers / 100.0).toString()) }
     var onTimeWeekend by remember { mutableStateOf((featureStore.onTimeWeekendHellers / 100.0).toString()) }
     var githubApi by remember { mutableStateOf(featureStore.githubReleaseApiUrl) }
-    val activity = context as? FragmentActivity
 
     LazyColumn(Modifier.fillMaxSize().padding(horizontal=16.dp), contentPadding=PaddingValues(top=14.dp,bottom=24.dp), verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { AppBackHeader("Расширенный режим", "PIN + биометрия для опасных операций", onBack) }
+        item { AppBackHeader("Расширенный режим", "Вход по PIN или биометрии", onBack) }
         item {
             ElevatedCard(Modifier.fillMaxWidth(), shape=RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text(if(unlocked) "✓ Режим разблокирован" else "Режим заблокирован", fontWeight=FontWeight.Bold, color=if(unlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary)
-                    if (!pinManager.hasPin()) {
-                        Text("Сначала задай резервный 6-значный PIN.", color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedTextField(pin,{pin=it.filter(Char::isDigit).take(6)},label={Text("Новый PIN")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                        OutlinedTextField(confirm,{confirm=it.filter(Char::isDigit).take(6)},label={Text("Повтори PIN")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                        Button(onClick={ runCatching { require(pin==confirm){"PIN не совпадают"}; pinManager.setPin(pin); message="✓ PIN установлен"; pin=""; confirm="" }.onFailure{message=it.message} }, modifier=Modifier.fillMaxWidth()) { Text("Установить PIN") }
-                    } else if (!unlocked) {
-                        OutlinedTextField(pin,{pin=it.filter(Char::isDigit).take(6)},label={Text("PIN")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                        Button(onClick={ if(pinManager.verify(pin)){onUnlockedChange(true);message="✓ Расширенный режим открыт"} else message="Неверный PIN" },modifier=Modifier.fillMaxWidth()){Text("Войти по PIN")}
-                        if (activity != null && BiometricGate.canAuthenticate(activity)) {
-                            OutlinedButton(onClick={ BiometricGate.authenticate(activity){ok,err-> if(ok){onUnlockedChange(true);message="✓ Биометрия подтверждена"} else if(err!=null) message=err } },modifier=Modifier.fillMaxWidth()){Text("Войти по биометрии")}
-                        }
+                    if (unlocked) {
+                        Text("После блокировки для защищённых действий снова понадобится PIN или биометрия.", color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton(onClick = { onUnlockedChange(false) }, modifier = Modifier.fillMaxWidth()) { Text("Заблокировать") }
                     } else {
-                        Text("В этой сессии разрешены диагностические и опасные действия. В финальной версии все критические редактирования будут использовать этот же шлюз.", color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        OutlinedButton(onClick={onUnlockedChange(false);pin=""},modifier=Modifier.fillMaxWidth()){Text("Заблокировать")}
+                        Button(onClick = { authorize("Расширенные настройки") {} }, modifier = Modifier.fillMaxWidth()) { Text("Разблокировать") }
                     }
                     message?.let { Text(it, color=if(it.startsWith("✓")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error) }
                 }
@@ -2687,7 +2661,7 @@ private fun DeveloperModeScreen(unlocked: Boolean, onUnlockedChange: (Boolean)->
             ElevatedCard(Modifier.fillMaxWidth(), shape=RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement=Arrangement.spacedBy(10.dp)) {
                     Text("Служебные параметры", style=MaterialTheme.typography.titleMedium, fontWeight=FontWeight.Bold)
-                    Text("Изменение доступно только после разблокировки Developer Mode.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Для изменения нужен расширенный режим.", style=MaterialTheme.typography.bodySmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(baselineInput,{baselineInput=it.filter(Char::isDigit).take(9)},label={Text("Точка отсчёта заказов")},singleLine=true,enabled=unlocked,modifier=Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Button(enabled=unlocked && baselineInput.toIntOrNull()!=null,onClick={featureStore.developerSetOrderBaseline(baselineInput.toInt());message="✓ Точка отсчёта сохранена"},modifier=Modifier.weight(1f)){Text("Сохранить")}
@@ -3020,9 +2994,10 @@ private fun MileageInputDialog(
 }
 
 @Composable
-private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onRequireDeveloper: () -> Unit) {
+private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
     val context = LocalContext.current
     val store = remember { KurierXFeatureStore(context) }
+    val authorize = rememberDeveloperAccess(developerUnlocked, onDeveloperUnlocked)
     val routes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
     var selected by remember { mutableStateOf<RouteEntity?>(null) }
     var input by remember { mutableStateOf("") }
@@ -3046,13 +3021,14 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
                     Text("${formatDate(route.routeDate)} · ${warehouseLabel(route.warehouse)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedButton(
                         onClick = {
-                            if (km == null || developerUnlocked) {
+                            val edit = {
                                 selected = route
                                 input = km?.let { "%.1f".format(Locale.US, it) }.orEmpty()
-                            } else onRequireDeveloper()
+                            }
+                            if (km == null) edit() else authorize("Изменение километража", edit)
                         },
                         modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (km == null) "Добавить км" else if (developerUnlocked) "Изменить км" else "Изменение только через Developer Mode") }
+                    ) { Text(if (km == null) "Добавить км" else "Изменить км") }
                 }
             }
         }

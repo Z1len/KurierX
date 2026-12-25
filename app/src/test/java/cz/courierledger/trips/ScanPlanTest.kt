@@ -1,0 +1,55 @@
+package cz.courierledger.trips
+
+import cz.courierledger.db.RouteType
+import cz.courierledger.db.TripDraft
+import cz.courierledger.db.Warehouse
+import org.junit.Assert.*
+import org.junit.Test
+
+class ScanPlanTest {
+    private val one = Stop("Testovací 8", 3, firstName = "Jan", lastName = "Test",
+        suggestedTip = 1500L, window = "06:00 – 07:00", floor = "3")
+    private val two = one.copy(firstName = "Eva", bags = UNKNOWN_BAGS, floor = "7", suggestedTip = 0L)
+    private val three = Stop("Pokusná 11", 0)
+    private val orders = listOf(one, two, three)
+    private val plan = ScanPlan(42L, "ongoing", RouteType.REGION, Warehouse.LIBOC, 18, orders, 44)
+
+    @Test fun moveWholeOrdersEvenWhenTheirAddressMatches() {
+        val result = orders.moveOrder(1, 0)
+        assertSame(two, result[0])
+        assertSame(one, result[1])
+        assertEquals(orders, result.moveOrder(1, 0))
+        assertEquals(orders.map { it.address }, result.map { it.address })
+        assertEquals(listOf(UNKNOWN_BAGS, 3, 0), result.map { it.bags })
+        assertEquals(listOf(0L, 1500L, null), result.map { it.suggestedTip })
+        assertEquals(orders, listOf(one, two, three))
+    }
+
+    @Test fun moveToAnyPositionMaintainsRelativeOrderAndTheExactCount() {
+        val customers = (0 until 50).map { one.copy(lastName = "Test $it") }
+        for (start in customers.indices) for (end in customers.indices) {
+            val moved = customers.moveOrder(start, end)
+            assertEquals(50, moved.size)
+            assertSame(customers[start], moved[end])
+            assertEquals(customers, moved.moveOrder(end, start))
+        }
+        assertSame(customers, customers.moveOrder(-1, 0))
+        assertSame(customers, customers.moveOrder(0, 50))
+    }
+
+    @Test fun draftOwnsItsShiftAndCannotReplaceAnActiveTrip() {
+        val draft = TripDraft(42L, "ongoing", RouteType.REGION, Warehouse.LIBOC, 18, 0L, "[]")
+        assertTrue(plan.canSaveOver(null))
+        assertTrue(plan.canSaveOver(draft))
+        assertFalse(plan.canSaveOver(draft.copy(shiftId = 41L)))
+        assertFalse(plan.canSaveOver(draft.copy(token = "another")))
+        assertFalse(plan.canSaveOver(draft.copy(startedAt = 123456789L)))
+    }
+
+    @Test fun temporarilyShorterPlanDuringEditingCannotTruncateScannedRows() {
+        assertEquals(18, plan.expected)
+        assertEquals(3, plan.copy(count = 0).expected)
+        assertEquals(3, plan.copy(count = 1).expected)
+        assertEquals(3, plan.copy(count = 3).expected)
+    }
+}

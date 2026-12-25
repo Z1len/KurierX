@@ -82,6 +82,7 @@ interface CourierDao {
         WHERE r.routeDate=:date AND o.deletedAt IS NULL AND r.deletedAt IS NULL AND s.deletedAt IS NULL""")
     suspend fun dayOrders(date: String): List<OrderEntity>
     @Insert suspend fun insertDraft(row: TripDraft)
+    @Update suspend fun updateDraft(row: TripDraft): Int
     @Query("DELETE FROM trip_drafts WHERE shiftId = :shiftId AND token = :token")
     suspend fun clearDraft(shiftId: Long, token: String): Int
 

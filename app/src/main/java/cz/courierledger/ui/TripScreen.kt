@@ -29,11 +29,19 @@ import cz.courierledger.domain.CourierRepository
 import cz.courierledger.domain.Money
 import cz.courierledger.trips.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 import java.math.BigDecimal
 
-internal class TripInput(defaultWarehouse: Warehouse, draft: TripDraft?) {
+internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDraft?) {
     val token = draft?.token
-    var remainingKm by mutableStateOf<Int?>(null)
+    private val departed = draft != null && !draft.preparing
+    var planToken by mutableStateOf(draft?.token ?: UUID.randomUUID().toString())
+        private set
+    private val writes = Mutex()
+    var editClients by mutableStateOf(false)
+    var remainingKm by mutableStateOf(draft?.let(TripStore::remainingKm))
     var count by mutableStateOf(draft?.expected?.toString().orEmpty())
     var type by mutableStateOf(draft?.routeType ?: RouteType.OT)
     var warehouse by mutableStateOf(draft?.warehouse ?: defaultWarehouse)
@@ -42,6 +50,34 @@ internal class TripInput(defaultWarehouse: Warehouse, draft: TripDraft?) {
     var persistenceError by mutableStateOf(false)
     var inList by mutableStateOf(draft != null)
     var selected by mutableIntStateOf(draft?.let(TripStore::selected) ?: 0)
+
+    fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
+        count.toIntOrNull() ?: 0, rows, remainingKm)
+
+    suspend fun persist(store: TripStore, plan: ScanPlan) = writes.withLock {
+        if (plan.token == planToken) store.savePlan(plan)
+    }
+
+    suspend fun discardPlan(store: TripStore, shiftId: Long) = writes.withLock {
+        store.discardPlan(shiftId, planToken)
+        // Invalidate queued snapshots before resetting the form.
+        planToken = UUID.randomUUID().toString()
+        rows = emptyList()
+        count = ""
+        remainingKm = null
+        type = RouteType.OT
+        warehouse = defaultWarehouse
+        inList = false
+        selected = 0
+        history = false
+        editClients = false
+        persistenceError = false
+    }
+
+    fun moveStop(from: Int, to: Int) {
+        if (history || departed) return
+        rows = rows.moveOrder(from, to)
+    }
 }
 
 @Composable
@@ -95,11 +131,15 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
         error = null
         filter = 0
     })
-    if (shift != null && inList && !history && !scanning && rows.size == expected && expected > 0) {
+    val showBoard = inList && !history && !scanning && rows.size == expected && expected > 0
+    if (shift != null && draft == null && !showBoard && rows.isNotEmpty()) {
+        cz.courierledger.addresses.PrepareRouteMap(listOf(Warehouses.addresses.getValue(input.warehouse)) + rows.map { it.address })
+    }
+    if (shift != null && showBoard) {
         RouteBoard(input, draft != null, routeNo, error, saving, onFuel, onHome,
             onEdit = { editing = it },
             onPlan = { input.inList = false },
-            onStart = { save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows) } },
+            onStart = { save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows,input.planToken) } },
             onDiscard = { confirmDiscard = true },
             hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)))
     } else Column(Modifier.fillMaxSize()) {
@@ -120,7 +160,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
             }
         } else {
             if (input.persistenceError) item {
-                Text("Не удалось сохранить сверку на телефоне. Не закрывай приложение до подтверждения.", color = MaterialTheme.colorScheme.error)
+                Text("Не удалось сохранить трассу на телефоне. Не закрывай приложение до подтверждения.", color = MaterialTheme.colorScheme.error)
             }
             if (!inList) {
                 item {
@@ -268,6 +308,9 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                                 if (stop.fullName.isNotBlank()) Text(stop.fullName, fontSize = 13.sp)
                                 if (stop.window.isNotBlank()) Text(stop.window,fontSize = 12.sp)
                             }
+                            if (draft == null && !scanning && !saving && rows.size > 1 && filter == 0) {
+                                OrderMoves(input, index)
+                            }
                             if (history) Text(when {
                                 stop.cancelled -> "Отмена"
                                 stop.tip == null -> "Проверить"
@@ -280,7 +323,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     if (history && rows.any { it.cancelled }) Text("Исключено отменённых заказов  ·  ${rows.count { it.cancelled }}")
                     if (progress != expected) Text("Проверь список. Сейчас $progress из $expected.", color = MaterialTheme.colorScheme.tertiary)
                     if (draft == null) Button(onClick = {
-                        save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows) }
+                        save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows,input.planToken) }
                     }, enabled = !saving && progress == expected, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                         Text("Начать трассу")
                     }

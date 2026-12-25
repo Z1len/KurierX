@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import cz.courierledger.fuel.Geo
+import cz.courierledger.fuel.FinderCache
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -37,8 +38,10 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlin.math.*
 
-private data class Tile(val z: Int, val x: Int, val y: Int)
 private object Streets {
+    // At most 48 decoded 256px tiles (12 MiB) across both screens.
+    private val decoded = FinderCache<Tile,ImageBitmap>(48, 10 * 60_000L)
+    fun peek(t: Tile): ImageBitmap? = decoded[t]
     private val slots = Semaphore(3)
     private var client: OkHttpClient? = null
     @Synchronized private fun client(context: Context) = client ?: OkHttpClient.Builder()
@@ -47,12 +50,21 @@ private object Streets {
     suspend fun load(context: Context, t: Tile): ImageBitmap? = withContext(Dispatchers.IO) {
         slots.withPermit {
             ensureActive()
+            peek(t)?.let { return@withPermit it }
             try {
                 val req = Request.Builder().url("https://tile.openstreetmap.org/${t.z}/${t.x}/${t.y}.png")
-                    .header("User-Agent","KurierX/2.5.1 (cz.courierledger; https://github.com/Z1len/KurierX)").build()
-                client(context).newCall(req).execute().use { r ->
-                    if (r.isSuccessful) r.body?.byteStream()?.use { BitmapFactory.decodeStream(it)?.asImageBitmap() }
-                    else null
+                    .header("User-Agent","KurierX/2.5.3 (cz.courierledger; https://github.com/Z1len/KurierX)").build()
+                client(context).newCall(req).readForMap { r ->
+                    val bytes = r.body?.bytes() ?: return@readForMap null
+                    val image = BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap()
+                    if (image != null && image.width == 256 && image.height == 256 &&
+                        !r.cacheControl.noStore && !r.cacheControl.noCache) {
+                        val age = (System.currentTimeMillis() - r.receivedResponseAtMillis).coerceAtLeast(0L)
+                        val maxAge = r.cacheControl.maxAgeSeconds
+                        val ttl = if (maxAge >= 0) 1000L * maxAge - age else 5 * 60_000L
+                        decoded.put(t,image,ttl)
+                    }
+                    image
                 }
             } catch (_: java.io.IOException) { null }
         }
@@ -108,7 +120,7 @@ private fun MapPanel(dots: List<MapDot>, line: List<Geo>, modifier: Modifier, on
     val tile = density * 256.0
     val markers = dots.map { it.point }
     val path = remember(line) { line.map { it.world() } }
-    val images = remember { mutableStateMapOf<Tile,ImageBitmap>() }
+    val images = remember(online) { mutableStateMapOf<Tile,ImageBitmap>() }
     val handlePlace by rememberUpdatedState(onPlace)
     val hit by rememberUpdatedState(onDot)
     BoxWithConstraints(modifier.background(Color(0xff181f28))) {
@@ -127,27 +139,26 @@ private fun MapPanel(dots: List<MapDot>, line: List<Geo>, modifier: Modifier, on
         val tilePx = scale/n
         val tl = view.at(-w/2.0,-h/2.0,tile)
         val br = view.at(w/2.0,h/2.0,tile)
-        val visible = buildSet {
-            for (x in floor(tl.x*n).toInt().coerceAtLeast(0)..floor(br.x*n).toInt().coerceAtMost(n-1))
-                for (y in floor(tl.y*n).toInt().coerceAtLeast(0)..floor(br.y*n).toInt().coerceAtMost(n-1))
-                    add(Tile(z,x,y))
-        }
-        var failed by remember { mutableStateOf(false) }
+        val visible = remember(z,tl,br) { visibleTiles(z,tl,br) }
+        val errors = remember(online) { mutableStateMapOf<Tile,Boolean>() }
         var retry by remember { mutableIntStateOf(0) }
-        LaunchedEffect(visible,online,retry) {
-            failed = false
-            if (!online) { images.clear(); return@LaunchedEffect }
-            delay(140)
-            images.keys.toList().filterNot { it in visible }.forEach { images.remove(it) }
-            coroutineScope {
-                visible.filterNot { images.containsKey(it) }.forEach { key ->
-                    launch {
-                        val image = Streets.load(context,key)
-                        if (image != null) images[key] = image else failed = true
-                    }
+        if (online) visible.forEach { t ->
+            // Preserve work for the part of the viewport which remains visible while panning.
+            key(t) {
+                DisposableEffect(t) {
+                    onDispose { images.remove(t); errors.remove(t) }
+                }
+                LaunchedEffect(t,retry) {
+                    if (images.containsKey(t)) return@LaunchedEffect
+                    errors.remove(t)
+                    // Debounce gestures only. Initial display and immediate cache hits never sleep.
+                    if (overrideView != null && Streets.peek(t) == null) delay(80)
+                    val image = Streets.peek(t) ?: Streets.load(context,t)
+                    if (image != null) images[t] = image else errors[t] = true
                 }
             }
         }
+        val failed = errors.isNotEmpty()
         val gestures = if (full) Modifier.pointerInput(w,h) {
             detectTransformGestures { focus,pan,zoom,_ ->
                 overrideView = currentView.move(pan.x.toDouble(),pan.y.toDouble(),zoom.toDouble(),
@@ -183,11 +194,15 @@ private fun MapPanel(dots: List<MapDot>, line: List<Geo>, modifier: Modifier, on
                 else if (!full) toggle()
             })
         }) {
-            for(t in visible) {
-                val img = images[t] ?: continue
+            if (online) for(t in visible) {
+                val exact = images[t] ?: Streets.peek(t)
+                // During zoom use the corresponding quarter of an already cached parent.
+                val img = exact ?: Streets.peek(t.parent()) ?: continue
+                val side = if (exact == null) 128 else 256
+                val source = if (exact == null) IntOffset((t.x % 2)*128,(t.y % 2)*128) else IntOffset.Zero
                 val x = ((t.x-tl.x*n)*tilePx).roundToInt()
                 val y = ((t.y-tl.y*n)*tilePx).roundToInt()
-                drawImage(img,dstOffset=IntOffset(x,y),dstSize=IntSize(ceil(tilePx).toInt()+1,ceil(tilePx).toInt()+1),colorFilter=night)
+                drawImage(img,srcOffset=source,srcSize=if(exact==null) IntSize(side,side) else IntSize(img.width,img.height),dstOffset=IntOffset(x,y),dstSize=IntSize(ceil(tilePx).toInt()+1,ceil(tilePx).toInt()+1),colorFilter=night)
             }
             if (path.size > 1) {
                 val road = Path()

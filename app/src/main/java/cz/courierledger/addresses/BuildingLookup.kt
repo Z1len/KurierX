@@ -11,7 +11,9 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import cz.courierledger.fuel.FinderCache
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** OSM address nodes and their building footprints are usually separate objects in CZ. */
 internal data class Footprint(val kind: Flag, val outline: List<Geo>) {
@@ -40,30 +42,36 @@ internal fun fromRuian(point: Geo, use: Int, lift: Int): BuildingResult? {
 
 /** Short-lived memory cache for changing tabs. No route history is written to storage. */
 internal class BuildingLookup {
-    private val cache = ConcurrentHashMap<String, BuildingResult>()
+    private val cache = FinderCache<String, BuildingResult>(256, 30 * 60_000L)
+    private val resolving = Semaphore(4)
     private val api = Mutex()
     private var next = 0L
 
+    fun peek(address: String): BuildingResult? = cache[address] ?: Finder.cachedAddress(address)?.let {
+        BuildingResult(it, AddressHints.inText(address))
+    }
+
+    suspend fun prepare(context: Context, address: String): BuildingResult = resolving.withPermit {
+        peek(address)?.let { return@withPermit it }
+        val point = try {
+            withContext(Dispatchers.IO) {
+                Finder(context.applicationContext).resolve(address)
+            }
+        } catch (e: CancellationException) { throw e }
+          catch (_: Exception) { null }
+        BuildingResult(point, AddressHints.inText(address), point == null)
+    }
+
     suspend fun lookup(context: Context, addresses: List<String>, onResult: (String, BuildingResult) -> Unit) {
-        if (cache.size > 200) cache.clear()
-        val finder = Finder(context.applicationContext)
         val pending = mutableMapOf<String, Geo>()
-        for (chunk in addresses.distinct().chunked(3)) {
-            currentCoroutineContext().ensureActive()
-            coroutineScope {
-                chunk.map { address ->
-                    async(Dispatchers.IO) {
-                        val cached = cache[address]
-                        if (cached != null) return@async address to cached
-                        val point = try { finder.resolve(address) }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { null }
-                        address to BuildingResult(point, AddressHints.inText(address), point == null)
-                    }
-                }.awaitAll()
-            }.forEach { (address, value) ->
-                onResult(address, value)
-                if (value.point != null && !cache.containsKey(address) && value.type == null)
+        // A slow street must not hold back the rest of the map. Publish each position
+        // on the caller's dispatcher, before the optional building requests.
+        coroutineScope {
+            for (address in addresses.distinct()) launch {
+                val value = prepare(context,address)
+                ensureActive()
+                onResult(address,value)
+                if (value.point != null && value.type == null && cache[address] == null)
                     pending[address] = value.point
             }
         }
@@ -77,7 +85,7 @@ internal class BuildingLookup {
               catch (_: Exception) { emptyMap() }
             for ((address, result) in found) {
                 pending.remove(address)
-                cache[address] = result
+                cache.put(address, result)
                 onResult(address, result)
             }
         }
@@ -93,7 +101,7 @@ internal class BuildingLookup {
               catch (_: Exception) { null }
             for ((address, point) in chunk) {
                 val result = BuildingResult(point, received?.get(address), received == null)
-                if (received != null) cache[address] = result
+                if (received != null) cache.put(address, result)
                 onResult(address, result)
             }
         }
@@ -141,7 +149,7 @@ internal class BuildingLookup {
         conn.requestMethod = "POST"
         conn.doOutput = true
         conn.setRequestProperty("Content-Type","application/x-www-form-urlencoded")
-        conn.setRequestProperty("User-Agent","KurierX/2.5.1 (Android; github.com/Z1len/KurierX)")
+        conn.setRequestProperty("User-Agent","KurierX/2.5.3 (Android; github.com/Z1len/KurierX)")
         try {
             conn.outputStream.use { it.write(body.toByteArray()) }
             check(conn.responseCode == 200)

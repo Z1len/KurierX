@@ -18,6 +18,13 @@ import cz.courierledger.fuel.Warehouses
 import cz.courierledger.ocr.OcrEngine
 import cz.courierledger.trips.*
 import java.io.File
+import androidx.room.Room
+import cz.courierledger.db.AppDatabase
+import cz.courierledger.db.ShiftEntity
+import cz.courierledger.db.ShiftStatus
+import cz.courierledger.security.PinManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * CI only. No Firebase credentials, no account, no customer database.
@@ -60,8 +67,75 @@ class RouteGallery : ComponentActivity() {
         }
     }
 
+    private suspend fun draftFixture(stops: List<Stop>) = withContext(Dispatchers.IO) {
+        val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+        try {
+            val dao = db.courierDao()
+            val store = TripStore(db)
+            val date = "2026-01-08"
+            val shift = dao.insertShift(ShiftEntity(date=date, plannedRings=3, status=ShiftStatus.ACTIVE))
+            val fresh = TripInput(Warehouse.LIBOC,null).apply {
+                count = stops.size.toString()
+                rows = stops.take(3)
+                remainingKm = 44
+            }
+            fresh.persist(store, fresh.snapshot(shift))
+            val saved = checkNotNull(dao.draft(shift))
+            check(saved.preparing && saved.expected == stops.size)
+            val resumed = TripInput(Warehouse.CHRASTANY,saved)
+            check(resumed.rows == stops.take(3) && resumed.remainingKm == 44 && resumed.warehouse == Warehouse.LIBOC)
+            check(dao.dayOrders(date).isEmpty())
+            resumed.rows = stops
+            resumed.moveStop(0,1)
+            val plan = resumed.snapshot(shift)
+            resumed.persist(store,plan)
+            val all = TripStore.decode(checkNotNull(dao.draft(shift)))
+            check(all[1] == stops[0] && all[0] == stops[1] && all.drop(2) == stops.drop(2))
+            resumed.discardPlan(store, shift)
+            resumed.persist(store,plan)
+            check(dao.draft(shift) == null)
+            val replacement = fresh.snapshot(shift).copy(rows=stops)
+            fresh.persist(store,replacement)
+            store.start(shift, fresh.type, fresh.warehouse, stops.size, stops, fresh.planToken)
+            fresh.persist(store,replacement)
+            val active = checkNotNull(dao.draft(shift))
+            check(!active.preparing && TripStore.decode(active) == stops)
+            check(dao.dayOrders(date).isEmpty())
+            store.discard(active)
+            check(dao.draft(shift) == null)
+            // Use an isolated preferences namespace for an activated courier.
+            val addressStore = AddressStore.get(applicationContext,"gallery-user")
+            check(addressStore.mapsAllowed.value && addressStore.enabled.value)
+            addressStore.allowReads(false)
+            addressStore.allowMaps(false)
+            AddressStore.get(applicationContext,null)
+            val reopened = AddressStore.get(applicationContext,"gallery-user")
+            check(!reopened.mapsAllowed.value && !reopened.enabled.value)
+        } finally { db.close() }
+    }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val fixturePin = intent.getStringExtra("fixturePin")
+        if (fixturePin != null) {
+            // Only available on a fresh synthetic debug emulator.
+            val pin = PinManager(applicationContext)
+            check(!pin.hasPin())
+            pin.setPin(fixturePin)
+            setContent {
+                MaterialTheme(colorScheme=AppDarkColors) {
+                    var unlocked by remember { mutableStateOf(false) }
+                    var confirmed by remember { mutableStateOf(false) }
+                    val authorize = rememberDeveloperAccess(unlocked, { unlocked = true })
+                    Text(if (confirmed) "Synthetic confirmation" else "Synthetic shift")
+                    LaunchedEffect(Unit) { authorize("Удаление смены") { confirmed = true } }
+                    LaunchedEffect(confirmed,unlocked) {
+                        if (confirmed && unlocked) File(filesDir,"pin-fixture").writeText("same-screen")
+                    }
+                }
+            }
+            return
+        }
         val stops = listOf("K metru 2","Hábova 7","Sluneční náměstí 12","Petržílkova 18",
             "K Hájům 4","K Hájům 4","Plzeňská 26","Radlická 3").mapIndexed { i,name ->
             Stop(name, listOf(3,6,5,9,7,4,6,3)[i], firstName="Test", lastName="№ ${i+1}",
@@ -78,7 +152,7 @@ class RouteGallery : ComponentActivity() {
         val input = TripInput(Warehouse.CHRASTANY,null).apply { rows=stops;count=rows.size.toString();selected=3 }
         setContent {
             LaunchedEffect(Unit) {
-                val report = runCatching { cameraFixture() }.getOrElse { it.stackTraceToString() }
+                val report = runCatching { draftFixture(stops); cameraFixture() }.getOrElse { it.stackTraceToString() }
                 val tmp = File(filesDir, "fixture.tmp")
                 tmp.writeText(report)
                 check(tmp.renameTo(File(filesDir, "fixture.txt")))

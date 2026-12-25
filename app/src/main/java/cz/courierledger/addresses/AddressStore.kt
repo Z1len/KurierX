@@ -47,17 +47,14 @@ internal class AddressStore private constructor(context: Context, private val ui
     val buildings = BuildingLookup()
     val version = MutableStateFlow(0)
     val online = uid != null
-    val enabled = MutableStateFlow(online && prefs.getBoolean("readShared", false))
+    val enabled = MutableStateFlow(online && prefs.getBoolean("readShared", true))
     val reports = MutableStateFlow<Map<String, Reports>>(emptyMap())
     private val lock = Mutex()
     private val reading = Semaphore(4)
-    val mapsAllowed = MutableStateFlow(prefs.getBoolean("routeMaps", false))
-    val consentAsked = MutableStateFlow(prefs.contains("routeMaps"))
-    val previouslyShared get() = prefs.getBoolean("readShared", online)
+    val mapsAllowed = MutableStateFlow(prefs.getBoolean("routeMaps", true))
 
     fun allowMaps(allow: Boolean) {
         prefs.edit().putBoolean("routeMaps", allow).apply()
-        consentAsked.value = true
         mapsAllowed.value = allow
     }
 

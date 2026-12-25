@@ -86,6 +86,10 @@ class MainViewModel(private val repo: CourierRepository) : ViewModel() {
         }
         if (draft == null || draft.shiftId != shiftId)
             return preparing ?: TripInput(warehouse, null).also { preparing = it }
+        if (draft.startedAt == 0L) {
+            return preparing?.takeIf { it.planToken == draft.token }
+                ?: TripInput(warehouse, draft).also { preparing = it }
+        }
         preparing = null
         return reviewing?.takeIf { it.first == draft.token }?.second
             ?: TripInput(warehouse, draft).also { reviewing = draft.token to it }

@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import cz.courierledger.addresses.AddressStore
+import cz.courierledger.addresses.currentUid
 import cz.courierledger.fuel.Finder
 import cz.courierledger.settings.AppSettings
 import cz.courierledger.settings.MapProvider
@@ -83,7 +85,10 @@ private fun FinderContent(
     var result by remember { mutableStateOf<Finder.Results?>(null) }
     var provider by remember { mutableStateOf(AppSettings(context).mapProvider) }
     var edit by remember { mutableStateOf(false) }
-    var consent by remember { mutableStateOf(false) }
+    val uid = currentUid()
+    val addressStore = remember(context, uid) { AddressStore.get(context, uid) }
+    val routeMaps by addressStore.mapsAllowed.collectAsState()
+    var preview by remember { mutableStateOf<Finder.Results?>(null) }
     var filters by remember { mutableStateOf(false) }
     var otherStations by remember { mutableStateOf(false) }
     var maxKm by remember { mutableStateOf<Int?>(null) }
@@ -96,11 +101,18 @@ private fun FinderContent(
         FuelMode.RUN -> if (returnToDepot) stops + depot else stops
     }
     fun reset() {
+        preview = null
         result = null
         error = null
         selectedId = null
         otherStations = false
         expanded = false
+    }
+    fun stopSearch() {
+        task?.cancel()
+        task = null
+        busy = false
+        reset()
     }
     fun runSearch() {
         if (busy) return
@@ -114,11 +126,21 @@ private fun FinderContent(
                     if (euro) add("EuroOil")
                     if (robin) add("RobinOil")
                 }
-                result = finder.search(point, waypoints, brands)
+                result = finder.search(point, waypoints, brands) { nearby ->
+                    withContext(Dispatchers.Main.immediate) { preview = nearby }
+                }
+                selectedId = null
+                expanded = false
             } catch (e: CancellationException) { throw e }
               catch (e: IllegalStateException) { error = e.message ?: "Проверь адреса и доступ к сети." }
               catch (_: Exception) { error = "Не удалось выполнить поиск. Проверь точку старта и интернет." }
-            finally { busy = false }
+            finally {
+                // A cancelled IO request may finish after a new search has started.
+                if (isActive) {
+                    preview = null
+                    busy = false
+                }
+            }
         }
     }
     val fine = Manifest.permission.ACCESS_FINE_LOCATION
@@ -131,13 +153,6 @@ private fun FinderContent(
         if (origin.isBlank() && listOf(fine, coarse).none { ContextCompat.checkSelfPermission(context,it) == PackageManager.PERMISSION_GRANTED })
             request.launch(arrayOf(fine,coarse)) else runSearch()
     }
-    if (consent) AlertDialog(
-        onDismissRequest = { consent = false },
-        title = { Text("Рассчитать заезд по кольцу?") },
-        text = { Text("Точек после старта · ${waypoints.size}. Адреса получит системный геокодер. Координаты старта, остановок и АЗС получит OSRM, область карты — OpenStreetMap. Имена, карго и чаевые не передаются. Можно выбрать только ближайшую АЗС в режиме «Рядом».") },
-        confirmButton = { TextButton(onClick = { consent = false; locateAndSearch() }) { Text("Разрешить и найти") } },
-        dismissButton = { TextButton(onClick = { consent = false }) { Text("Отмена") } }
-    )
     if (edit) {
         var fields by remember { mutableStateOf(waypoints) }
         AlertDialog(
@@ -168,7 +183,7 @@ private fun FinderContent(
         )
     }
 
-    val found = result
+    val found = result ?: preview
     val inRange = found?.items.orEmpty().filter { row -> maxKm?.let { row.distance <= it * 1000.0 } ?: true }
     val visible = inRange.take(12)
     val picked = visible.firstOrNull { it.station.id == selectedId } ?: visible.firstOrNull()
@@ -194,7 +209,7 @@ private fun FinderContent(
         otherStations = false
         scope.launch { list.animateScrollToItem(0) }
     }
-    LaunchedEffect(found) { if (found != null) list.scrollToItem(0) }
+    LaunchedEffect(found != null) { if (found != null) list.scrollToItem(0) }
 
     LazyColumn(
         Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
@@ -303,9 +318,16 @@ private fun FinderContent(
                         }
                     }
                 }
-                Button(onClick = {
-                    if (mode == FuelMode.RUN) consent = true else locateAndSearch()
-                }, enabled = !busy && (euro || robin) && waypoints.none { it.isBlank() },
+                if (mode == FuelMode.RUN) {
+                    if (!routeMaps) Text("Карты трассы выключены. Нажатие разрешит онлайн-поиск только для этого запроса.",
+                        style = MaterialTheme.typography.bodySmall, color = accent)
+                    Text("При поиске системный геокодер получит адреса, OSRM — координаты старта, остановок и АЗС. Карта OpenStreetMap. Имена и карго не передаются.",
+                        style = MaterialTheme.typography.bodySmall, color = muted)
+                } else {
+                    Text("Для GPS оставь старт пустым. Адреса обрабатывает системный геокодер, координаты — OSRM. Карта OpenStreetMap.",
+                        style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+                Button(onClick = { locateAndSearch() }, enabled = !busy && (euro || robin) && waypoints.none { it.isBlank() },
                     shape = shape, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                     Icon(Icons.Rounded.LocalGasStation, null)
                     Spacer(Modifier.width(8.dp))
@@ -319,15 +341,25 @@ private fun FinderContent(
                 if (!euro && !robin) Text("Выбери хотя бы одну сеть АЗС", color = accent)
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    TextButton(onClick = { task?.cancel() }) { Text("Остановить поиск") }
+                    TextButton(onClick = { stopSearch() }) { Text("Остановить поиск") }
                 }
-                Text("Для GPS оставь старт пустым. Адреса обрабатывает системный геокодер, координаты — OSRM. Карта OpenStreetMap.",
-                    style = MaterialTheme.typography.bodySmall, color = muted)
                 if (filters && found != null) TextButton(onClick = { filters = false }) { Text("К результатам") }
             }
         }
         error?.let { reason -> item { Text(reason, color = MaterialTheme.colorScheme.error) } }
-        if (found != null) {
+        if (busy && found != null) {
+            item {
+                Text(if (mode == FuelMode.NEAR) "Считаю расстояния по дорогам…" else "Ищу заезд по маршруту…",
+                    fontWeight = FontWeight.Bold)
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+                Text("Пока показаны ближайшие АЗС по прямой.", color = muted, fontSize = 13.sp)
+            }
+            if (picked != null) item(key = "fuel-map") {
+                FuelMap(found, visible, picked, expanded, { expanded = it }, ::choose)
+                StationRow(picked, true, detour = false)
+            }
+            item { TextButton(onClick = { stopSearch() }) { Text("Остановить поиск") } }
+        } else if (found != null) {
             found.warning?.let { warning -> item { Text(warning, color = MaterialTheme.colorScheme.tertiary) } }
             if (picked == null) {
                 item {
@@ -336,7 +368,7 @@ private fun FinderContent(
                     if (maxKm != null) TextButton(onClick = { maxKm = null }) { Text("Показать без ограничения") }
                 }
             } else {
-                item {
+                item(key = "fuel-map") {
                     FuelMap(found, visible, picked, expanded, { expanded = it }, ::choose)
                 }
                 if (picked.addedSeconds != null) {
@@ -486,12 +518,12 @@ private fun FuelMap(
     val pins = listOf(selected) + rows.filterNot { it == selected }.take(2)
     val route = result.via(selected)
     val showRoad = selected.addedSeconds != null && result.warning == null
-    var shape by remember(route) { mutableStateOf<RoadShape?>(null) }
-    var routing by remember(route) { mutableStateOf(showRoad) }
-    LaunchedEffect(route) {
-        if (showRoad) {
-            // The matrix request has just finished. Keep the public routing service spaced out.
-            delay(1100L)
+    var shape by remember(route, showRoad) {
+        mutableStateOf<RoadShape?>(if (showRoad) RouteRoad.cached(route) else null)
+    }
+    var routing by remember(route, showRoad) { mutableStateOf(showRoad && shape == null) }
+    LaunchedEffect(route, showRoad) {
+        if (showRoad && shape == null) {
             shape = RouteRoad.route(route)
             routing = false
         }

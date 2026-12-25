@@ -204,7 +204,10 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     val repeats = remember(rows) { RouteCheck.repeats(rows) }
     val problems = rows.indices.filter { hints[rows[it].address]?.difficult==true }
     val same = rows.indices.filter { rows[it].key in repeats }
-    var panel by remember(input) { mutableStateOf(Panel.OVERVIEW) }
+    var directEdit by remember(input) { mutableStateOf(input.editClients) }
+    var panel by remember(input) { mutableStateOf(if (directEdit) Panel.STOPS else Panel.OVERVIEW) }
+    LaunchedEffect(panel) { if (panel == Panel.OVERVIEW) directEdit = false }
+    LaunchedEffect(input) { input.editClients = false }
     var previous by remember(input) { mutableStateOf(Panel.OVERVIEW) }
     var filter by remember(input) { mutableIntStateOf(0) }
     var detail by remember(input) { mutableIntStateOf(0) }
@@ -253,10 +256,12 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     } + listOfNotNull(start?.let {MapDot(it,"",DotType.DEPOT)},shownFix?.let { MapDot(it,"",DotType.START) })
     val points = listOfNotNull(start) + known.map { it.second } + listOfNotNull(start)
     val complete = known.size==rows.size && start!=null
-    val road by key(points,online,complete) { produceState<RoadShape?>(null) {
-        value=null
-        if(online && complete) { delay(250);value=RouteRoad.route(points) }
-    } }
+    val road by key(points,online,complete) {
+        val ready = if (online && complete) RouteRoad.cached(points) else null
+        produceState<RoadShape?>(ready) {
+            if (online && complete && ready == null) value = RouteRoad.route(points)
+        }
+    }
     val label = when {
         !online -> "Включи карту в «Ещё → Метки адресов»"
         !complete && hints.values.any { it.loading } -> "Ищем точки · ${known.size}/${rows.size}"
@@ -300,7 +305,14 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                     if(indices.isEmpty()) item { Text(if(filter==1)"Нет предупреждений по адресам" else "Совпадений нет",
                         color=muted,modifier=Modifier.padding(vertical=20.dp)) }
                     items(indices,key={it}) { i ->
-                        StopLine(i,rows[i],hints[rows[i].address] ?: RouteHint(),i in same,active && current==i){open(i)}
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.weight(1f)) {
+                                StopLine(i,rows[i],hints[rows[i].address] ?: RouteHint(),i in same,active && current==i){
+                                    if (directEdit) onEdit(i) else open(i)
+                                }
+                            }
+                            if (!active && !saving && filter == 0 && rows.size > 1) OrderMoves(input, i)
+                        }
                         HorizontalDivider(color=lineColor,modifier=Modifier.padding(start=58.dp))
                     }
                 }
@@ -354,7 +366,7 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                             TextButton(onClick={input.history=true}) { Text("На складе · Сверить") }
                             TextButton(onClick=onDiscard) { Text("Отмена трассы",color=muted,fontSize=12.sp) }
                         }
-                    } else TextButton(onClick=onPlan){Text("Изменить план и склад")}
+                    } else TextButton(onClick=onPlan,enabled=!saving){Text("Изменить план и склад")}
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     if(active) {
