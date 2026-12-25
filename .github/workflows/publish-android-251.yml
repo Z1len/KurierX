@@ -1,0 +1,84 @@
+name: Publish verified Android 2.5.1
+on:
+  push:
+    branches: [feature/kurierx-fuelfinder-android]
+    paths: ['.github/workflows/publish-android-251.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: kurierx-publish-android-251
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Z1len/KurierX' &&
+      github.event.before == '727f58c8c105a5e2aefe3f68350a8932cca5ef02' &&
+      startsWith(github.event.head_commit.message, 'Publish verified KurierX v2.5.1 for Android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Z1len/KurierX
+      SOURCE: 727f58c8c105a5e2aefe3f68350a8932cca5ef02
+      APK: KurierX-2.5.1.apk
+      DIGEST: c2b5016f90c0fef25c9761e60e1c33b6ee69c9e4022490173ac7b9b2c1b27c3b
+    steps:
+      - name: Fetch the exact tested APK and compare it with the current release
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.0
+          test "$(gh api "repos/$GH_REPO/actions/runs/51823080375" --jq .head_sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/actions/runs/51823080375" --jq .conclusion)" = success
+          gh run download 51823080375 -n KurierX-2.5.1-Android
+          echo "$DIGEST  $APK" | sha256sum --check
+          old=KurierX-2.5.0.apk
+          gh release download v2.5.0 -p "$old"
+          echo "f94675fe1fd2ef58a8c895b88e64fb87a5a8e6951f58c10fac62552059681d08  $old" | sha256sum --check
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          tools=$(dirname "$tools")
+          fingerprint() {
+            "$tools/apksigner" verify --print-certs "$1" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {print tolower($NF)}' | sort -u
+          }
+          actual=$(fingerprint "$APK")
+          previous=$(fingerprint "$old")
+          test "$actual" = 5231f1b16281b84522a7cd5531bad98879be8ffccd3eac75453db747ea195037
+          if [[ "$previous" != "$actual" ]]; then echo "::error::Previous APK certificate differs"; exit 1; fi
+          echo "Both Android signatures match"
+          "$tools/aapt" dump badging "$APK" > new.txt
+          "$tools/aapt" dump badging "$old" > old.txt
+          grep "^package: name='cz.courierledger' versionCode='20501' versionName='2.5.1'" new.txt
+          grep "^package: name='cz.courierledger'" old.txt
+          previous_code=$(awk -F"'" '/^package: / {print $4}' old.txt)
+          [[ "$previous_code" =~ ^[0-9]+$ && "$previous_code" -lt 20501 ]]
+          if grep -q '^application-debuggable' new.txt; then exit 1; fi
+      - name: Publish as latest only after checking the uploaded installer
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## KurierX 2.5.1 для Android
+
+          - **Камера.** На рабочем телефоне покажи ячейку «Zbýv. zakázek» вместе с числом под ней. После загрузки пролистай заказы. Оранжевая рамка показывает текущую карточку, зелёная — принятую. Для фокусировки коснись экрана. Проверь счётчик, имена, адреса и пакеты до старта. Чаевые до выезда остаются подсказкой до сверки истории.
+          - **Трасса.** На карте появились номера заказов, склад и предупреждения. В списке можно выбрать «Все», «Сложные» или «Совпадения». Одинаковые адреса не уменьшают оплату. Пунктир показывает схему по прямой, когда дорожного маршрута нет.
+          - **Метки.** В карточке адреса можно редактировать и снимать отметки о лифте, доме, парковке и пешем пути. Данные курьеров и личные метки имеют приоритет над автоматической проверкой здания. Отсутствие сведений о лифте не означает, что лифта нет.
+          - **Вход и парковка.** Разверни карту адреса и зажми нужное место. Добавь один или несколько маркеров. Выбери «Сохранить у себя» или «Опубликовать». Опубликованные точки доступны активированным курьерам, включившим общие метки. Имена и личные заметки не публикуются.
+          - **FuelFinder.** Сравни заезды к EuroOil и RoBiN OIL на карте, выбери станцию и открой навигатор.
+          - **Отчёты и обновления.** Статистика готовится заранее. Начиная с 2.5.1 проверка запускается при входе, а загрузку продолжает Android даже после выхода из настроек. Установку нужно подтвердить.
+
+          **Установка.** Сделай резервную копию через «Ещё». Установи KurierX-2.5.1.apk поверх 2.5.0 без удаления приложения. Если старая версия не показала предложение, открой «Ещё → Настройки → Проверить обновление» или скачай APK ниже.
+
+          Настройки карты и общих меток доступны в «Ещё → Метки адресов». Для карты используются системный геокодер, OSRM, ČÚZK (RÚIAN), Overpass и [OpenStreetMap](https://www.openstreetmap.org/copyright). Доступность данных зависит от покрытия и подключения. Камера распознаёт текст на устройстве.
+          NOTES
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.0
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" > changes.json
+          jq -e '.status=="ahead" and .behind_by==0 and .ahead_by==1 and (.files|length)==1 and all(.files[]; .filename==".github/workflows/publish-android-251.yml")' changes.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v2.5.1")] | length')" = 0
+          gh release create v2.5.1 "$APK" --draft --target "$GITHUB_SHA" --title "KurierX v2.5.1" --notes-file notes.md
+          rid=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v2.5.1" and .draft==true) | .id')
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$rid" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" --arg name "$APK" '.target_commitish==$sha and .draft and (.prerelease==false) and (.assets | length)==1 and .assets[0].name==$name and .assets[0].state=="uploaded" and .assets[0].size==73234730' draft.json >/dev/null
+          asset=$(jq -r '.assets[0].id' draft.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > verified.apk
+          echo "$DIGEST  verified.apk" | sha256sum --check
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.0
+          gh api --method PATCH "repos/$GH_REPO/releases/$rid" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
