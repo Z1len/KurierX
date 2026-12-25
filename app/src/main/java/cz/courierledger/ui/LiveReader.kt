@@ -87,10 +87,10 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
         val frame = shot.frame
         if (finished) return@Scanner Feedback("Готово", "")
         if (counter) {
-            RouteCheck.remainingKm(frame.text)?.let { input.remainingKm = it }
-            RouteCheck.warehouse(frame.text)?.let { input.warehouse = it }
-            votes.counter(shot.count)?.let {
-                input.count = it.toString()
+            votes.counter(shot.count)?.let { count ->
+                input.count = count.toString()
+                input.remainingKm = RouteCheck.remainingKm(frame.text)
+                RouteCheck.warehouse(frame.text)?.let { input.warehouse = it }
                 finished = true
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 onStop()
@@ -116,14 +116,17 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val focus = active?.let { cards[it] } ?: cards.lastOrNull()
             val complete = after.size == expected && (!history || after.all { it.tip != null || it.cancelled })
             val message = when {
+                complete && history -> "Сверка окончена. Проверь суммы и карго."
                 complete -> "Готово. Проверь имена, адреса и пакеты."
                 cards.isEmpty() -> if (history) "Покажи всю строку Dýško с суммой и адрес выше." else "Покажи имя, адрес с номером дома и строку Tašky."
                 active != null && noChange > 12 -> if (history) "Неоднозначное совпадение. Проверь вручную." else "Останови прокрутку. Дождись зелёной рамки."
-                active != null -> "Подержи кадр до зелёной рамки."
+                active != null -> "Оранжевая рамка — считываю. Дождись зелёной."
                 noChange > 15 -> "Уже считано. Прокрути дальше или вернись к пропуску."
                 else -> hint
             }
-            val current = if (focus == null) "Ищу заказы" else {
+            val current = if (focus == null) {
+                if (complete) "✓ Все $expected заказов" else "Ищу заказы"
+            } else {
                 val slot = after.indexOfFirst { it.key == focus.key && (it.fullName == focus.fullName || focus.fullName.isEmpty()) }
                 val label = when {
                     active != null -> "Считываю"
@@ -271,7 +274,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     detectTapGestures { point ->
                         tap = point
                         val sensor = preview.meteringPointFactory.createPoint(point.x,point.y)
-                        camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(sensor).build())
+                        runCatching { camera?.cameraControl?.startFocusAndMetering(FocusMeteringAction.Builder(sensor).build()) }
                     }
                 }) {
                     last?.let { shot ->
@@ -295,7 +298,8 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                             } else drawCircle(ink,4.dp.toPx(),dot,style=Stroke(1.5.dp.toPx()))
                         }
                         if (!list && shot.count != null) {
-                            shot.frame.lines.filter { it.text.trim() == shot.count.toString() }.forEach { b ->
+                            shot.frame.elements.ifEmpty { shot.frame.lines }
+                                .filter { it.text.trim() == shot.count.toString() }.forEach { b ->
                                 drawRoundRect(mint,Offset(dx + b.left*scale-8f,dy + b.top*scale-8f),
                                     androidx.compose.ui.geometry.Size((b.right-b.left)*scale+16f,b.height*scale+16f),
                                     CornerRadius(8f),style=Stroke(2.dp.toPx()))
@@ -324,6 +328,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     problem != null -> problem.orEmpty()
                     paused -> "Поставь нужную карточку в кадр и продолжи."
                     shot == null -> hint
+                    list && progress == expected -> notice.hint
                     shot.overexposed && shot.cards.isEmpty() -> "Возможны блики. Выключи фонарик и слегка наклони экран."
                     shot.frame.lines.isEmpty() || shot.frame.confidence < .55 ->
                         "Коснись текста для фокусировки. Убери блики и держи телефон ровно."
@@ -351,4 +356,3 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
         }
     }
 }
-

@@ -1,0 +1,87 @@
+package cz.courierledger.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.net.Uri
+import android.os.Bundle
+import android.util.Log
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import cz.courierledger.addresses.*
+import cz.courierledger.db.Warehouse
+import cz.courierledger.fuel.Geo
+import cz.courierledger.fuel.Warehouses
+import cz.courierledger.ocr.OcrEngine
+import cz.courierledger.trips.*
+import java.io.File
+
+/**
+ * CI only. No Firebase credentials, no account, no customer database.
+ * This activity is copied into the debug source set only in the isolated gallery job.
+ */
+class RouteGallery : ComponentActivity() {
+    private suspend fun cameraFixture() {
+        val b = Bitmap.createBitmap(950,1420,Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(b)
+        canvas.drawColor(0xff141922.toInt())
+        val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {color = android.graphics.Color.WHITE; textSize=31f }
+        fun line(x:Int,y:Int,s:String) = canvas.drawText(s,x.toFloat(),y.toFloat(),pen)
+        line(60,80,"Zakázky")
+        line(47,165,"Sklad"); line(310,165,"Teplota"); line(530,165,"Zbývající trasa")
+        line(45,220,"Liboc"); line(310,220,"0,00 °C"); line(570,220,"44 km")
+        line(30,310,"Zbýv. zakázek");line(285,310,"Odjetých kol");line(520,310,"Odchylka");line(730,310,"K další")
+        line(98,366,"18");line(350,366,"3");line(534,366,"00:22");line(740,366,"00:27")
+        for(i in 0..1) {
+            val y=460+460*i
+            line(60,y,"Plánovaný příjezd"); line(548,y,"Objednáno na")
+            line(60,y+48,"01. 01. 2026 21:00");line(548,y+48,"21:00 - 22:00")
+            line(60,y+120,if(i==0) "Eva Testova" else "Jan Model")
+            line(60,y+165,"Zahradni ${35+i}/2, Praha 10000")
+            line(60,y+211,"Patro: 2")
+            line(60,y+269,"Cena:");line(625,y+269,"500,00 Kč")
+            line(60,y+313,"Dýško:");line(625,y+313,"30,00 Kč")
+            line(60,y+357,"Tašky:");line(484,y+357,"A(2) - C(1) - F(1) - (4)")
+        }
+        val test = File(cacheDir,"generated.png")
+        test.outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) }
+        val ocr = OcrEngine(this).recognize(Uri.fromFile(test))
+        test.delete()
+        val cards = FrameReader.cards(ocr,false)
+        Log.i("KXFixture","counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
+        Log.i("KXFixture",ocr.text.replace("\n"," | "))
+    }
+
+    override fun onCreate(savedInstanceState:Bundle?) {
+        super.onCreate(savedInstanceState)
+        val stops = listOf("K metru 2","Hábova 7","Sluneční náměstí 12","Petržílkova 18",
+            "K Hájům 4","K Hájům 4","Plzeňská 26","Radlická 3").mapIndexed { i,name ->
+            Stop(name, listOf(3,6,5,9,7,4,6,3)[i], firstName="Test", lastName="№ ${i+1}",
+                window=if(i<4) "07:00 – 08:00" else "08:00 – 09:00",floor=if(i==3)"4" else "")
+        }
+        val coords=listOf(Geo(50.0462,14.2898),Geo(50.0486,14.3079),Geo(50.0501,14.3429),
+            Geo(50.0521,14.3496),Geo(50.0534,14.3581),Geo(50.0534,14.3581),Geo(50.0707,14.3742),Geo(50.0687,14.4022))
+        val flags = listOf(setOf(Flag.HOUSE),setOf(Flag.FLATS,Flag.LIFT),emptySet(),
+            setOf(Flag.FLATS,Flag.NO_LIFT,Flag.WALK),setOf(Flag.PARKING),setOf(Flag.PARKING),setOf(Flag.LIFT),setOf(Flag.FLATS))
+        val detail=listOf(AddressPin(PinKind.ENTRANCE,Geo(50.05216,14.34956)),AddressPin(PinKind.PARKING,Geo(50.05165,14.34853)))
+        val hints=stops.indices.associate { i -> stops[i].address to RouteHint(coords[i],flags[i],
+            pins=if(i==3)detail else emptyList(),mapsAllowed=true,source="Пример") } +
+            (Warehouses.addresses.getValue(Warehouse.CHRASTANY) to RouteHint(point=Geo(50.0501,14.2635),mapsAllowed=true))
+        val input = TripInput(Warehouse.CHRASTANY,null).apply { rows=stops;count=rows.size.toString();selected=3 }
+        setContent {
+            LaunchedEffect(Unit) { runCatching {cameraFixture()}.onFailure { Log.e("KXFixture","OCR failed",it) } }
+            var active by remember { mutableStateOf(false) }
+            MaterialTheme(colorScheme=AppDarkColors) {
+                Scaffold(bottomBar={KurierNavigation(Tab.TRIP){}}) { pad ->
+                    Box(Modifier.fillMaxSize().padding(pad)) {
+                        RouteBoard(input,active,1,null,false,{},{},{},{},{active=true},{},hints)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -24,7 +24,7 @@ import cz.courierledger.trips.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-/** Only the random trip token and coarse state persist. Never retain device fixes. */
+/** Only the random trip token and coarse state persist. An on-screen GPS marker expires in one minute. */
 internal class ArrivalState(private val context: Context, val token: String) {
     val prefs = context.getSharedPreferences("courier_ledger_settings", Context.MODE_PRIVATE)
     val enabled get() = prefs.getBoolean("arrival_enabled", true)
@@ -67,6 +67,11 @@ internal class ArrivalState(private val context: Context, val token: String) {
                 }
                 currentCoroutineContext().ensureActive()
                 if (!enabled || !approved || !precise || !canMonitorArrival(draft.startedAt, System.currentTimeMillis())) return
+                val marker = draft.token to fix
+                WarehouseService.position.value = marker
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    WarehouseService.position.compareAndSet(marker, null)
+                }, 60_000L)
                 val next = stage.observe(fix.point.meters(point), fix.accuracy)
                 if (next != stage) stage = next
                 if (next == Arrival.SUGGEST || next == Arrival.DISMISSED) return
@@ -95,6 +100,7 @@ class WarehouseService : Service() {
     private var current: String? = null
 
     companion object {
+        internal val position = MutableStateFlow<Pair<String,Finder.Fix>?>(null)
         internal val pendingReview = MutableStateFlow<String?>(null)
         internal val limited = MutableStateFlow<String?>(null)
 

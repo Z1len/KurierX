@@ -87,7 +87,7 @@ enum class Tab(val title: String) {
     HOME("Смена"), TRIP("Трасса"), FINDER("FuelFinder"), STATS("Отчёты"), MORE("Ещё"), CALENDAR("Календарь")
 }
 
-private val AppDarkColors = darkColorScheme(
+internal val AppDarkColors = darkColorScheme(
     primary = Color(0xFFFF6B36), onPrimary = Color(0xFF100D0C),
     primaryContainer = Color(0xFF46251B), onPrimaryContainer = Color(0xFFFFD8C8),
     secondary = Color(0xFFFF9569), secondaryContainer = Color(0xFF43241B),
@@ -148,30 +148,11 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             containerColor = MaterialTheme.colorScheme.background,
             topBar = { UpdateStrip() },
             bottomBar = {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF101318)).navigationBarsPadding().height(68.dp)) {
-                    Tab.entries.filterNot { it == Tab.CALENDAR }.forEach { item ->
-                        val active = tab==item
-                        val tint = if (active) Color(0xFFFF682F) else Color(0xFFA6AFBE)
-                        Column(Modifier.weight(1f).fillMaxHeight().clickable {
-                            if(item==Tab.MORE) moreResetKey++
-                            if(item==Tab.FINDER) fromTrip=false
-                            tab=item
-                        },horizontalAlignment=Alignment.CenterHorizontally) {
-                            Box(Modifier.width(32.dp).height(3.dp).background(if(active)tint else Color.Transparent,RoundedCornerShape(3.dp)))
-                            Spacer(Modifier.height(11.dp))
-                            val symbol = when (item) {
-                                Tab.HOME -> Icons.Rounded.Dashboard
-                                Tab.TRIP -> Icons.Rounded.Route
-                                Tab.FINDER -> Icons.Rounded.LocalGasStation
-                                Tab.STATS -> Icons.Rounded.BarChart
-                                Tab.CALENDAR -> Icons.Rounded.CalendarMonth
-                                Tab.MORE -> Icons.Rounded.MoreHoriz
-                            }
-                            Icon(symbol,null,Modifier.size(23.dp),tint=tint)
-                            Text(item.title,maxLines=1,fontSize=10.sp,color=tint,fontWeight=if(active)FontWeight.Bold else FontWeight.Normal,
-                                overflow=TextOverflow.Ellipsis)
-                        }
-                    }
+                KurierNavigation(tab) { item ->
+                    if (item == Tab.MORE) moreResetKey++
+                    if (item == Tab.FINDER) fromTrip = false
+                    showAddresses = false
+                    tab = item
                 }
             }
         ) { padding ->
@@ -3113,3 +3094,30 @@ private fun KurierXTutorial(onFinish: () -> Unit, onSkip: () -> Unit) {
 
 private fun String.moneyText(): String = filter { it.isDigit() || it == ',' || it == '.' }.take(10)
 private fun moneyTextToHellers(value: String): Long = ((value.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong().coerceAtLeast(0L)
+
+@Composable
+internal fun KurierNavigation(tab: Tab,select: (Tab)->Unit) {
+    Row(Modifier.fillMaxWidth().background(Color(0xFF101318)).navigationBarsPadding().height(68.dp)) {
+        Tab.entries.filterNot { it == Tab.CALENDAR }.forEach { item ->
+            val active = tab==item
+            val tint = if (active) Color(0xFFFF682F) else Color(0xFFA6AFBE)
+            Column(Modifier.weight(1f).fillMaxHeight().clickable {
+                select(item)
+            },horizontalAlignment=Alignment.CenterHorizontally) {
+                Box(Modifier.width(32.dp).height(3.dp).background(if(active)tint else Color.Transparent,RoundedCornerShape(3.dp)))
+                Spacer(Modifier.height(11.dp))
+                val symbol = when (item) {
+                    Tab.HOME -> Icons.Rounded.Dashboard
+                    Tab.TRIP -> Icons.Rounded.Route
+                    Tab.FINDER -> Icons.Rounded.LocalGasStation
+                    Tab.STATS -> Icons.Rounded.BarChart
+                    Tab.CALENDAR -> Icons.Rounded.CalendarMonth
+                    Tab.MORE -> Icons.Rounded.MoreHoriz
+                }
+                Icon(symbol,null,Modifier.size(23.dp),tint=tint)
+                Text(item.title,maxLines=1,fontSize=10.sp,color=tint,fontWeight=if(active)FontWeight.Bold else FontWeight.Normal,
+                    overflow=TextOverflow.Ellipsis)
+            }
+        }
+    }
+}

@@ -6,7 +6,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import cz.courierledger.domain.EarningsCalculator
 import cz.courierledger.domain.RouteMoneyInput
 import cz.courierledger.fuel.Warehouses
-import cz.courierledger.addresses.AddressFlags
+import cz.courierledger.addresses.rememberRouteHints
 import cz.courierledger.addresses.AddressHints
 import java.time.LocalDate
 import androidx.compose.foundation.layout.*
@@ -20,7 +20,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -28,13 +27,12 @@ import androidx.compose.ui.unit.sp
 import cz.courierledger.db.*
 import cz.courierledger.domain.CourierRepository
 import cz.courierledger.domain.Money
-import cz.courierledger.maps.MapLauncher
-import cz.courierledger.settings.AppSettings
 import cz.courierledger.trips.*
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
 internal class TripInput(defaultWarehouse: Warehouse, draft: TripDraft?) {
+    val token = draft?.token
     var remainingKm by mutableStateOf<Int?>(null)
     var count by mutableStateOf(draft?.expected?.toString().orEmpty())
     var type by mutableStateOf(draft?.routeType ?: RouteType.OT)
@@ -102,7 +100,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
             onEdit = { editing = it },
             onPlan = { input.inList = false },
             onStart = { save { repo.trips.start(shift.id,input.type,input.warehouse,expected,rows) } },
-            onDiscard = { confirmDiscard = true })
+            onDiscard = { confirmDiscard = true },
+            hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)))
     } else Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {

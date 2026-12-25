@@ -27,6 +27,29 @@ class LiveReaderTest {
         assertEquals(18,votes.counter(18))
     }
 
+    @Test fun noisyMergedGridStillUsesFirstCell() {
+        val lines = listOf(line("Zbjv. zakézek | Odjetych kol | anu zakézce",109,335,568),
+            line("18 3 00:22 00:27",163,369,510))
+        val words = listOf(line("Zbjv.",109,335,49),line("zakézek",165,335,77),
+            line("Odjetych",268,336,85),line("kol",359,335,28),
+            line("18",163,369,27),line("3",320,370,14),
+            line("00:22",443,372,71),line("00:27",599,378,72))
+        val frame = OcrText("",.8,lines,words)
+        assertEquals(18,RouteCheck.expected(frame))
+        assertNull(RouteCheck.expected(frame.copy(elements = words.filterNot { it.text == "18" })))
+    }
+
+    @Test fun tiltedCameraKeepsAmountOnTipRow() {
+        val rows = listOf(
+            line("Eva Zkušební",120,270,180),line("Zkušební 25, Praha 10000",120,308,300),
+            line("Cena:",120,340,65),line("Dýško:",120,370,65),line("Tašky:",120,400,65),
+            line("820,00 Kč",466,363,100),line("45,00 Kč",467,393,100),
+            line("A(2) - C(1) - F(1) - (4)",395,421,205))
+        val card = FrameReader.cards(OcrText("",.88,rows),true).single()
+        assertEquals(4500L,card.tip)
+        assertEquals(4,card.bags)
+    }
+
     @Test fun tiltedTwoColumnCardsPreserveNamesPatroAndTipsWithoutBookingIncome() {
         val rows = listOf(
             line("Plánovaný příjezd",180,418,210),line("Objednáno na",500,419,137),

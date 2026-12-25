@@ -203,3 +203,120 @@ jobs:
           launch
           adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.1'
           echo 'KX verified in-place upgrade and offline startup on Android 34'
+
+  gallery:
+    if: startsWith(github.event.head_commit.message, 'Build KurierX 2.5.1 for Android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Configure a build-only Firebase project for ordinary checks
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"123456789000","project_id":"kurierx-build-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789000:android:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","android_client_info":{"package_name":"cz.courierledger"}},"api_key":[{"current_key":"placeholder-not-for-runtime"}]}],"configuration_version":"1"}
+          JSON
+      - name: Use Google's Central mirror before Maven Central on shared runners
+        run: |
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral()|g' settings.gradle.kts
+      - name: Compile an isolated preview with synthetic addresses
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/debug/java/cz/courierledger/ui
+          cp ci/RouteGallery.kt app/src/debug/java/cz/courierledger/ui/
+          cat > app/src/debug/AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application>
+              <activity android:name="cz.courierledger.ui.RouteGallery" android:exported="true" />
+            </application>
+          </manifest>
+          XML
+          bash gradlew --no-daemon --console=plain assembleDebug
+      - name: Prepare disposable Android 34 device
+        run: |
+          set -euo pipefail
+          sudo chmod g+rw /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          export PATH="$(dirname "$sdk"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --force --name kxverify --path "$ANDROID_AVD_HOME/kxverify.avd" --package 'system-images;android-34;google_apis;x86_64' <<<no
+          if ! test -s "$ANDROID_AVD_HOME/kxverify.ini"; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/kxverify.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/kxverify.ini"
+          fi
+          test -s "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
+          emulator -list-avds | grep -Fx kxverify
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+      - name: Exercise real route screens on synthetic orders and run ML Kit
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          adb start-server
+          emulator -avd kxverify -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -cores 2 -memory 2048 > "$RUNNER_TEMP/avd.log" 2>&1 &
+          emulator_pid=$!
+          trap 'adb emu kill || true' EXIT
+          for n in {1..70}; do
+            if ! kill -0 "$emulator_pid"; then tail -60 "$RUNNER_TEMP/avd.log"; exit 1; fi
+            if adb get-state 2>/dev/null | grep -Fx device; then break; fi
+            sleep 2
+          done
+          timeout 15 adb wait-for-device || { tail -60 "$RUNNER_TEMP/avd.log"; exit 1; }
+          for n in {1..120}; do
+            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then break; fi
+            sleep 2
+          done
+          adb shell input keyevent 82
+          adb shell wm size 816x1760
+          adb shell wm density 320
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          adb install app/build/outputs/apk/debug/app-debug.apk
+          adb logcat -c
+          adb shell am start -W -n cz.courierledger/.ui.RouteGallery
+          mkdir -p shots
+          sleep 17
+          adb logcat -d -s KXFixture:I | tail -10
+          shot() {
+            sleep 2
+            adb shell pidof cz.courierledger || { adb logcat -d -b crash -t 45; exit 1; }
+            adb exec-out screencap -p > "shots/$1.png"
+          }
+          tap() {
+            adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+            adb exec-out cat /sdcard/screen.xml > layout.xml
+            python3 ci/tap.py "$1"
+          }
+          shot route
+          tap 'Адреса трассы'
+          shot list
+          tap 'Сложные '
+          shot warnings
+          tap 'Petržílkova 18'
+          sleep 5
+          shot address
+          adb shell input keyevent 4
+          sleep 1
+          adb shell input keyevent 4
+          sleep 1
+          tap 'Начать трассу'
+          shot active
+          echo "KX checked map, stops, filter, detail and active trip"
+      - name: Save emulator screenshots only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KurierX-2.5.1-Screens
+          path: shots/*.png
+          retention-days: 7
+          if-no-files-found: warn

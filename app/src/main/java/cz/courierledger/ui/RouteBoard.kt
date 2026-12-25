@@ -147,6 +147,7 @@ private fun RouteHint.destination() = pins.firstOrNull { it.kind==PinKind.ENTRAN
 
 @Composable
 internal fun AddressPinMap(address:String,hint:RouteHint,modifier:Modifier) {
+    val context = LocalContext.current
     var full by remember(address) { mutableStateOf(false) }
     var editor by remember(address) { mutableStateOf<Pair<Geo,AddressPin?>?>(null) }
     val go = pinNavigation()
@@ -168,9 +169,8 @@ internal fun AddressPinMap(address:String,hint:RouteHint,modifier:Modifier) {
     StreetMap(dots,path,modifier,hint.mapsAllowed,true,caption,true,full,{full=it},
         onDot={ idx -> pins.getOrNull(idx)?.let { full=false;editor=it.point to it } ?: run { full=true } },
         onPlace=if(!hint.mapsAllowed) null else { where ->
-            if(dots.all { it.point.meters(where) > 800.0 }) {
-                // Refuse accidental edits after a large pan.
-                full=false
+            if((hint.point ?: entrance)?.meters(where)?.let { it > 800.0 } == true) {
+                Toast.makeText(context,"Выбери точку не дальше 800 м от дома",Toast.LENGTH_SHORT).show()
             } else { full=false; editor=where to null }
         })
     if(hint.mapsAllowed && dots.isNotEmpty()) {
@@ -193,12 +193,11 @@ internal fun AddressPinMap(address:String,hint:RouteHint,modifier:Modifier) {
 @Composable
 internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:String?, saving:Boolean,
                         onFuel:(String)->Unit,onHome:()->Unit,onEdit:(Int)->Unit,onPlan:()->Unit,
-                        onStart:()->Unit,onDiscard:()->Unit) {
+                        onStart:()->Unit,onDiscard:()->Unit, hints:Map<String,RouteHint>) {
     val rows = input.rows
     val context = LocalContext.current
     val settings = remember { AppSettings(context) }
     val depot = Warehouses.addresses.getValue(input.warehouse)
-    val hints = rememberRouteHints(rows.map {it.address}+depot)
     val online = hints.values.any { it.mapsAllowed }
     val repeats = remember(rows) { RouteCheck.repeats(rows) }
     val problems = rows.indices.filter { hints[rows[it].address]?.difficult==true }
@@ -234,15 +233,28 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     BackHandler(enabled=!full) { back() }
     val known = rows.indices.mapNotNull { i -> hints[rows[i].address]?.destination()?.let { i to it } }
     val start = hints[depot]?.point
+    val lastFix by WarehouseService.position.collectAsState()
+    val shownFix by produceState<Geo?>(null,lastFix,active,online) {
+        value = null
+        val live = lastFix?.takeIf { active && online && it.first == input.token } ?: return@produceState
+        val state = ArrivalState(context,live.first)
+        val ttl = 60_000L - (System.currentTimeMillis() - live.second.time)
+        if (ttl in 1L..60_000L && state.enabled && state.precise && state.approved) {
+            value = live.second.point
+            delay(ttl)
+            value = null
+            WarehouseService.position.compareAndSet(live,null)
+        }
+    }
     val dots = known.map { (idx,point) ->
         MapDot(point,(idx+1).toString(),warning=idx in problems,repeat=idx in same,active=active && idx==current)
-    } + listOfNotNull(start?.let {MapDot(it,"",DotType.DEPOT)})
+    } + listOfNotNull(start?.let {MapDot(it,"",DotType.DEPOT)},shownFix?.let { MapDot(it,"",DotType.START) })
     val points = listOfNotNull(start) + known.map { it.second } + listOfNotNull(start)
     val complete = known.size==rows.size && start!=null
-    val road by produceState<RoadShape?>(null,points,online,complete) {
+    val road by key(points,online,complete) { produceState<RoadShape?>(null) {
         value=null
         if(online && complete) { delay(250);value=RouteRoad.route(points) }
-    }
+    } }
     val label = when {
         !online -> "Включи карту в «Ещё → Метки адресов»"
         !complete && hints.values.any { it.loading } -> "Ищем точки · ${known.size}/${rows.size}"
@@ -295,7 +307,11 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     StreetMap(dots,road?.line ?: points,Modifier.fillMaxWidth().aspectRatio(1.48f),online,road==null,label,
                         expanded=full,onExpanded={full=it},onDot={ i ->
-                            known.getOrNull(i)?.let { open(it.first) } ?: run {full=false;navigate(depot)}
+                            when(dots.getOrNull(i)?.type) {
+                                DotType.DEPOT -> {full=false;navigate(depot)}
+                                DotType.ORDER -> known.getOrNull(i)?.let { open(it.first) }
+                                else -> full = !full
+                            }
                         })
                     if(active) {
                         Row(Modifier.fillMaxWidth().clickable { open(current) }.padding(vertical=4.dp),
