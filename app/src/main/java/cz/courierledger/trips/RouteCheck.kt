@@ -166,12 +166,49 @@ object RouteCheck {
         return a.streetKey == b.key || b.streetKey == a.key || a.withoutPostal == b.key || b.withoutPostal == a.key
     }
 
-    private fun score(a: Stop, b: Stop): Int {
-        if (!matches(a,b)) return 0
-        val hasNames = a.fullName.isNotBlank() && b.fullName.isNotBlank()
-        return 1 + (if (a.key == b.key) 2 else 0) +
-            (if (hasNames && AddressHints.canonical(a.fullName) == AddressHints.canonical(b.fullName)) 8 else 0) +
-            (if (a.bags >= 0 && a.bags == b.bags) 4 else 0)
+    private fun nameKey(stop: Stop) = AddressHints.canonical(stop.fullName)
+
+    // One observation per actual frame, never per retry, inferred name or cropped card.
+    // Keep this evidence only while the list camera is open.
+    internal class NameEvidence {
+        private val seen = mutableMapOf<Pair<String,String>, Int>()
+        private var current = emptySet<Pair<String,String>>()
+
+        fun observe(cards: List<Card>) {
+            current = cards.map { it.key to AddressHints.canonical(it.fullName) }.toSet()
+            current.forEach { id ->
+                if (id.first.isNotBlank() && id.second.split(' ').count { it.length >= 2 } >= 2)
+                    seen[id] = 1 + (seen[id] ?: 0).coerceAtMost(1)
+            }
+        }
+
+        fun confirmed(stop: Stop) = seen[stop.key to nameKey(stop)] == 2
+        fun visible(stop: Stop) = (stop.key to nameKey(stop)) in current
+    }
+
+    // One misspelling, a transposition or a clipped surname is not another order.
+    private fun distinctPeople(a: Stop, b: Stop): Boolean {
+        val x = nameKey(a)
+        val y = nameKey(b)
+        if (x == y || x.contains(y) || y.contains(x) ||
+            x.split(' ').sorted() == y.split(' ').sorted()) return false
+        val costs = IntArray(y.length + 1) { it }
+        for (i in x.indices) {
+            var diagonal = costs[0]
+            costs[0] = i + 1
+            for (j in y.indices) {
+                val up = costs[j+1]
+                costs[j+1] = minOf(up + 1, costs[j] + 1, diagonal + if (x[i] == y[j]) 0 else 1)
+                diagonal = up
+            }
+        }
+        return costs.last() > maxOf(2, maxOf(x.length,y.length)/5)
+    }
+
+    private fun canFill(a: Stop, b: Stop): Boolean {
+        if (!matches(a,b)) return false
+        if (a.fullName.isNotBlank() && b.fullName.isNotBlank() && nameKey(a) != nameKey(b)) return false
+        return a.bags < 0 || b.bags < 0 || a.bags == b.bags
     }
 
     private fun fill(a: Stop, b: Stop): Stop = a.copy(
@@ -182,29 +219,50 @@ object RouteCheck {
         suggestedTip = a.suggestedTip ?: b.suggestedTip
     )
 
-    /** Merge overlaps in either direction. A noisy count or name cannot invent a
-     * second order; duplicates are accepted when actually seen together. */
-    fun extend(old: List<Stop>, frame: List<Card>, expected: Int): List<Stop> {
+    fun extend(old: List<Stop>, frame: List<Card>, expected: Int): List<Stop> =
+        extend(old, frame, expected, null)
+
+    /** Combine only observations of the same customer. Separate scans at one
+     * house require two independent sightings of each distinctly different name. */
+    internal fun extend(old: List<Stop>, frame: List<Card>, expected: Int, names: NameEvidence?): List<Stop> {
         val incoming = frame.filter { it.key.isNotBlank() }.map { it.stop() }
         if (incoming.isEmpty() || old.size > expected) return old
         val result = old.toMutableList()
         var cursor = 0
         incoming.forEachIndexed { index, next ->
-            val candidates = (cursor until result.size).filter { matches(result[it],next) }
-            val existing = candidates.maxByOrNull { i ->
-                val available = (i until result.size).count { matches(result[it], next) }
-                val needed = (index until incoming.size).count { matches(incoming[it], next) }
-                score(result[i], next) + if (available >= needed) 20 else 0
+            val same = result.indices.filter { matches(result[it],next) }
+            val candidates = same.filter { canFill(result[it], next) }
+            val resolved = if (candidates.size <= 1) candidates else {
+                val exact = candidates.filter { next.fullName.isNotBlank() && nameKey(result[it]) == nameKey(next) }
+                exact.ifEmpty { candidates }
             }
+            // Do not guess which delivery to enrich if a clipped frame fits multiple slots.
+            val remaining = resolved.filter { it >= cursor }
+            val existing = remaining.firstOrNull()
             if (existing != null) {
-                result[existing] = fill(result[existing],next)
+                if (resolved.size > 1 && incoming.count { canFill(it,next) } < resolved.size) return@forEachIndexed
+                val prior = result[existing]
+                // A clipped card may have inherited the previous viewer's name
+                // from the voting window. Never transfer its fields to that viewer.
+                if (names != null && prior.fullName.isNotBlank() &&
+                    (next.fullName.isBlank() || !names.visible(next))) return@forEachIndexed
+                val filled = fill(prior, next)
+                // Only enrich the pre-departure list. A live draft keeps its original
+                // address key through history reconciliation and finalisation.
+                result[existing] = if (same.size == 1 && prior.key.length < next.key.length &&
+                    (prior.key == next.streetKey || prior.key == next.withoutPostal))
+                    filled.copy(address = next.address) else filled
                 cursor = existing + 1
             } else {
-                val occurrence = (0..index).count { matches(incoming[it],next) }
-                if (occurrence <= result.count { matches(it,next) }) return@forEachIndexed
                 if (result.size >= expected) return@forEachIndexed
+                val visibleTogether = incoming.count { matches(it,next) } > same.size
+                val separate = same.isNotEmpty() && names != null && names.visible(next) && names.confirmed(next) && same.all { i ->
+                    val prior = result[i]
+                    prior.key == next.key && names.confirmed(prior) && distinctPeople(prior,next)
+                }
+                if (!visibleTogether && !separate) return@forEachIndexed
                 val following = incoming.drop(index+1).firstNotNullOfOrNull { future ->
-                    (cursor until result.size).firstOrNull { matches(result[it],future) }
+                    (cursor until result.size).firstOrNull { canFill(result[it],future) }
                 }
                 val at = following ?: if (cursor > 0) cursor else result.size
                 result.add(at, next)
@@ -212,6 +270,33 @@ object RouteCheck {
             }
         }
         return result
+    }
+
+    // The overlay must refer to the same customer as the saved row. For two
+    // identical deliveries require both cards on-screen to assign by position.
+    internal fun visibleSlots(stops: List<Stop>, cards: List<Card>, history: Boolean): List<Int?> {
+        val shown = cards.map { it.stop() }
+        val used = mutableSetOf<Int>()
+        return shown.mapIndexed { i, next ->
+            val matches = stops.indices.filter { j ->
+                val row = stops[j]
+                canFill(row, next) && nameKey(row) == nameKey(next) &&
+                    (!history || !row.cancelled && row.tip != null && row.tip == cards[i].tip)
+            }
+            val simultaneous = shown.count { it.key == next.key && nameKey(it) == nameKey(next) && it.bags == next.bags }
+            val slot = when {
+                matches.size == 1 -> matches.first()
+                matches.size == simultaneous && matches.all { stops[it].key == next.key && stops[it].bags == next.bags } ->
+                    matches.firstOrNull { it !in used }
+                else -> null
+            }
+            slot?.takeIf { used.add(it) }
+        }
+    }
+
+    internal fun addressSeen(stops: List<Stop>, card: Card): Boolean {
+        val next = card.stop()
+        return stops.any { matches(it,next) }
     }
 
     /** Never assign a tip twice or infer a zero from an unreadable amount. */

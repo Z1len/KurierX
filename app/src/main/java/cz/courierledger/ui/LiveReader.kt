@@ -71,6 +71,7 @@ private data class Feedback(val hint: String, val current: String, val done: Set
 internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>, onStop: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val votes = remember { ScanVotes() }
+    val names = remember { RouteCheck.NameEvidence() }
     val history = input.history
     val counter = !input.inList
     val expected = input.count.toIntOrNull() ?: 0
@@ -102,24 +103,27 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             Feedback(hint, shot.count?.let { "Zbýv. zakázek  ·  $it" } ?: "Ищу счётчик")
         } else {
             val cards = shot.cards.map { it.card }
+            if (!history) names.observe(cards)
             val accepted = votes.cards(cards,history)
             val before = input.rows
-            val after = if (history) RouteCheck.reconcile(before,accepted,earlier) else RouteCheck.extend(before,accepted,expected)
+            val after = if (history) RouteCheck.reconcile(before,accepted,earlier) else RouteCheck.extend(before,accepted,expected,names)
             val changed = after.indices.filter { after[it] != before.getOrNull(it) }
             if (changed.isNotEmpty()) {
                 input.rows = after
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 noChange = 0
             } else noChange++
-            val done = cards.indices.filter { index ->
-                val card = cards[index]
-                val visible = cards.take(index + 1).count { it.key == card.key }
-                after.count { it.key == card.key && (!history || it.tip != null || it.cancelled) } >= visible
-            }.toSet()
+            val slots = RouteCheck.visibleSlots(after,cards,history)
+            val done = cards.indices.filter { slots[it] != null }.toSet()
             val active = cards.indices.firstOrNull { it !in done }
             val focus = active?.let { cards[it] } ?: cards.lastOrNull()
             val complete = after.size == expected && (!history || after.all { it.tip != null || it.cancelled })
+            val conflict = active != null && RouteCheck.addressSeen(after,cards[active]) &&
+                (complete || noChange >= 3)
             val message = when {
+                conflict && history -> "Сверь клиента и карго вручную. Данные не совпали."
+                conflict -> "Один адрес? Покажи обе карточки вместе или проверь заказ вручную."
+                active != null && complete -> "Список заполнен. Проверь заказ в оранжевой рамке."
                 complete && history -> "Сверка окончена. Проверь суммы и карго."
                 complete && after.any { !it.cancelled && it.bags < 0 } ->
                     "Не все пакеты видны. Покажи Tašky целиком или впиши количество вручную."
@@ -133,10 +137,11 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val current = if (focus == null) {
                 if (complete) "✓ Все $expected заказов" else "Ищу заказы"
             } else {
-                val slot = after.indexOfFirst { it.key == focus.key && (it.fullName == focus.fullName || focus.fullName.isEmpty()) }
+                val slot = slots.lastOrNull()
                 val label = when {
+                    conflict -> "Проверить"
                     active != null -> "Считываю"
-                    slot >= 0 -> "✓ №${slot+1}"
+                    slot != null -> "✓ №${slot+1}"
                     else -> "✓"
                 }
                 "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${bagLabel(focus.bags)} пак."

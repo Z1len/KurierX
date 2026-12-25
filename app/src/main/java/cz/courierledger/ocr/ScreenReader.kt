@@ -12,7 +12,17 @@ import com.google.mlkit.vision.text.TextRecognizer
 import cz.courierledger.trips.FrameReader
 import cz.courierledger.trips.LocatedCard
 import cz.courierledger.trips.RouteCheck
+import java.util.concurrent.ExecutionException
 import kotlin.math.*
+
+/** A failed optional crop must never discard a readable full frame.
+ * Let worker interruption and cancellation propagate normally. */
+internal fun <T> cropAttempt(width: Int, height: Int, read: () -> T): T? {
+    if (width < 32 || height < 32) return null
+    return try { read() }
+    catch (_: IllegalArgumentException) { null }
+    catch (_: ExecutionException) { null }
+}
 
 /** Only the overlay boxes use preview coordinates. Parsing uses rectified coordinates. */
 internal data class ScreenRead(
@@ -135,6 +145,21 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
 
     // Only consult the same pixels to resolve a possible street spelling collision.
     // Addresses at neighbouring houses can legitimately have different street names.
+    private fun cropText(bitmap: Bitmap, x: Int, y: Int, width: Int, height: Int, scale: Float): OcrText? {
+        val w = (width * scale).roundToInt()
+        val h = (height * scale).roundToInt()
+        return cropAttempt(w, h) {
+            val crop = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(crop).apply {
+                    scale(scale, scale)
+                    drawBitmap(bitmap, -x.toFloat(), -y.toFloat(), filtering)
+                }
+                recognize(crop)
+            } finally { crop.recycle() }
+        }
+    }
+
     private fun zoomLine(bitmap:Bitmap,row:OcrLine,factor:Float):String? {
         val x=(row.left-row.height/2).coerceAtLeast(0)
         val y=(row.top-row.height/3).coerceAtLeast(0)
@@ -142,11 +167,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         val height=min(bitmap.height,row.bottom+row.height/3)-y
         if(width<12 || height<8 || height>width || width*height>450000) return null
         val scale=factor.coerceAtMost(1450f/width)
-        val crop=Bitmap.createBitmap((width*scale).roundToInt(),(height*scale).roundToInt(),Bitmap.Config.ARGB_8888)
-        return try {
-            Canvas(crop).apply { scale(scale,scale);drawBitmap(bitmap,-x.toFloat(),-y.toFloat(),filtering) }
-            recognize(crop).lines.maxByOrNull { it.text.length }?.text
-        } finally {crop.recycle()}
+        return cropText(bitmap,x,y,width,height,scale)?.lines?.maxByOrNull { it.text.length }?.text
     }
 
     private fun verifySpelling(bitmap:Bitmap,raw:OcrText):OcrText {
@@ -186,17 +207,10 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         val b=bottom.coerceIn(t,bitmap.height)
         if(b-t<40) return null
         val scale=(1260f/bitmap.width).coerceIn(.9f,1.8f)
-        val result=Bitmap.createBitmap((bitmap.width*scale).roundToInt(),((b-t)*scale).roundToInt(),Bitmap.Config.ARGB_8888)
-        try {
-            Canvas(result).apply {
-                scale(scale,scale)
-                drawBitmap(bitmap,0f,-t.toFloat(),filtering)
-            }
-            val raw=recognize(result)
-            fun restore(r:OcrLine)=r.copy(left=(r.left/scale).roundToInt(),right=(r.right/scale).roundToInt(),
-                top=t+(r.top/scale).roundToInt(),bottom=t+(r.bottom/scale).roundToInt())
-            return raw.copy(lines=raw.lines.map(::restore),elements=raw.elements.map(::restore))
-        } finally { result.recycle() }
+        val raw=cropText(bitmap,0,t,bitmap.width,b-t,scale) ?: return null
+        fun restore(r:OcrLine)=r.copy(left=(r.left/scale).roundToInt(),right=(r.right/scale).roundToInt(),
+            top=t+(r.top/scale).roundToInt(),bottom=t+(r.bottom/scale).roundToInt())
+        return raw.copy(lines=raw.lines.map(::restore),elements=raw.elements.map(::restore))
     }
 
     fun read(source:Bitmap, wantList:Boolean, history:Boolean=false, startedAt:Long=0L,

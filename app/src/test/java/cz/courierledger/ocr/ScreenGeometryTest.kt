@@ -37,4 +37,18 @@ class ScreenGeometryTest {
         assertTrue(fit.glare.any{95 in it.left..it.right && 135 in it.top..it.bottom})
         assertEquals(0.0,ScreenGeometry.detect(IntArray(w*h),w,h).slope,0.0)
     }
+    @Test fun rejectedOrTinyCropsLeaveTheOriginalFrameIntact() {
+        val original = "main"
+        assertEquals(original, cropAttempt<String>(80, 31) { error("tiny crop") } ?: original)
+        assertEquals(original, cropAttempt<String>(31, 120) { error("tiny crop") } ?: original)
+        assertEquals(original, cropAttempt<String>(100, 40) { throw IllegalArgumentException() } ?: original)
+        assertEquals(original, cropAttempt<String>(100, 40) {
+            throw java.util.concurrent.ExecutionException(Exception())
+        } ?: original)
+        assertEquals("retry", cropAttempt(160, 32) { "retry" })
+    }
+    @Test(expected = InterruptedException::class)
+    fun interruptedWorkerDoesNotRunMoreRetries() {
+        cropAttempt<String>(160, 32) { throw InterruptedException() }
+    }
 }
