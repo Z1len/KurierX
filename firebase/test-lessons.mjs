@@ -16,9 +16,12 @@ try {
  const {session}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
  const api=session(F,root), rows=()=>api.load('records',true), first=async()=>(await rows())[0]
  for(const uid of ['a','b']){
-  await setDoc(doc(root,'users',uid),{uid,activationKeyId:uid,deviceId:uid,status:'ACTIVE',role:'SKOLITEL'})
-  await setDoc(doc(root,'activation_keys',uid),{userId:uid,deviceId:uid,status:'USED',trainer:true})
-  await setDoc(doc(root,'devices',uid),{uid,status:'ACTIVE'})
+  await setDoc(doc(root,'activation_keys',uid),{status:'UNUSED',trainer:true})
+  const db=uid==='a'?a:b, batch=writeBatch(db)
+  batch.update(doc(db,'activation_keys',uid),{userId:uid,deviceId:uid,status:'USED',activatedAt:stamp()})
+  batch.set(doc(db,'users',uid),{uid,activationKeyId:uid,deviceId:uid,status:'ACTIVE',role:'USER',firstName:'Eva',lastName:'Model',courierId:uid})
+  batch.set(doc(db,'devices',uid),{uid,deviceId:uid,platform:'ANDROID',status:'ACTIVE'})
+  await batch.commit()
  }
  const p='training/a/records/one',h='training/a/history/one'
  const initial={trainerName:'Eva Model',studentName:'Jan Žák',date:'2026-12-10',warehouse:'Liboc',cycle:'OT',start:'07:00',rounds:2,createdAt:stamp()}

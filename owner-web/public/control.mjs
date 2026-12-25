@@ -1,4 +1,4 @@
-import {OWNER, flags, userName, norm, escape as h, warehouse, filterData, sum, match, addressId, dateFilter} from './model.mjs'
+import {OWNER, flags, userName, norm, escape as h, warehouse, filterData, sum, match, addressId, dateFilter, lessonStats} from './model.mjs'
 import {connect, config, resolveProject, saveProject, devHost} from './store.mjs'
 import {streetMap,mercator} from './map.mjs'
 
@@ -79,6 +79,8 @@ detail.addEventListener('close',()=>{
   if(detail.open || exiting)return
   mapView?.stop()
   mapView=null
+  viewedLesson=null
+  confirmAction=null
   $('#dialogBody').replaceChildren()
   document.body.append(toast)
 })
@@ -316,14 +318,108 @@ function blocks() {
       h(date(b.date)),duration(b.start),personLink(b.uid),h(warehouse(b.warehouse)),h(b.rings)
     ],['new','old'])
 }
+let lessonFilter='all'
+const lessonLabels={EDIT:'Изменено школителем',DELETE:'Удалено школителем',OWNER_EDIT:'Изменено владельцем',RESTORE:'Восстановлено владельцем'}
+const lessonStatus=t=>t.state==='DELETED'?badge(t.action==='DELETE'?'Удалено школителем':'Удалено','red'):
+  badge(lessonLabels[t.action] || 'Активно',t.action==='EDIT'?'orange':'positive')
+const lessonById=id=>data.records.find(t=>t._path===id)
 function training() {
-  const completed=visible.records.filter(t=>Number.isInteger(t.score))
-  return box('Результаты A2',`<div class="row">${badge('Обучений · '+visible.records.length)}${badge('Завершено тестов · '+completed.length,'positive')}
-    ${completed.length?badge('Средний балл · '+(sum(completed,'score')/completed.length).toFixed(1)+' из 20','orange'):''}</div>`,btn('forms','Формы и инструкции'))+
-    listing('training','Ученики',visible.records,['Дата','Ученик','Školitel','Склад','Кольца','Вариант','Результат'],t=>[
-      h(date(t.date))+`<small>${h(t.start)}</small>`,h(t.studentName),btn('person',t.trainerName,t.uid,'link'),h(warehouse(t.warehouse)),
-      h(t.cycle+' × '+t.rounds),h(t.variant || '—'),t.score!=null?badge(t.score+' / 20','positive')+`<small>${stamp(t.finishedAt)}</small>`:badge(t.variant?'В процессе':'Запись')
+  const stat=lessonStats(visible.records)
+  const filters=[['all','Все'],['active','Активные'],['edited','Изменены школителем'],['deleted','Удалённые']]
+  const rows=visible.records.filter(t=>lessonFilter==='all' || (lessonFilter==='deleted'?t.state==='DELETED':
+    t.state!=='DELETED' && (lessonFilter==='active' || t.action==='EDIT')))
+  return box('Результаты A2',`<div class="row">${badge('Обучений · '+stat.active)}${badge('Завершено тестов · '+stat.completed,'positive')}
+    ${stat.completed?badge('Средний балл · '+stat.average.toFixed(1)+' из 20','orange'):''}${badge('Удалено · '+stat.deleted,'red')}</div>`,
+    btn('forms','Формы и инструкции'))+
+    '<div class="row">'+filters.map(([id,text])=>btn('lesson-filter',text,id,id===lessonFilter?'active':'')).join('')+'</div>'+
+    listing('training','Записи',rows,['Дата','Ученик','Školitel','Склад','Кольца','Тест A2','Статус'],t=>[
+      h(date(t.date))+`<small>${h(t.start)}</small>`,btn('lesson',t.studentName,t._path,'link'),
+      t.uid===OWNER?h(t.trainerName):btn('person',t.trainerName,t.uid,'link'),h(warehouse(t.warehouse)),
+      h(t.cycle+' × '+t.rounds),t.variant?`<small>№ ${h(t.variant)}</small>`+(t.score!=null?badge(t.score+' / 20','positive')+`<small>${stamp(t.finishedAt)}</small>`:badge('В процессе')):'—',
+      `<div class="lesson-status">${lessonStatus(t)}${t.reason?'<small>'+h(t.reason)+'</small>':''}${btn('lesson','Открыть',t._path)}</div>`
     ],['new','old','student'])
+}
+const lessonFields=[
+  ['studentName','Ученик'],['trainerName','Školitel'],['account','Аккаунт'],['date','Дата',date],['start','Начало'],
+  ['warehouse','Склад',warehouse],['cycle','Тип'],['rounds','Колец'],['variant','Вариант'],['score','Балл из 20'],
+  ['finishedAt','Тест завершён',stamp],['state','Статус',v=>v==='DELETED'?'Удалено':'Активно']
+]
+function lessonCells(t,uid) {
+  return lessonFields.map(([key,,format])=>key==='account'?person(uid)+' · #'+userId(uid):format?format(t[key]):t[key]??'—')
+}
+function lessonDiff(evt) {
+  const a=lessonCells(evt.before,evt.fromUid), b=lessonCells(evt.after,evt.toUid)
+  return `<div class="lesson-diff"><small>Поле</small><b>До</b><b>После</b>${lessonFields.map(([,label],i)=>
+    `<small>${label}</small><div>${h(a[i])}</div><div class="${a[i]!==b[i]?'orange':''}">${h(b[i])}</div>`).join('')}</div>`
+}
+let viewedLesson=null
+async function lessonDetails(t) {
+  const cells=lessonCells(t,t.uid)
+  modal(t.studentName,`<div class="row">${lessonStatus(t)}${badge('Версия '+((t.rev??0)+1))}<small>${stamp(t.updatedAt||t.createdAt)}</small></div>
+    ${t.reason?'<p class="notice">Причина · '+h(t.reason)+'</p>':''}
+    <div class="lesson-grid">${lessonFields.map(([,label],i)=>`<div><small>${label}</small>${h(cells[i])}</div>`).join('')}</div>
+    <div class="row">${t.state==='DELETED'?btn('restore-lesson','Восстановить',t._path,'hot'):''}
+      ${btn('edit-lesson','Изменить',t._path,t.state==='DELETED'?'':'hot')}${btn('purge-lesson','Удалить навсегда',t._path,'danger')}</div>
+    <h3>История изменений</h3><div class="stack" id="changes" aria-live="polite">Загрузка…</div>`,true)
+  const slot=$('#changes')
+  viewedLesson=null
+  try {
+    const events=await api.lessonHistory(t)
+    if(exiting || !detail.open || !slot.isConnected)return
+    viewedLesson={t,events}
+    slot.innerHTML=events.length?events.map((evt,i)=>`<details class="revision" ${i===events.length-1?'open':''}>
+      <summary>${h(lessonLabels[evt.after.action]||'Изменение')} · ${stamp(evt.at)} · ${h(person(evt.after.actor))}</summary>
+      ${evt.after.reason?'<p>Причина · '+h(evt.after.reason)+'</p>':''}
+      ${lessonDiff(evt)}
+      <div class="row">${btn('revert-before','Вернуть версию до',i)}${i<events.length-1?btn('revert-after','Вернуть версию после',i):''}</div>
+    </details>`).reverse().join(''):'Правок пока нет.'
+  } catch(e) {slot.textContent=describe(e)}
+}
+function editLesson(t) {
+  const options=new Set([t.uid,OWNER,...data.users.filter(u=>u.status==='ACTIVE' && keyOf(u)?.trainer).map(u=>u.uid)])
+  modal('Изменить школение',`<form data-save="lesson" data-id="${h(t._path)}">
+    ${t.state==='DELETED'?'<small>После правки запись останется удалённой. Чтобы вернуть её в приложение, нажми «Восстановить».</small>':''}
+    ${field('Ученик','studentName',t.studentName,'text','required maxlength="100"')}
+    <label>Аккаунт Školitel<select name="toUid">${[...options].map(uid=>opt(uid,person(uid)+(uid===OWNER?'':' · #'+userId(uid)),uid===t.uid)).join('')}</select></label>
+    <small>При смене аккаунта запись перейдёт к другому наставнику. Ответы на вопросы хранятся только на исходном телефоне.</small>
+    ${field('Имя и фамилия Školitel','trainerName',t.trainerName,'text','required maxlength="100"')}
+    <div class="lesson-pair">
+    ${field('Дата','date',t.date,'date','required')}${field('Начало','start',t.start,'time','required')}
+    ${field('Склад','warehouse',t.warehouse,'text','required maxlength="60"')}
+    <label>Тип<select name="cycle">${['OT','REG'].map(v=>opt(v,v,v===t.cycle)).join('')}</select></label>
+    ${field('Колец','rounds',t.rounds,'number','required min="0" max="99"')}
+    ${field('Вариант','variant',t.variant,'number','min="1" max="100"')}
+    ${field('Балл из 20','score',t.score,'number','min="0" max="20"')}</div>
+    <small>Пустые поля варианта и балла сбросят тест. Если меняешь вариант, проверь и результат.</small>
+    ${field('Причина правки владельца (необязательно)','reason','','text','maxlength="240"')}
+    <button class="hot">Сохранить изменения</button></form>`)
+  const inputs=$('[data-save=lesson]').elements
+  inputs.toUid.onchange=()=>{
+    const uid=inputs.toUid.value
+    inputs.trainerName.value=uid===t.uid?t.trainerName:uid===OWNER?'':userName(users.get(uid))
+  }
+}
+function lessonAction(action,id) {
+  if(action==='revert-before'||action==='revert-after') {
+    const {events,t}=viewedLesson
+    const evt=events[id],before=action==='revert-before'
+    const patch=before?evt.before:evt.after,uid=before?evt.fromUid:evt.toUid
+    return ask('Вернуть выбранную версию?',`<p>${h(patch.studentName)} · ${h(date(patch.date))} · ${h(patch.trainerName)}</p>
+      <p>Будут восстановлены все поля, включая результат теста. Предыдущие версии сохранятся.</p>
+      ${lessonDiff({before:t,after:patch,fromUid:t.uid,toUid:uid})}`,
+      ()=>api.changeLesson(t,patch,'REVERT',uid),'Вернуть версию')
+  }
+  const t=lessonById(id)
+  if(!t)return notify('Обнови список обучений')
+  const who=`<p>${h(t.studentName)} · ${h(date(t.date))} · ${h(t.trainerName)}</p>`
+  if(action==='lesson')return lessonDetails(t)
+  if(action==='edit-lesson')return editLesson(t)
+  if(action==='restore-lesson')return ask('Восстановить школение?',who+'<small>Запись вернётся в список наставника после синхронизации.</small>',
+    ()=>api.changeLesson(t,{},'RESTORE'),'Восстановить')
+  if(action==='purge-lesson')return ask('Удалить школение навсегда?',who+
+    '<p class="red">Запись и вся история правок будут удалены без возможности восстановления.</p>'+
+    '<label class="check"><input type="checkbox" required> Подтверждаю окончательное удаление</label>',
+    ()=>api.purgeLesson(t),'Удалить навсегда')
 }
 function formSettings() {
   const t=data.trainingConfig.find(k=>k._id==='main')||{}
@@ -428,6 +524,7 @@ function addressDetails(hash,typed='') {
       .map(({r})=>[h(date(r.date)),h(person(r.uid)),ringLink(r)]))):''}`)
 }
 const actions={
+  LESSON_EDIT:'Школение изменено', LESSON_RESTORE:'Школение восстановлено', LESSON_PURGE:'Школение удалено навсегда',
   KEY_CREATED:'Создан ключ', KEY_DELETED:'Удалён ключ', TRAINER_ROLE:'Роль Školitel', USER_UPDATED:'Изменён профиль',
   USER_STATUS:'Статус курьера', BLACKLIST:'Блокировка', BLACKLIST_REMOVED:'Снята блокировка',
   USER_DELETED:'Удалён профиль', TRAINING_LINKS:'Материалы обучения', REQUEST_BLOCKS:'Запрос блоков',
@@ -502,11 +599,15 @@ function act(action,id) {
   if(action.startsWith('courier-'))return navigate(action.slice(8),id)
   switch(action) {
     case 'view':return navigate(id)
+    case 'lesson-filter': lessonFilter=id;pages.training=0;return render()
+    case 'lesson':case 'edit-lesson':case 'restore-lesson':case 'purge-lesson':case 'revert-before':case 'revert-after':
+      return lessonAction(action,id)
     case 'sync':
       busy=true
       return sync().finally(()=>busy=false)
     case 'period':return period(+id)
     case 'clear':
+      lessonFilter='all'
       for(const field of ['uid','q','from','to','month'])$('#'+field).value=''
       pages={}
       return render()
@@ -596,6 +697,7 @@ detail.addEventListener('submit',async e=>{
   const a=addresses.get(id)
   switch(save) {
     case 'confirm':return commit(()=>confirmAction(v))
+    case 'lesson':return commit(()=>api.changeLesson(lessonById(id),v,'OWNER_EDIT',v.toUid))
     case 'forms':return commit(()=>api.forms(v))
     case 'profile':return commit(()=>api.profile(users.get(id),v))
     case 'address':

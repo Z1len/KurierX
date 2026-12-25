@@ -68,3 +68,45 @@ test('Map handles missing positions and identical addresses',()=>{
     assert.ok(Math.abs(v.y-view.y)*256*2**view.z<125)
   }
 })
+import {lessonVersion,sameLesson,lessonStats,OWNER} from './public/model.mjs'
+const original={trainerName:'Eva Model',studentName:'Jan Žák',date:'2026-03-20',warehouse:'Liboc',
+  rounds:2,variant:80,score:17,start:'07:00',cycle:'OT',createdAt:100,finishedAt:200}
+test('Owner corrections preserve exams, distinguish zeroes, and support reversal',()=>{
+  const edited=lessonVersion(original,{rounds:'0',date:'2026-03-23',trainerName:'Иван Петров',score:'0',uid:'x',_path:'x'},'OWNER_EDIT',300)
+  assert.equal(edited.rev,1)
+  assert.equal(edited.rounds,0)
+  assert.equal(edited.score,0)
+  assert.equal(edited.variant,80)
+  assert.equal(edited.finishedAt,200)
+  assert.equal(edited.actor,OWNER)
+  assert.equal(edited.trainerName,'Иван Петров')
+  assert.equal(edited.uid,undefined)
+  assert.equal(edited._path,undefined)
+  const deleted={...edited,rev:2,action:'DELETE',actor:'a',reason:'duplicate',state:'DELETED'}
+  assert.equal(lessonVersion(deleted,{rounds:2},'OWNER_EDIT',400).state,'DELETED')
+  assert.equal(lessonVersion(deleted,{},'RESTORE',400).state,'ACTIVE')
+  const reverted=lessonVersion(deleted,original,'REVERT',400)
+  assert.deepEqual(reverted,{...original,rev:3,state:'ACTIVE',actor:OWNER,reason:'',action:'RESTORE'})
+  const reset=lessonVersion(reverted,{variant:'',score:''},'OWNER_EDIT',400)
+  for(const key of ['variant','score','finishedAt'])assert.ok(!(key in reset))
+  assert.equal(lessonVersion(reset,{variant:11,score:20},'OWNER_EDIT',500).finishedAt,500)
+})
+test('Concurrent edits, exam updates and invalid forms cannot pass a fresh-record check',()=>{
+  assert.equal(sameLesson(original,null),false)
+  assert.equal(sameLesson({...original,uid:'a',_id:'1'},{...original}),true)
+  for(const field of ['rev','score','variant','state','studentName','actor','updatedAt','finishedAt']){
+    assert.equal(sameLesson(original,{...original,[field]:777}),false)
+  }
+  for(const patch of [{date:'2026-02-29'},{variant:0},{score:21},{start:'24:30'},{rounds:'1.2'},
+      {trainerName:'Ivan'},{studentName:'<script>'},{cycle:'NONE'},{warehouse:''},{variant:'',score:'2'}]){
+    assert.throws(()=>lessonVersion(original,patch,'OWNER_EDIT',500))
+  }
+})
+test('Deleted training remains searchable and does not count towards results',()=>{
+  const removed={...original,uid:'a',state:'DELETED'}
+  const data={users:[],rings:[],months:[],records:[removed,{...original,score:0}]}
+  const {records}=filterData(data,{q:'zak'})
+  assert.deepEqual(records,data.records)
+  assert.deepEqual(lessonStats(records),{active:1,deleted:1,completed:1,average:0})
+  assert.deepEqual(lessonStats([removed]),{active:0,deleted:1,completed:0,average:null})
+})

@@ -25,6 +25,10 @@ export async function signInWithEmailAndPassword(a,email,password) {
 """,
     "firebase-firestore.js": """
 const now=Date.now(), date='2026-03-20', addr='Testovací 123/4', hash='b'.repeat(64)
+const lesson={date,trainerName:'Eva Model',studentName:'Jan Žák',warehouse:'LIBOC',rounds:2,
+    variant:80,score:17,start:'07:00',cycle:'OT',createdAt:now,finishedAt:now}
+const deleted={...lesson,rev:1,action:'DELETE',reason:'Дубликат <img id="unsafe">',actor:'a',state:'DELETED'}
+export const Timestamp={now:()=>Date.now()}
 const source={
  'users/a':{firstName:'Eva',lastName:'Model',courierId:'T17',activationKeyId:'k',status:'ACTIVE',deviceId:'phone',uid:'a'},
  'devices/phone':{uid:'a',manufacturer:'Example',model:'Phone',androidVersion:15,appVersion:'2.6.0'},
@@ -32,7 +36,8 @@ const source={
  'operations/a/rings/2':{uid:'a',routeId:'2',date,startedAt:now,finishedAt:now,type:'OT',warehouse:'LIBOC',
     orders:[{name:'<b id="unsafe">Test</b>',address:addr,hash,tipHellers:3900,packages:6,lat:50.10,lon:14.5},
             {name:'Jan Example',address:addr,hash,tipHellers:1500,packages:7,lat:50.10,lon:14.5}]},
- 'training/a/records/1':{date,trainerName:'Eva Model',studentName:'Jan Žák',warehouse:'LIBOC',rounds:2,variant:80,score:17,start:'07:00',cycle:'OT'},
+ 'training/a/records/1':{...deleted,updatedAt:now},
+ 'training/a/history/1':{events:[{before:lesson,after:deleted,at:now,fromUid:'a',toUid:'a'}]},
  ['address_hints/'+hash+'/reports/a']:{tags:['NO_LIFT'],updatedAt:now},
  'addressEvents/1':{author:'a',action:'PUBLISH',hash,flags:['NO_LIFT'],createdAt:now}
 }
@@ -145,6 +150,35 @@ def run(browser, w, height):
     click("forms")
     el('[name=formUrl]').fill("https://example.test/guide")
     submit("forms")
+    expect(el('#body')).to_contain_text("Обучений · 0")
+    click("lesson")
+    expect(el('#changes')).to_contain_text("Дубликат")
+    expect(el('#changes')).to_contain_text("Удалено школителем")
+    assert el("#unsafe").count() == 0
+    assert el("dialog").evaluate("(d)=>d.scrollWidth <= d.clientWidth+2")
+    click("restore-lesson")
+    submit("confirm")
+    expect(el('#body')).to_contain_text("Обучений · 1")
+    click("lesson")
+    click("edit-lesson")
+    el('dialog [name=rounds]').fill('5')
+    el('dialog [name=date]').fill('2026-03-21')
+    el('dialog [name=score]').fill('0')
+    submit("lesson")
+    expect(el('#body')).to_contain_text("OT × 5")
+    expect(el('#body')).to_contain_text("0 / 20")
+    click("lesson")
+    expect(el('#changes details')).to_have_count(3)
+    click("revert-before")
+    submit("confirm")
+    expect(el('#body')).to_contain_text("OT × 2")
+    expect(el('#body')).to_contain_text("17 / 20")
+    click("lesson")
+    click("purge-lesson")
+    assert not el('dialog form').evaluate("(f)=>f.checkValidity()")
+    el('dialog input[type=checkbox]').check()
+    submit("confirm")
+    expect(el('#body')).not_to_contain_text("Jan Žák")
     tab("keys")
     click("issue")
     el('[name=trainer]').check()

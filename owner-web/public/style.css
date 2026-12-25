@@ -142,3 +142,13 @@ dialog .top h2{flex:1}
   dialog .top{top:-15px}
   #toast{width:94vw}
 }
+.lesson-status{display:grid;justify-items:start;gap:6px;max-width:22em}
+.lesson-status small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lesson-status .badge{white-space:normal}
+.lesson-grid,.lesson-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:14px}
+.lesson-grid,.revision{padding:16px;border:1px solid var(--line);border-radius:14px;background:#191d25}
+.revision summary{font-weight:650;font-size:.95rem;color:var(--ice)}
+.lesson-diff{display:grid;grid-template-columns:minmax(0,.84fr) repeat(2,minmax(0,1.3fr));align-items:stretch}
+.lesson-diff>*{padding:8px 4px;border-bottom:1px solid var(--line)}
+.lesson-diff .orange{background:#ff713211}
+@media(max-width:730px){.lesson-status{justify-items:end;margin-left:auto}.revision{padding:10px}.lesson-diff{font-size:.9rem}}
