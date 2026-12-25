@@ -258,10 +258,51 @@ service cloud.firestore {
       allow read: if isOwner() || (signedIn() && trainer(request.auth.uid));
       allow write: if isOwner();
     }
+    // History is private to the owner. A trainer may append exactly one true
+    // before/after pair, in the same commit as the corresponding revision.
+    function recordPath(uid,entry) {
+      return /databases/$(database)/documents/training/$(uid)/records/$(entry);
+    }
+    function historyPath(uid,entry) {
+      return /databases/$(database)/documents/training/$(uid)/history/$(entry);
+    }
+    function retiredPath(uid,entry) {
+      return /databases/$(database)/documents/training/$(uid)/retired/$(entry);
+    }
+    function validEvent(e,old,d,uid) {
+      return e.keys().hasOnly(['before','after','at','fromUid','toUid'])
+        && e.before == old && e.after is map
+        && !('updatedAt' in e.after) && e.after.diff(d).affectedKeys().hasOnly(['updatedAt'])
+        && e.at is timestamp && e.fromUid == uid && e.toUid == uid;
+    }
+    function appended(uid,entry,old,d) {
+      let p = historyPath(uid,entry);
+      let prior = exists(p) ? get(p).data.events : [];
+      let doc = getAfter(p).data;
+      let events = doc.events;
+      return doc.keys().hasOnly(['events']) && events is list && events.size() == prior.size()+1
+        && events == prior.concat([events[prior.size()]])
+        && validEvent(events[prior.size()],old,d,uid);
+    }
+    match /training/{uid}/history/{entry} {
+      function paired() {
+        let p = recordPath(uid,entry);
+        let old = get(p).data;
+        let d = getAfter(p).data;
+        // The record write also checks the entire append, including the prefix.
+        return d.rev == old.get('rev',0)+1 && d.updatedAt == request.time && d.actor == uid;
+      }
+      allow read, write: if isOwner();
+      allow create,update: if trainer(uid) && paired();
+    }
+    // A non-personal marker prevents old phones re-creating purged or moved IDs.
+    match /training/{uid}/retired/{entry} {
+      allow get: if trainer(uid);
+      allow read, write: if isOwner();
+    }
     match /training/{uid}/records/{entry} {
-      function validLesson() {
-        let d = request.resource.data;
-        return d.keys().hasOnly(['trainerName','studentName','date','warehouse','cycle','start','rounds','createdAt','variant','score','finishedAt'])
+      function validLesson(d) {
+        return d.keys().hasOnly(['trainerName','studentName','date','warehouse','cycle','start','rounds','createdAt','variant','score','finishedAt','rev','state','action','actor','updatedAt','reason'])
           && d.trainerName is string && d.trainerName.size() <= 100
           && d.studentName is string && d.studentName.size() <= 100
           && d.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
@@ -269,11 +310,33 @@ service cloud.firestore {
           && d.start is string && d.start.size() <= 5 && d.createdAt is timestamp
           && d.rounds is int && d.rounds >= 0 && d.rounds <= 99
           && (!('variant' in d) || (d.variant is int && d.variant >= 1 && d.variant <= 100))
+          && (('score' in d) == ('finishedAt' in d))
           && (!('score' in d) || ('variant' in d && d.score is int && d.score >= 0 && d.score <= 20 && d.finishedAt is timestamp));
       }
+      function examProgress(old,d) {
+        return !('score' in old) && ('variant' in d)
+          && (!('variant' in old) || old.variant == d.variant)
+          && d.diff(old).affectedKeys().hasOnly(['variant','score','finishedAt']);
+      }
+      function manualChange(old,d) {
+        let changed = d.diff(old).affectedKeys();
+        let fields = ['studentName','trainerName','date','warehouse','cycle','start','rounds'];
+        return d.rev is int && d.rev == old.get('rev',0)+1 && d.actor == uid
+          && d.updatedAt == request.time && d.reason is string && d.reason.size() <= 500
+          && d.reason.matches('(?s).*[^\\s\\p{Z}\\p{Cf}].*')
+          && changed.hasOnly(fields.concat(['rev','state','action','reason','actor','updatedAt']))
+          && ((d.action == 'EDIT' && d.state == 'ACTIVE' && changed.hasAny(fields))
+            || (d.action == 'DELETE' && d.state == 'DELETED' && !changed.hasAny(fields)))
+          && appended(uid,entry,old,d);
+      }
       allow read: if isOwner() || trainer(uid);
-      allow create,update: if (isOwner() || trainer(uid)) && validLesson();
-      allow delete: if isOwner();
+      allow create: if (isOwner() || trainer(uid)) && !existsAfter(retiredPath(uid,entry))
+        && validLesson(request.resource.data)
+        && (isOwner() || !request.resource.data.keys().hasAny(['rev','state','action','actor','reason','updatedAt']));
+      allow update: if validLesson(request.resource.data) && (isOwner() ||
+        (trainer(uid) && resource.data.get('state','ACTIVE') == 'ACTIVE' &&
+          (examProgress(resource.data,request.resource.data) || manualChange(resource.data,request.resource.data))));
+      allow delete: if isOwner() && existsAfter(retiredPath(uid,entry)) && !existsAfter(historyPath(uid,entry));
     }
     match /operations/{uid}/months/{month} {
       allow read, delete: if isOwner() || ownActive(uid);

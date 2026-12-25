@@ -24,4 +24,4 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-audit --no-fund --no-save firebase-tools@14 @firebase/rules-unit-testing@5 firebase@12
-      - run: npx --no-install firebase emulators:exec --config test-emulator.json --project demo-kurierx --only firestore "node test-hints.cjs && node test-team.cjs"
+      - run: npx --no-install firebase emulators:exec --config test-emulator.json --project demo-kurierx --only firestore "node test-hints.cjs && node test-team.cjs && node test-lessons.mjs"

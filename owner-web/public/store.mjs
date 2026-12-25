@@ -1,4 +1,4 @@
-import {OWNER,newKey,digest,checkedUrl,validateTeam} from './model.mjs'
+import {OWNER,newKey,digest,checkedUrl,validateTeam,lessonVersion,sameLesson} from './model.mjs'
 
 export const devHost = () => ['localhost','127.0.0.1','[::1]'].includes(location.hostname)
 const settingsKey = 'kx-owner-public-config'
@@ -104,8 +104,51 @@ export async function connect(project, email, password) {
     })
   }
   const check = (v,reason='Данные изменились. Обнови список') => { if (!v) throw Error(reason) }
+  const lessonRefs=(uid,id)=>({
+    record:ref('training',uid,'records',id), history:ref('training',uid,'history',id),
+    retired:ref('training',uid,'retired',id)
+  })
+  const eventsOf=(snap,row)=>{
+    const events=snap.exists()?snap.data().events:[]
+    check(Array.isArray(events) && events.length===(row.rev??0),'История изменилась. Обнови список')
+    return events
+  }
+  const lessonHistory=async row=>eventsOf(await F.getDocFromServer(lessonRefs(row.uid,row._id).history),row)
+  const changeLesson=(row,patch={},mode='OWNER_EDIT',toUid=row.uid)=>
+    mutate(mode==='OWNER_EDIT'?'LESSON_EDIT':'LESSON_RESTORE',row._id,async tx=>{
+      const from=lessonRefs(row.uid,row._id),to=lessonRefs(toUid,row._id)
+      const before=(await tx.get(from.record)).data()
+      check(sameLesson(row,before))
+      const events=eventsOf(await tx.get(from.history),row)
+      const at=F.Timestamp.now(),after=lessonVersion(before,patch,mode,at)
+      if(mode==='RESTORE')check(before.state==='DELETED')
+      if(toUid!==row.uid) {
+        if(toUid!==OWNER) {
+          const user=(await tx.get(ref('users',toUid))).data()
+          check(user?.status==='ACTIVE' && user.activationKeyId,'Наставник недоступен. Обнови список')
+          const key=(await tx.get(ref('activation_keys',user.activationKeyId))).data()
+          check(key?.status==='USED' && key.userId===toUid && key.trainer===true,
+            'Назначить можно только действующего Školitel')
+        }
+        check(!(await tx.get(to.record)).exists() && !(await tx.get(to.history)).exists(),
+          'У нового наставника уже есть запись с таким номером')
+        tx.delete(from.record)
+        tx.delete(from.history)
+        tx.set(from.retired,{retired:true})
+        tx.delete(to.retired)
+      }
+      tx.set(to.record,{...after,updatedAt:timestamp()})
+      tx.set(to.history,{events:[...events,{before,after,at,fromUid:row.uid,toUid}]})
+    })
+  const purgeLesson=row=>mutate('LESSON_PURGE',row._id,async tx=>{
+    const refs=lessonRefs(row.uid,row._id)
+    check(sameLesson(row,(await tx.get(refs.record)).data()))
+    tx.delete(refs.record)
+    tx.delete(refs.history)
+    tx.set(refs.retired,{retired:true})
+  })
   return {
-    close,load,
+    close,load,lessonHistory,changeLesson,purgeLesson,
     role: (key,enabled) => mutate('TRAINER_ROLE',key._id,async tx => {
       const k = ref('activation_keys',key._id), cur = (await tx.get(k)).data()
       check(cur && cur.status===key.status && cur.userId===key.userId && Boolean(cur.trainer)===Boolean(key.trainer))
