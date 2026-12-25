@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -192,10 +193,27 @@ internal fun AddressPinMap(address:String,hint:RouteHint,modifier:Modifier) {
     editor?.let { (point,previous) -> AddressPinEditor(address,point,previous) {editor=null} }
 }
 
+internal class RouteScroll(
+    val overview: ScrollState,
+    val all: LazyListState,
+    val warnings: LazyListState,
+    val repeated: LazyListState
+)
+
+@Composable
+internal fun rememberRouteScroll(): RouteScroll {
+    val overview = rememberScrollState()
+    val all = rememberLazyListState()
+    val warnings = rememberLazyListState()
+    val repeated = rememberLazyListState()
+    return remember(overview, all, warnings, repeated) { RouteScroll(overview, all, warnings, repeated) }
+}
+
 @Composable
 internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:String?, saving:Boolean,
                         onFuel:(String)->Unit,onHome:()->Unit,onEdit:(Int)->Unit,onPlan:()->Unit,
-                        onStart:()->Unit,onDiscard:()->Unit, hints:Map<String,RouteHint>) {
+                        onStart:()->Unit,onDiscard:()->Unit, hints:Map<String,RouteHint>,
+                        scroll: RouteScroll = rememberRouteScroll()) {
     val rows = input.rows
     val context = LocalContext.current
     val settings = remember { AppSettings(context) }
@@ -213,7 +231,7 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     var detail by remember(input) { mutableIntStateOf(0) }
     var full by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+    val listState = when (filter) { 1 -> scroll.warnings; 2 -> scroll.repeated; else -> scroll.all }
     val current = input.selected.coerceIn(rows.indices)
     val pos = if(panel==Panel.CARD) detail.coerceIn(rows.indices) else current
     val stop = rows[pos]
@@ -301,7 +319,6 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         }
                     }
                 }
-                LaunchedEffect(filter){listState.scrollToItem(0)}
                 val indices=when(filter) { 1->problems; 2->same; else->rows.indices.toList() }
                 LazyColumn(Modifier.weight(1f),state=listState,contentPadding=PaddingValues(vertical=12.dp)) {
                     if(indices.isEmpty()) item { Text(if(filter==1)"Нет предупреждений по адресам" else "Совпадений нет",
@@ -320,7 +337,7 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                 }
             }
             Panel.OVERVIEW -> {
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top=8.dp),
+                Column(Modifier.weight(1f).verticalScroll(scroll.overview).padding(top=8.dp),
                     verticalArrangement=Arrangement.spacedBy(12.dp)) {
                     StreetMap(dots,road?.line ?: points,Modifier.fillMaxWidth().aspectRatio(1.48f),online,road==null,label,
                         expanded=full,onExpanded={full=it},onDot={ i ->

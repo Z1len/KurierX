@@ -104,7 +104,8 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
 
 @Composable
 internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: TripDraft?, input: TripInput,
-                       onFuel: (String) -> Unit, onHome: () -> Unit, routeNo: Int) {
+                       onFuel: (String) -> Unit, onHome: () -> Unit, routeNo: Int,
+                       routeScroll: RouteScroll = rememberRouteScroll()) {
     val scope = rememberCoroutineScope()
     var scanning by remember(input) { mutableStateOf(false) }
     var error by remember(input) { mutableStateOf<String?>(null) }
@@ -169,7 +170,8 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
             onPlan = { input.inList = false },
             onStart = { save { input.depart(repo.trips, shift.id) } },
             onDiscard = { confirmDiscard = true },
-            hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)))
+            hints = rememberRouteHints(rows.map {it.address} + Warehouses.addresses.getValue(input.warehouse)),
+            scroll = routeScroll)
     } else Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {

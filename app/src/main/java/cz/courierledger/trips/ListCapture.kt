@@ -7,7 +7,7 @@ import kotlin.math.abs
 internal data class ListReading(
     val rows: List<Stop>,
     val slots: List<Int?>,
-    val uncertain: Map<Int,Int>,
+    val uncertain: Map<Int,Int?>,
     val hidden: Set<Int>
 )
 
@@ -125,7 +125,7 @@ internal class ListCapture {
             prior.isNotEmpty() && prior.none { it.band.covers(bands[indices[j]]) }
         }) anchors.clear()
 
-        val held = mutableMapOf<Int,Int>()
+        val held = mutableMapOf<Int,Int?>()
         val present = known.filterNotNull().toSet()
         for ((pos, i) in indices.withIndex()) {
             if (known[pos] != null) continue
@@ -138,9 +138,10 @@ internal class ListCapture {
                 val old = before[slot]
                 suspect(old, next, sameBand.any { it.row == old })
             }
-            val nearest = candidates.firstOrNull { slot -> sameBand.any { it.row == before[slot] } }
-                ?: candidates.singleOrNull()
-            if (nearest != null) held[i] = nearest
+            // Two identical saved orders can both fit a noisy reading. Hold it
+            // without choosing a slot instead of manufacturing a third delivery.
+            if (candidates.isNotEmpty()) held[i] = candidates.singleOrNull()
+                ?: candidates.singleOrNull { slot -> sameBand.any { it.row == before[slot] } }
         }
         val usable = indices.filter { it !in held }
         val raw = usable.map { frame[it].card }
@@ -157,6 +158,7 @@ internal class ListCapture {
         while (anchors.size > 12) anchors.removeAt(0)
         // Inserting a missed order above the old one may have moved its number.
         val uncertain = held.mapValues { (_,slot) ->
+            if (slot == null) return@mapValues null
             after.indexOfFirst { it === before[slot] }.takeIf { it >= 0 }
                 ?: after.indexOf(before[slot]).takeIf { it >= 0 } ?: slot
         }

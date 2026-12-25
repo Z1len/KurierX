@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +56,7 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun MoreMenuPanel(
+    listState: LazyListState,
     onAccount: () -> Unit,
     onControl: (() -> Unit)? = null,
     onClients: () -> Unit,
@@ -76,6 +78,7 @@ fun MoreMenuPanel(
     val accent = MaterialTheme.colorScheme.primary
 
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),

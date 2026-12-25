@@ -21,6 +21,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -130,6 +132,12 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     var fromTrip by rememberSaveable { mutableStateOf(false) }
     var developerUnlocked by remember { mutableStateOf(false) }
     var moreResetKey by remember { mutableIntStateOf(0) }
+    // Keep parent scroll positions mounted while a child screen or another tab
+    // replaces the list. Only index and pixel offset go into saved instance state.
+    val moreList = rememberLazyListState()
+    val hasOrders by remember(input) { derivedStateOf { input.rows.isNotEmpty() } }
+    val homeList = key(shiftId, hasOrders) { rememberLazyListState() }
+    val routeScroll = key(input.planToken, currentDraft?.startedAt) { rememberRouteScroll() }
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
 
     MaterialTheme(colorScheme = AppDarkColors) {
@@ -152,7 +160,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                     else HomeScreen(repo, state, vm, developerUnlocked, onBook={showAddresses=true},
                         onOpenScanner = { tab = Tab.TRIP }, onDeveloperUnlocked = { developerUnlocked = true },
                         onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
-                        input = input, activeTrip = currentDraft)
+                        input = input, activeTrip = currentDraft, homeList = homeList)
                     Tab.CALENDAR -> CalendarScreen(repo, state.calendar)
                     Tab.STATS -> StatsScreen(vm)
                     Tab.FINDER -> {
@@ -167,8 +175,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                         } else FinderScreen()
                     }
                     Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
-                        onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME })
-                    Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true })
+                        onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME }, routeScroll = routeScroll)
+                    Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true }, menuList = moreList)
                 }
             }
         }
@@ -191,7 +199,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
 }
 
 @Composable
-internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?) {
+internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?,
+                        homeList: LazyListState = rememberLazyListState()) {
     val openTrip = activeTrip != null || input.rows.isNotEmpty()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -222,6 +231,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = homeList,
         contentPadding = PaddingValues(top = 18.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -911,6 +921,7 @@ private data class CalendarStoredPhoto(val uri: Uri, val localPath: String, val 
 
 @Composable
 private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryEntity>) {
+    val calendarList = rememberLazyListState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val engine = remember { OcrEngine(context) }
@@ -1047,6 +1058,7 @@ private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryE
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 12.dp),
+        state = calendarList,
         contentPadding = PaddingValues(top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1594,7 +1606,8 @@ private fun StatMetric(label: String, value: String, modifier: Modifier = Modifi
 private enum class MorePage { MENU, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
-private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit) {
+internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit,
+                        menuList: LazyListState) {
     var page by remember { mutableStateOf(MorePage.MENU) }
     LaunchedEffect(resetKey) { page = MorePage.MENU }
     val authorize = rememberDeveloperAccess(developerUnlocked, { onDeveloperUnlocked(true) }, page)
@@ -1619,6 +1632,7 @@ private fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked
         MorePage.SETTINGS -> SettingsScreen(repo, onBack = { page = MorePage.MENU })
         MorePage.MENU -> Column(Modifier.fillMaxSize()) {
             MoreMenuPanel(
+                listState = menuList,
                 onAccount = { page = MorePage.ACCOUNT },
                 onControl = if (licenseState is LicenseState.Owner) ({ page = MorePage.CONTROL }) else null,
                 onClients = { page = MorePage.CLIENTS },
@@ -2216,6 +2230,7 @@ private fun GoalsScreen(repo: CourierRepository, onBack: () -> Unit) {
 
 @Composable
 private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
+    val shiftList = rememberLazyListState()
     val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
     val reports by vm.reports.collectAsState()
     val summaries = reports.data?.history.orEmpty()
@@ -2235,6 +2250,7 @@ private fun ShiftsScreen(repo: CourierRepository, developerUnlocked: Boolean, on
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        state = shiftList,
         contentPadding = PaddingValues(top = 14.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {

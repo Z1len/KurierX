@@ -161,4 +161,15 @@ class ListCaptureTest {
         assertEquals(listOf(a.stop()),twice.rows)
         assertEquals(listOf(0),twice.slots.filterNotNull())
     }
+
+    @Test fun ambiguousReadingAfterReopenDoesNotCreateAThirdOrder() {
+        val existing = listOf(a.stop(),a.stop())
+        val noisy = a.copy(address="Smyštená 123/4, Testov 10000")
+        repeat(5) {
+            val result = reader.read(existing,listOf(box(noisy)),18,1080,1920)
+            assertEquals(existing,result.rows)
+            assertEquals(setOf(0),result.uncertain.keys)
+            assertEquals(null,result.uncertain[0])
+        }
+    }
 }

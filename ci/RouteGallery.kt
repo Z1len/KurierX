@@ -392,6 +392,23 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("moreScroll",false)) {
+            val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+            val repo = cz.courierledger.domain.CourierRepository(db,applicationContext)
+            val manager = cz.courierledger.security.LicenseManager(applicationContext)
+            setContent {
+                val position = androidx.compose.foundation.lazy.rememberLazyListState()
+                MaterialTheme(colorScheme = AppDarkColors) {
+                    Scaffold(bottomBar = { KurierNavigation(Tab.MORE) {} }) { pad ->
+                        Box(Modifier.fillMaxSize().padding(pad)) {
+                            MoreScreen(repo, 0, false, manager, cz.courierledger.security.LicenseState.Loading,
+                                onDeveloperUnlocked = {}, onStartTutorial = {}, menuList = position)
+                        }
+                    }
+                }
+            }
+            return
+        }
         val testDraft = intent.getStringExtra("draftLifecycle")
         if (testDraft == "partial" || testDraft == "depart") {
             draftScreen(testDraft)

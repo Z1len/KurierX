@@ -120,6 +120,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val held = reading?.uncertain.orEmpty()
             val active = cards.indices.firstOrNull { it !in done && it !in hidden && it !in held }
                 ?: held.keys.firstOrNull()
+            val uncertain = active != null && active in held
             val suspect = active?.let { held[it] }
             val focusIndex = active ?: cards.indices.lastOrNull { it !in hidden }
             val focus = focusIndex?.let { cards[it] }
@@ -128,6 +129,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 (complete || noChange >= 3)
             val message = when {
                 suspect != null -> "Похож на №${suspect+1}. Повтор не добавлен. Если заказ другой, покажи обе карточки вместе."
+                uncertain -> "В списке есть похожие заказы. Повтор не добавлен. Покажи карточки вместе."
                 conflict && history -> "Сверь клиента и карго вручную. Данные не совпали."
                 conflict -> "Один адрес? Покажи обе карточки вместе или проверь заказ вручную."
                 active != null && complete -> "Список заполнен. Проверь заказ в оранжевой рамке."
@@ -151,7 +153,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 val slot = focusIndex?.let { slots[it] }
                 val label = when {
                     suspect != null -> "Сверь №${suspect+1}"
-                    conflict -> "Проверить"
+                    uncertain || conflict -> "Проверить"
                     active != null -> "Считываю"
                     slot != null && !history && !added -> "✓ Уже учтён №${slot+1}"
                     slot != null -> "✓ №${slot+1}"
@@ -159,7 +161,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 }
                 "$label  ·  ${focus.fullName.ifBlank { focus.address }}  ·  ${bagLabel(focus.bags)} пак."
             }
-            Feedback(message,current,done,hidden,suspect != null)
+            Feedback(message,current,done,hidden,uncertain)
         }
     }
 }

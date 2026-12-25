@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-fuel-255
+  group: verify-kx-fuel-255-scroll
   cancel-in-progress: true
 jobs:
   verify:
@@ -348,6 +348,7 @@ jobs:
           PY
           tap 'Заказ №2 выше'
           sleep 1
+          python3 ci/check_scroll.py stops
           tap 'Сложные '
           shot warnings
           tap 'Petržílkova 18'
@@ -403,6 +404,10 @@ jobs:
             shot "removed-$mode"
             echo "KX checked confirmed deletion in production home UI without a PIN, mode=$mode"
           done
+          adb shell am force-stop cz.courierledger
+          adb shell am start -W -n cz.courierledger/.ui.RouteGallery --ez moreScroll true
+          python3 ci/check_scroll.py more
+          shot more-back
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4
