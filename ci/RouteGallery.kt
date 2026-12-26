@@ -124,6 +124,7 @@ class RouteGallery : ComponentActivity() {
             appendLine(jitter)
             appendLine("KX ML Kit dashboard distance=${RouteCheck.remainingKm(ocr)} km")
             appendLine("KX mileage preserved through draft, start, edit, review and finish, manual correction retained")
+            appendLine("KX checked rescan, manual priority and portable mileage snapshot restore")
             appendLine(reacquireFixture())
             appendLine("KX synthetic dashboard counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
             appendLine("Names: ${cards.map { it.fullName }}")
@@ -217,6 +218,19 @@ class RouteGallery : ComponentActivity() {
             val shift = dao.insertShift(ShiftEntity(date=date, plannedRings=3, status=ShiftStatus.ACTIVE))
             val km = KurierXFeatureStore(applicationContext)
             km.developerRemoveRouteKm(1L)
+            TripInput(Warehouse.LIBOC, null).apply {
+                applyDashboard(18, 44.0)
+                applyDashboard(18, null)
+                check(remainingKm == 44.0)
+                applyDashboard(12, null)
+                check(count == "12" && remainingKm == null)
+                applyDashboard(12, 27.5)
+                check(remainingKm == 27.5)
+                mileageEdited = true
+                remainingKm = 28.0
+                applyDashboard(13, 30.0)
+                check(count == "13" && remainingKm == 28.0)
+            }
             val fresh = TripInput(Warehouse.LIBOC,null).apply {
                 count = stops.size.toString()
                 rows = stops.take(3)
@@ -288,6 +302,13 @@ class RouteGallery : ComponentActivity() {
             dao.audit(cz.courierledger.db.AuditLogEntity(action="ROUTE_KM_PENDING", entityType="Route",
                 entityId=savedId.toString(), oldValue=null, newValue="44.5", source=DataSource.OCR))
             store.syncMileage()
+            check(km.routeKm(savedId) == 45.25)
+            val portable = km.portableMileage()
+            km.setRouteKm(savedId, 20.0)
+            km.setRouteKm(999L, 15.0)
+            km.restoreMileage(portable)
+            check(km.routeKm(savedId) == 45.25 && km.routeKm(999L) == null)
+            check(runCatching { km.restoreMileage("""{"1":-7}""") }.isFailure)
             check(km.routeKm(savedId) == 45.25)
             km.developerRemoveRouteKm(savedId)
             val delivery = dao.ordersForRoute(savedId).first { it.rawAddress == stops.first().address }

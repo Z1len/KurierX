@@ -66,6 +66,13 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     var selected by mutableIntStateOf(draft?.let(TripStore::selected) ?: 0)
     val hasPlan get() = rows.isNotEmpty() || (count.toIntOrNull() ?: 0) in 1..999 || remainingKm != null
 
+    fun applyDashboard(orders: Int, km: Double?) {
+        // A confirmed change of plan invalidates the previous OCR reading.
+        // Rechecking the same plan with a cropped frame must not erase a good value.
+        if (!mileageEdited && (km != null || count.toIntOrNull() != orders)) remainingKm = km
+        count = orders.toString()
+    }
+
     fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
         count.toIntOrNull() ?: 0, rows, remainingKm, correctionRevision, mileageEdited)
 

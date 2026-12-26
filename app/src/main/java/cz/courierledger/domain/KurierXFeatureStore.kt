@@ -111,6 +111,18 @@ class KurierXFeatureStore(context: Context) {
         .mapNotNull { (key, value) -> key.toLongOrNull()?.let { it to value } }
         .toMap()
 
+    // Export only mileage with its route IDs, never unrelated application preferences.
+    internal fun portableMileage(): String = synchronized(mileageLock) {
+        mileageForUpdate().toString().also { validateMileage(it) }
+    }
+
+    internal fun restoreMileage(data: String) = synchronized(mileageLock) {
+        validateMileage(data)
+        // A restored database owns its own IDs, including when its mileage map is empty.
+        check(prefs.edit().putString(KEY_ROUTE_KM, data).commit()) { "Не удалось восстановить километраж" }
+        mileageVersion.update { it + 1 }
+    }
+
     // ---------------------------------------------------------------------
     // 3. Odometer readings per shift
     // ---------------------------------------------------------------------
@@ -400,6 +412,14 @@ class KurierXFeatureStore(context: Context) {
         private const val KEY_GITHUB_RELEASE_API = "github_release_api"
         private const val DEFAULT_GITHUB_RELEASE_API = "https://api.github.com/repos/Z1len/KurierX/releases/latest"
         internal const val MAX_REASONABLE_KM = 5_000.0
+        internal fun validateMileage(data: String) {
+            val map = JSONObject(data)
+            for (id in map.keys()) {
+                require((id.toLongOrNull() ?: 0L) > 0L && map.optDouble(id) in 0.0..MAX_REASONABLE_KM) {
+                    "Некорректный километраж в резервной копии"
+                }
+            }
+        }
         private const val MAX_ODOMETER_KM = 9_999_999.0
     }
 }

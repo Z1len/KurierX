@@ -100,9 +100,8 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             dashboard.observe(shot.count, shot.remainingKm, now)
             val orders = dashboard.orders
             if (orders != null) {
-                input.count = orders.toString()
+                input.applyDashboard(orders, dashboard.distance)
                 RouteCheck.warehouse(frame.text)?.let { input.warehouse = it }
-                if (!input.mileageEdited) dashboard.distance?.let { input.remainingKm = it }
                 if (input.mileageEdited || dashboard.ready(now)) {
                     finished = true
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

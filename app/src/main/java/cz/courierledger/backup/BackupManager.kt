@@ -1,6 +1,7 @@
 package cz.courierledger.backup
 
 import android.content.Context
+import cz.courierledger.domain.KurierXFeatureStore
 import cz.courierledger.security.DatabaseKeyManager
 import java.io.*
 import java.security.SecureRandom
@@ -25,9 +26,13 @@ import javax.crypto.spec.SecretKeySpec
 class BackupManager(private val context: Context) {
     fun createPortableBackup(destination: File, passphrase: CharArray) {
         require(passphrase.size >= 6) { "Пароль backup должен содержать минимум 6 символов" }
+        val mileage = KurierXFeatureStore(context).portableMileage()
         val temp = File(context.cacheDir, "backup_${System.currentTimeMillis()}.zip")
         ZipOutputStream(BufferedOutputStream(FileOutputStream(temp))).use { zip ->
             zip.putNextEntry(ZipEntry("manifest/version.txt")); zip.write("2".toByteArray()); zip.closeEntry()
+            zip.putNextEntry(ZipEntry(MILEAGE_ENTRY))
+            zip.write(mileage.toByteArray())
+            zip.closeEntry()
             val dbPass = DatabaseKeyManager(context).getOrCreateDatabasePassphrase()
             zip.putNextEntry(ZipEntry("security/db_passphrase.bin")); zip.write(dbPass); zip.closeEntry(); dbPass.fill(0)
             addIfExists(zip, context.getDatabasePath("courier-ledger.db"), "db/courier-ledger.db")
@@ -52,6 +57,9 @@ class BackupManager(private val context: Context) {
         require(File(pending, "manifest/version.txt").readText().trim() in setOf("1","2")) { "Неизвестная версия backup" }
         require(File(pending, "db/courier-ledger.db").exists()) { "В backup отсутствует база данных" }
         require(File(pending, "security/db_passphrase.bin").exists()) { "Backup не содержит переносимый ключ базы" }
+        File(pending, MILEAGE_ENTRY).takeIf { it.isFile }?.let {
+            KurierXFeatureStore.validateMileage(it.readText())
+        }
         File(pending, READY_MARKER).writeText("ready")
     }
 
@@ -125,6 +133,7 @@ class BackupManager(private val context: Context) {
     companion object {
         private const val MAGIC = "CLBK2"
         private const val RESTORE_DIR = "restore_pending"
+        private const val MILEAGE_ENTRY = "metadata/route-mileage.json"
         private const val READY_MARKER = ".ready"
 
         /** Called before Room/SQLCipher is opened. */
@@ -134,6 +143,9 @@ class BackupManager(private val context: Context) {
             val keyFile = File(pending, "security/db_passphrase.bin")
             val dbFile = File(pending, "db/courier-ledger.db")
             require(keyFile.exists() && dbFile.exists()) { "Неполный staged backup" }
+            // Older archives have no distance data. Leave existing manual entries alone in that case.
+            val mileage = File(pending, MILEAGE_ENTRY).takeIf { it.isFile }?.readText()
+            if (mileage != null) KurierXFeatureStore.validateMileage(mileage)
 
             val dbPass = keyFile.readBytes()
             DatabaseKeyManager(context).importDatabasePassphrase(dbPass)
@@ -158,6 +170,7 @@ class BackupManager(private val context: Context) {
                 val livePrefs = File(context.applicationInfo.dataDir,"shared_prefs").apply { mkdirs() }
                 prefsDir.listFiles()?.filter { it.isFile && it.name != "secure_bootstrap.xml" }?.forEach { it.copyTo(File(livePrefs,it.name),overwrite=true) }
             }
+            if (mileage != null) KurierXFeatureStore(context).restoreMileage(mileage)
             pending.deleteRecursively()
             return true
         }
