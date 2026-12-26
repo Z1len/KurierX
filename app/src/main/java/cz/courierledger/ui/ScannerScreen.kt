@@ -163,7 +163,9 @@ fun ScannerScreen(repo: CourierRepository) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Сканер", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        Text("Сверка с Rohlík", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+        PortalComparison()
+        Text("Ввод по фото или вручную", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Text("Каждый тип экрана распознаётся отдельно — так надёжнее.", color = MaterialTheme.colorScheme.onSurfaceVariant)
 
         ScanMode.entries.forEach { item ->

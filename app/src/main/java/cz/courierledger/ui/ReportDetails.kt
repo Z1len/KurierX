@@ -48,7 +48,7 @@ internal fun ReportDetails(snapshot: ReportSnapshot, report: PeriodReport, payou
             DetailsDivider()
             ExpandableDetails(Icons.Outlined.EmojiEvents, "Рекорды") { Records(report.analytics) }
             DetailsDivider()
-            ExpandableDetails(Icons.Outlined.QrCodeScanner, "Сверка с Rohlík") { SnapshotDetails(snapshot) }
+            ExpandableDetails(Icons.Outlined.QrCodeScanner, "Сверка по фото и вручную") { SnapshotDetails(snapshot) }
         }
     }
 }

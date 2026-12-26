@@ -457,6 +457,29 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("portalReport", false)) {
+            val report = reportFixture()
+            val until = LocalDate.of(2026, 11, 26)
+            val at = until.plusDays(1).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val row = cz.courierledger.portal.PortalReview.Reading("581", at, false)
+            val record = cz.courierledger.portal.PortalRecord(until, mapOf("orders_month" to row), false)
+            val data = PortalData("fixture", ReportsState(report), listOf(record), false)
+            setContent {
+                val open by cz.courierledger.portal.PortalSession.navigation.collectAsState()
+                MaterialTheme(colorScheme = AppDarkColors) {
+                    Scaffold(bottomBar = { KurierNavigation(Tab.STATS) {} }) { pad ->
+                        CompositionLocalProvider(LocalPortal provides data) {
+                            Box(Modifier.fillMaxSize().padding(pad)) {
+                                if (open) cz.courierledger.portal.PortalScreen("fixture", {
+                                    cz.courierledger.portal.PortalSession.routed()
+                                }) else PortalComparison(cz.courierledger.domain.ReportWindow(until.withDayOfMonth(1), until))
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("reports", false)) {
             val report = reportFixture()
             val today = LocalDate.of(2026, 12, 26)

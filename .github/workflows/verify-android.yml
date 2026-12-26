@@ -6,14 +6,14 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: verify-kx-reports-259-qa
+  group: verify-kx-portal-2510-qa
   cancel-in-progress: true
 jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.9 for Android') }}
+      PACKAGE_APK: ${{ github.repository == 'Z1len/KurierX' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.10 for Android') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -73,10 +73,10 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/previous"
-          if gh release view v2.5.8 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
-            gh release download v2.5.8 -p '*.apk' -D "$RUNNER_TEMP/previous"
+          if gh release view v2.5.9 --json assets --jq '.assets[].name' | grep -q '\.apk$'; then
+            gh release download v2.5.9 -p '*.apk' -D "$RUNNER_TEMP/previous"
           else
-            echo "No published v2.5.8 APK found for comparison"
+            echo "No published v2.5.9 APK found for comparison"
           fi
       - name: Sign, verify and package the update
         if: env.PACKAGE_APK == 'true'
@@ -95,13 +95,13 @@ jobs:
           test -n "$KEYSTORE_DATA"
           printf '%s' "$KEYSTORE_DATA" | base64 --decode > "$keyfile"
           unset KEYSTORE_DATA
-          apk=KurierX-2.5.9.apk
+          apk=KurierX-2.5.10.apk
           "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" app/build/outputs/apk/release/app-release-unsigned.apk
           unset KEY_ALIAS STORE_PASSWORD KEY_PASSWORD
           rm -f "$keyfile"
           "$tools/apksigner" verify --verbose "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep "^package: name='cz.courierledger' versionCode='20509' versionName='2.5.9'" "$RUNNER_TEMP/badging.txt"
+          grep "^package: name='cz.courierledger' versionCode='20510' versionName='2.5.10'" "$RUNNER_TEMP/badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/badging.txt"; then exit 1; fi
           # Compare the public signer certificate, independent of the signer label
           # (newer build tools include an SDK range in the label).
@@ -124,7 +124,7 @@ jobs:
                 echo "::error::Certificate does not match the previous release"
                 exit 1
               fi
-              echo "KX verified certificate matches v2.5.8"
+              echo "KX verified certificate matches v2.5.9"
             fi
           done
           # Resource path shortening is enabled in release APKs. Check the bytes, not the name.
@@ -143,8 +143,8 @@ jobs:
         if: env.PACKAGE_APK == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.9-Android
-          path: KurierX-2.5.9.apk
+          name: KurierX-2.5.10-Android
+          path: KurierX-2.5.10.apk
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
@@ -154,7 +154,7 @@ jobs:
   upgrade:
     if: >-
       always() && !cancelled() && github.repository == 'Z1len/KurierX' &&
-      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.9 for Android')
+      needs.verify.result == 'success' && startsWith(github.event.head_commit.message, 'Build KurierX 2.5.10 for Android')
     needs: verify
     permissions:
       contents: read
@@ -165,14 +165,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: needs.verify.result == 'success'
         with:
-          name: KurierX-2.5.9-Android
+          name: KurierX-2.5.10-Android
       - name: Fetch previous installer without changing releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh release download v2.5.8 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
-          echo "edf8a97b51cc457c6e24d8aefe2c4456edbf2dad5bad38e8e8a23eba5842f42c  previous/KurierX-2.5.8.apk" | sha256sum --check
+          gh release download v2.5.9 --repo "$GITHUB_REPOSITORY" -p '*.apk' -D previous
+          echo "840f7611cafd3b811d33a5d8d29c27756ac5ba5e1f017caf75e40af899a98ccf  previous/KurierX-2.5.9.apk" | sha256sum --check
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -192,7 +192,7 @@ jobs:
           echo "disk.dataPartition.size=2304M" >> "$ANDROID_AVD_HOME/kxverify.avd/config.ini"
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-      - name: Install 2.5.8, update in place, check application startup offline
+      - name: Install 2.5.9, update in place, check application startup offline
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -225,10 +225,10 @@ jobs:
           adb install "$old"
           launch
           adb shell am force-stop cz.courierledger
-          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.8'
-          adb install -r KurierX-2.5.9.apk
-          launch
           adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.9'
+          adb install -r KurierX-2.5.10.apk
+          launch
+          adb shell dumpsys package cz.courierledger | grep 'versionName=2.5.10'
           # On this fresh offline device the launch video must hand off to activation.
           intro_log() {
             adb logcat -d -s KurierLaunch:I | tr -d '\r'
@@ -266,10 +266,10 @@ jobs:
 
   gallery:
     if: >-
-      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.9 for Android') ||
+      startsWith(github.event.head_commit.message, 'Build KurierX 2.5.10 for Android') ||
       startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture')
     runs-on: ubuntu-latest
-    timeout-minutes: 22
+    timeout-minutes: 29
     permissions:
       contents: read
     steps:
@@ -301,7 +301,7 @@ jobs:
             </application>
           </manifest>
           XML
-          bash gradlew --no-daemon --console=plain assembleDebug
+          bash gradlew -PportalPreview --no-daemon --console=plain :app:assembleDebug :portal-preview:assembleDebug :portal-preview:assembleDebugAndroidTest
       - name: Prepare disposable Android 34 device
         run: |
           set -euo pipefail
@@ -473,11 +473,27 @@ jobs:
           echo "KX checked training panel and student form"
           adb shell am force-stop cz.courierledger
           python3 ci/check_reports.py
+          adb shell am force-stop cz.courierledger
+          adb shell am start -W -n cz.courierledger/.ui.RouteGallery --ez portalReport true
+          sleep 4
+          shot portal-comparison
+          adb shell uiautomator dump /sdcard/portal.xml >/dev/null
+          adb exec-out cat /sdcard/portal.xml > portal.xml
+          grep -Fq 'Есть расхождения' portal.xml
+          grep -Fq 'text="-3"' portal.xml
+          tap 'Обновить из портала'
+          shot portal-start
+          adb shell uiautomator dump /sdcard/portal.xml >/dev/null
+          adb exec-out cat /sdcard/portal.xml > portal.xml
+          grep -Fq 'Выбрать окно портала' portal.xml
+          echo "KX verified an order difference of -3 and navigation to the user-initiated portal capture screen"
+          adb shell am force-stop cz.courierledger
+          bash ci/check_portal_emulator.sh
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: KurierX-2.5.9-Screens
+          name: KurierX-2.5.10-Screens
           path: shots/*.png
           retention-days: 7
           if-no-files-found: warn

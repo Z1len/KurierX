@@ -1,0 +1,133 @@
+package cz.courierledger.domain
+
+import cz.courierledger.db.*
+import cz.courierledger.portal.PortalRecord
+import cz.courierledger.portal.PortalReview
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
+
+class PortalReconciliationTest {
+    private val owner = "courier-a"
+    private val today = LocalDate.of(2026, 1, 9)
+    private val month = ReportWindow(today.withDayOfMonth(1), today)
+    private val first = today.withDayOfMonth(5)
+    private val second = first.plusDays(1)
+
+    private fun at(day: LocalDate, hour: Int) =
+        day.atTime(hour, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+
+    private fun shift(day: LocalDate, orders: Int, tips: Long, account: String = owner): ShiftHistorySummary {
+        val row = ShiftEntity(day.toEpochDay(), day.toString(), 1, at(day, 9), at(day, 16), ShiftStatus.COMPLETE)
+        val route = RouteEntity(row.id, row.id, row.date, RouteType.OT, Warehouse.LIBOC,
+            finishedAt = at(day, 15), confirmed = true, accountUid = account)
+        // One merged delivery per route. Client count and paid order count differ.
+        return buildHistory(listOf(row), listOf(RouteTotals(route, orders + 1, orders, 1, tips)), emptyList()).single()
+    }
+
+    private fun snapshot(secondOwner: String = owner) = ReportSnapshot(
+        listOf(shift(today, 4, 500), shift(second, 3, 250, secondOwner), shift(first, 2, 1050)),
+        emptyList(), emptyList(),
+        listOf(
+            FinancialEntryEntity(1, FinancialType.BONUS, 1250, first.toString(), "", DataSource.MANUAL),
+            FinancialEntryEntity(2, FinancialType.COMPENSATION, 250, second.toString(), "", DataSource.MANUAL),
+            FinancialEntryEntity(3, FinancialType.PENALTY, -350, second.toString(), "", DataSource.MANUAL),
+            FinancialEntryEntity(4, FinancialType.BONUS, 900, today.toString(), "", DataSource.MANUAL)
+        ),
+        listOf(AdvanceEntity(1, 1500, first.toString())), listOf(FuelExpenseEntity("2026-01", 3100))
+    )
+
+    private fun reading(
+        day: LocalDate, vararg fields: Pair<String, String>, money: Boolean = false,
+        captured: Long = at(day, 18)
+    ) = PortalRecord(day, fields.associate { (key, value) ->
+        key to PortalReview.Reading(value, captured, false)
+    }, money)
+
+    private fun compare(vararg records: PortalRecord, range: ReportWindow = month) =
+        snapshot().reconcilePortal(records.toList(), range, today, owner)
+
+    @Test fun delayedMonthToDateReadingUsesItsOwnCutoffAndFactualOrders() {
+        val line = compare(reading(second, "orders_month" to "5", captured = at(today, 10))).single()
+        assertEquals(month.from, line.from)
+        assertEquals(second, line.through)
+        assertEquals(at(today, 10), line.capturedAt)
+        assertEquals(5L, line.local)
+        assertEquals(0L, line.delta)
+    }
+
+    @Test fun correctionsAndPartialReadsAreResolvedPerFieldWithoutAddingSnapshots() {
+        val fixed = reading(second, "orders_month" to "5", captured = at(second, 19))
+        val lines = compare(reading(second, "tips" to "13 Kč", money = true, captured = at(second, 20)),
+            fixed, fixed, reading(second, "orders_month" to "3"))
+        assertEquals(2, lines.size)
+        assertEquals(setOf(5L, 1300L), lines.map { it.portal }.toSet())
+        assertTrue(lines.all { it.delta == 0L })
+    }
+
+    @Test fun uncertainMoneyAndMissingFieldsNeverBecomeZero() {
+        val line = compare(reading(second, "orders_month" to "4", "tips" to "100 Kč",
+            "earnings" to "50 Kč", "bonuses" to "7 Kč", "penalties" to "2 Kč", captured = at(second.plusDays(1), 12))).single()
+        assertEquals(5L, line.local)
+        assertEquals(-1L, line.delta)
+        assertFalse(line.pending)
+    }
+
+    @Test fun sameDayDiscrepancyWaitsForPortalUpdate() {
+        val line = compare(reading(today, "orders_month" to "7")).single()
+        assertEquals(9L, line.local)
+        assertEquals(-2L, line.delta)
+        assertTrue(line.pending)
+    }
+
+    @Test fun confirmedAmountsUseHellersAndAccrualBeforeFuelAndAdvances() {
+        val data = snapshot()
+        val before = data.period(month.from, second).money
+        val record = reading(second, "tips" to "13 Kč", "bonuses" to "15 Kč",
+            "penalties" to "-3,5 Kč", "earnings" to "274,51 Kč", money = true)
+        val lines = data.reconcilePortal(listOf(record), month, today, owner).associateBy { it.field }
+        assertEquals(1300L, lines.getValue("tips").local)
+        assertEquals(1500L, lines.getValue("bonuses").local)
+        assertEquals(350L, lines.getValue("penalties").portal)
+        for (field in listOf("tips", "bonuses", "penalties")) assertEquals(0L, lines.getValue(field).delta)
+        assertEquals(27450L, lines.getValue("earnings").local)
+        assertEquals(1L, lines.getValue("earnings").delta)
+        assertEquals(before, data.period(month.from, second).money)
+    }
+
+    @Test fun subrangeRequiresAnExactOpeningReading() {
+        val day = ReportWindow(second, second)
+        val end = reading(second, "orders_month" to "5", "tips" to "13 Kč", money = true)
+        assertTrue(compare(end, range = day).isEmpty())
+        val earlier = reading(first.minusDays(1), "orders_month" to "1")
+        assertTrue(compare(end, earlier, range = day).isEmpty())
+        val start = reading(first, "orders_month" to "2", "tips" to "10,5 Kč", money = true)
+        val lines = compare(end, start, range = day)
+        assertEquals(setOf(3L, 250L), lines.map { it.portal }.toSet())
+        assertTrue(lines.all { it.from == second && it.through == second && it.delta == 0L })
+    }
+
+    @Test fun lifetimeCounterComparesOnlyGrowthAndRejectsResets() {
+        val day = ReportWindow(second, second)
+        val end = reading(second, "orders_total" to "1003")
+        assertTrue(compare(end, range = day).isEmpty())
+        val line = compare(end, reading(first, "orders_total" to "1000"), range = day).single()
+        assertEquals(3L, line.portal)
+        assertEquals(3L, line.local)
+        assertTrue(compare(end, reading(first, "orders_total" to "1005"), range = day).isEmpty())
+    }
+
+    @Test fun lastMonthsCountersDoNotLeakIntoNewYear() {
+        val december = reading(month.from.minusDays(1), "orders_month" to "310", "tips" to "155 Kč", money = true)
+        assertTrue(compare(december).isEmpty())
+        val line = compare(reading(first, "orders_month" to "2"), december).single()
+        assertEquals(2L, line.portal)
+        assertEquals(0L, line.delta)
+    }
+
+    @Test fun foreignAccountRoutePreventsCrossAccountComparison() {
+        val records = listOf(reading(second, "orders_month" to "5", "tips" to "13 Kč", money = true))
+        assertTrue(snapshot("courier-b").reconcilePortal(records, month, today, owner).isEmpty())
+    }
+}

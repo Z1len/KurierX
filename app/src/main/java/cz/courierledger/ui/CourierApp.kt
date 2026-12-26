@@ -52,6 +52,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.courierledger.R
+import cz.courierledger.portal.PortalSession
+import cz.courierledger.portal.PortalScreen
 import cz.courierledger.BuildConfig
 import cz.courierledger.db.*
 import cz.courierledger.domain.CourierRepository
@@ -133,6 +135,18 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     // Keep parent scroll positions mounted while a child screen or another tab
     // replaces the list. Only index and pixel offset go into saved instance state.
     val moreList = rememberLazyListState()
+    val portalRequested by PortalSession.navigation.collectAsState()
+    val portalOwner = (licenseState as? LicenseState.Active)?.profile?.uid
+        ?: if (licenseState == LicenseState.Owner) cz.courierledger.security.KURIERX_OWNER_UID else null
+    LaunchedEffect(portalOwner) { PortalSession.bind(context, portalOwner.orEmpty()) }
+    val portalData = rememberPortalData(portalOwner, vm)
+    val navigationState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    val host = androidx.activity.compose.LocalActivity.current
+    DisposableEffect(portalOwner, host) {
+        onDispose {
+            if (host?.isChangingConfigurations != true) PortalSession.bind(context, "")
+        }
+    }
     val hasOrders by remember(input) { derivedStateOf { input.rows.isNotEmpty() } }
     val homeList = key(shiftId, hasOrders) { rememberLazyListState() }
     val routeScroll = key(input.planToken, currentDraft?.startedAt) { rememberRouteScroll() }
@@ -141,7 +155,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     MaterialTheme(colorScheme = AppDarkColors) {
         var requestLaunch by remember { mutableStateOf<PlanRequest?>(null) }
         val teamRequest = if(licenseState is LicenseState.Active) {
-            TeamLink(repo,licenseState.profile.uid,tab==Tab.HOME && !showAddresses,!showTutorial) {
+            TeamLink(repo,licenseState.profile.uid,tab==Tab.HOME && !showAddresses && !portalRequested,!showTutorial) {
                 requestLaunch=it
                 tab=Tab.CALENDAR
             }
@@ -152,6 +166,12 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             topBar = { UpdateStrip() },
             bottomBar = {
                 KurierNavigation(tab) { item ->
+                    if (portalRequested) {
+                        if (PortalSession.state.value.running) {
+                            cz.courierledger.portal.PortalCaptureService.stop(context)
+                        }
+                        PortalSession.routed()
+                    }
                     if (item == Tab.MORE) moreResetKey++
                     if (item == Tab.FINDER) fromTrip = false
                     showAddresses = false
@@ -159,30 +179,38 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 }
             }
         ) { padding ->
-            Box(Modifier.padding(padding).fillMaxSize()) {
-                when (tab) {
-                    Tab.HOME -> if(showAddresses) cz.courierledger.addresses.AddressBookScreen { showAddresses=false }
-                    else HomeScreen(repo, state, vm, developerUnlocked, onBook={showAddresses=true},
-                        onOpenScanner = { tab = Tab.TRIP }, onDeveloperUnlocked = { developerUnlocked = true },
-                        onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
-                        input = input, activeTrip = currentDraft, homeList = homeList)
-                    Tab.CALENDAR -> CalendarScreen(repo, state.calendar, teamRequest,
-                        requestLaunch?.takeIf { it==teamRequest },{requestLaunch=null})
-                    Tab.STATS -> StatsScreen(vm)
-                    Tab.FINDER -> {
-                        BackHandler(enabled = fromTrip && input.rows.isNotEmpty()) { tab = Tab.TRIP }
-                        if (fromTrip && input.rows.isNotEmpty()) {
-                            val remaining = input.rows.drop(input.selected).filterNot { it.cancelled }.map { it.address }
-                            FinderScreen(remaining.firstOrNull().orEmpty(), remaining,
-                                cz.courierledger.fuel.Warehouses.addresses.getValue(input.warehouse),
-                                onBack = { tab=Tab.TRIP },
-                                stopNumbers = input.rows.indices.filter { it>=input.selected && !input.rows[it].cancelled }.map { it+1 },
-                                tripLabel = "ТРАССА ${(state.activeRoutes.size+1).toString().padStart(2,'0')}   /   ${input.type}")
-                        } else FinderScreen()
+            CompositionLocalProvider(LocalPortal provides portalData) {
+                Box(Modifier.padding(padding).fillMaxSize()) {
+                    if (portalRequested && portalOwner != null) {
+                        PortalScreen(owner = portalOwner, onBack = { PortalSession.routed() }) {
+                            PortalComparison(inPortal = true)
+                        }
+                    } else navigationState.SaveableStateProvider("courier-tabs") {
+                        when (tab) {
+                            Tab.HOME -> if(showAddresses) cz.courierledger.addresses.AddressBookScreen { showAddresses=false }
+                            else HomeScreen(repo, state, vm, developerUnlocked, onBook={showAddresses=true},
+                                onOpenScanner = { tab = Tab.TRIP }, onDeveloperUnlocked = { developerUnlocked = true },
+                                onCalendar = { tab = Tab.CALENDAR }, onFuel = { fromTrip = false; tab = Tab.FINDER },
+                                input = input, activeTrip = currentDraft, homeList = homeList)
+                            Tab.CALENDAR -> CalendarScreen(repo, state.calendar, teamRequest,
+                                requestLaunch?.takeIf { it==teamRequest },{requestLaunch=null})
+                            Tab.STATS -> StatsScreen(vm)
+                            Tab.FINDER -> {
+                                BackHandler(enabled = fromTrip && input.rows.isNotEmpty()) { tab = Tab.TRIP }
+                                if (fromTrip && input.rows.isNotEmpty()) {
+                                    val remaining = input.rows.drop(input.selected).filterNot { it.cancelled }.map { it.address }
+                                    FinderScreen(remaining.firstOrNull().orEmpty(), remaining,
+                                        cz.courierledger.fuel.Warehouses.addresses.getValue(input.warehouse),
+                                        onBack = { tab=Tab.TRIP },
+                                        stopNumbers = input.rows.indices.filter { it>=input.selected && !input.rows[it].cancelled }.map { it+1 },
+                                        tripLabel = "ТРАССА ${(state.activeRoutes.size+1).toString().padStart(2,'0')}   /   ${input.type}")
+                                } else FinderScreen()
+                            }
+                            Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
+                                onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME }, routeScroll = routeScroll)
+                            Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true }, menuList = moreList)
+                        }
                     }
-                    Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
-                        onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME }, routeScroll = routeScroll)
-                    Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true }, menuList = moreList)
                 }
             }
         }
@@ -271,6 +299,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
             }
         }
 
+        item(key = "portal-differences") { PortalComparison(home = true) }
         if (shift != null && openTrip) item(key = "unfinished-trip") {
             UnfinishedTripCard(repo.trips, shift.id, activeTrip, input, onOpenScanner)
         }
@@ -1465,13 +1494,18 @@ private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFT
 @Composable
 internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit,
                         menuList: LazyListState) {
-    var page by remember { mutableStateOf(MorePage.MENU) }
+    // Only the scanner should be reopened after the capture overlay closes.
+    var returnToScanner by rememberSaveable(resetKey) { mutableStateOf(false) }
+    var page by remember(resetKey) { mutableStateOf(if (returnToScanner) MorePage.DAILY else MorePage.MENU) }
+    SideEffect { returnToScanner = page == MorePage.DAILY }
     val granted by licenseManager.trainer.collectAsState()
     val owner = licenseState == LicenseState.Owner
     val profile = (licenseState as? LicenseState.Active)?.profile
     val canTrain = owner || (profile!=null && granted)
-    LaunchedEffect(canTrain) { if(!canTrain && page==MorePage.TRAINING) page=MorePage.MENU }
-    LaunchedEffect(resetKey) { page = MorePage.MENU }
+    LaunchedEffect(owner, canTrain) {
+        if ((!canTrain && page == MorePage.TRAINING) || (!owner && page == MorePage.CONTROL)) page = MorePage.MENU
+    }
+
     val authorize = rememberDeveloperAccess(developerUnlocked, { onDeveloperUnlocked(true) }, page)
     BackHandler(enabled = page != MorePage.MENU) { page = MorePage.MENU }
     when (page) {
@@ -1479,7 +1513,7 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
             profile?.uid ?: cz.courierledger.security.KURIERX_OWNER_UID,owner,
             profile?.let { it.firstName+" "+it.lastName }.orEmpty(),licenseManager) { page=MorePage.MENU }
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
-        MorePage.CONTROL -> OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
+        MorePage.CONTROL -> if (owner) OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
         MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
         MorePage.ADDRESSES -> cz.courierledger.addresses.AddressBookScreen { page = MorePage.MENU }
         MorePage.CLIENTS -> ClientsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
@@ -1498,6 +1532,8 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
         MorePage.MENU -> Column(Modifier.fillMaxSize()) {
             MoreMenuPanel(
                 listState = menuList,
+                onPortal = if ((owner || profile != null) && android.os.Build.VERSION.SDK_INT >= 34)
+                    ({ PortalSession.show() }) else null,
                 onMileage = { page=MorePage.MILEAGE },
                 onTraining = if(canTrain) ({ page=MorePage.TRAINING }) else null,
                 onAccount = { page = MorePage.ACCOUNT },

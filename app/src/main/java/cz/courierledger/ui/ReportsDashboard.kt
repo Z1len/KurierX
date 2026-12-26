@@ -226,6 +226,10 @@ internal fun ReportsDashboard(snapshot: ReportSnapshot, today: LocalDate, state:
             else -> "За ${dayCount(range.days)}"
         }
         ReportSummary(summaryTitle, subtitle, stats, previous?.takeIf { baseline != null })
+        if (LocalPortal.current != null) {
+            Spacer(Modifier.height(16.dp))
+            PortalComparison(range = range)
+        }
         ReportDetails(snapshot, report, when (scope) {
             ReportScope.MONTH -> "Выплата за " + focusMonth.name().lowercase(ru)
             ReportScope.DAY -> "Выплата за день"

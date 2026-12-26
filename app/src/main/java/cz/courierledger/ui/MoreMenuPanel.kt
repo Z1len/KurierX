@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 fun MoreMenuPanel(
     listState: LazyListState,
     onAccount: () -> Unit,
+    onPortal: (() -> Unit)? = null,
     onTraining: (() -> Unit)?,
     onMileage: () -> Unit,
     onControl: (() -> Unit)? = null,
@@ -112,6 +113,9 @@ fun MoreMenuPanel(
         }
 
         item { MoreMenuRow(Icons.Rounded.AccountCircle, "Аккаунт", "Профиль, лицензия и устройство", onAccount) }
+        if (onPortal != null) item {
+            MoreMenuRow(Icons.Rounded.TrackChanges, "Kurýrní portál", "Распознать показатели с экрана", onPortal)
+        }
         if (onTraining != null) item { MoreMenuRow(Icons.Rounded.Shield,"Школение","Školitel · ученики, инструкции и тест A2",onTraining) }
         if (onControl != null) item { MoreMenuRow(Icons.Rounded.AdminPanelSettings, "KurierX Control", "Ключи, пользователи и блокировки", onControl) }
 
@@ -122,7 +126,7 @@ fun MoreMenuPanel(
         item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Смены", "Все смены и их параметры", onShifts) }
         item { MoreMenuRow(Icons.Rounded.Redeem, "Бонусы и компенсации", "Бонусы, компенсации и доплаты", onBonuses) }
         item { MoreMenuRow(Icons.Rounded.WarningAmber, "Штрафы", "Просмотр и добавление штрафов", onPenalties) }
-        item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Сверка с Rohlík", "Суточные итоги и финансовый сканер", onDaily) }
+        item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Сверка с Rohlík", "Сравнение итогов, история и сканер", onDaily) }
         item { MoreMenuRow(Icons.Rounded.AccountBalanceWallet, "Авансы", "Полученные авансы и возвраты", onAdvances) }
 
         item { MoreSectionDivider() }
