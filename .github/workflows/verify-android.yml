@@ -127,8 +127,16 @@ jobs:
               echo "KX verified certificate matches v2.5.7"
             fi
           done
-          unzip -p "$apk" res/raw/kurierx_launch.mp4 | sha256sum > launch.sha
-          grep -F 'fce5047504ba1fc71288ada05b6efc327374886de6b9aa584a8dcef97097ea17' launch.sha
+          # Resource path shortening is enabled in release APKs. Check the bytes, not the name.
+          python3 - "$apk" <<'PY'
+          import hashlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              media = [entry for entry in apk.infolist() if entry.file_size == 6463842
+                       and hashlib.sha256(apk.read(entry)).hexdigest() == "fce5047504ba1fc71288ada05b6efc327374886de6b9aa584a8dcef97097ea17"]
+              assert len(media) == 1, "Expected one copy of the approved launch video"
+              assert media[0].compress_type == zipfile.ZIP_STORED, "Launch video needs a seekable descriptor"
+              print("KX verified exact offline launch video", media[0].filename)
+          PY
           sha256sum "$apk"
           stat --printf="APK size %s bytes\n" "$apk"
       - name: Store only the signed installer
@@ -226,9 +234,17 @@ jobs:
             adb logcat -d -s KurierLaunch:I | tr -d '\r'
           }
           activation_visible() {
-            adb shell uiautomator dump /sdcard/launch.xml >/dev/null
-            adb exec-out cat /sdcard/launch.xml | grep -F 'Регистрация устройства' >/dev/null
+            for attempt in 1 2 3; do
+              if adb shell uiautomator dump /sdcard/launch.xml >/dev/null &&
+                  adb exec-out cat /sdcard/launch.xml | grep -F 'Регистрация устройства' >/dev/null; then
+                return 0
+              fi
+              sleep 1
+            done
+            echo "::error::Device registration did not appear"
+            return 1
           }
+          sleep 2
           intro_log
           intro_log | grep -F first-frame
           intro_log | grep -F completed
