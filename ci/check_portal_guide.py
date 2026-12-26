@@ -17,7 +17,7 @@ def check():
         ("cutoff", "Укажи последний учтённый день"),
         ("amounts", "Проверь суммы и отметки"),
         ("base", "Сохрани точку отсчёта"),
-        ("next", "Считай итог следующей смены"),
+        ("next", "Повтори скан после смены"),
         ("delta", "Разберись с разницей"),
     ]
     for name, title in pages:
@@ -38,6 +38,15 @@ def check():
         tap(ui[action])
     wait("Обучение", "Moje bloky", "Добавить в календарь")
     print("KX checked all portal guide pages, screenshot zoom, return to pending calendar")
+    adb("shell", "am", "force-stop", "cz.courierledger")
+    adb("shell", "am", "start", "-W", "-n", "cz.courierledger/.ui.RouteGallery",
+        "--ez", "moreScroll", "true")
+    tap(wait("Обучение / Как пользоваться")["Обучение / Как пользоваться"])
+    tap(wait("Все шаги")["Все шаги"])
+    tap(wait("Исправь адрес заказа")["Исправь адрес заказа"])
+    wait("Исправь адрес заказа", "Далее", "Показать больше")
+    Path("shots/tutorial-address.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    print("KX opened the new address lesson from the illustrated contents")
 
 if __name__ == "__main__":
     check()

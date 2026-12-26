@@ -226,31 +226,52 @@ class PortalCaptureService : Service() {
         busy = true
         nextRead = SystemClock.uptimeMillis() + INTERVAL_MS
         val generation = epoch
+        readFrame(client, pixels, generation, capturedAt, null)
+    }
+
+    private fun readFrame(client: TextRecognizer, pixels: Bitmap, generation: Long, capturedAt: Long,
+                          detail: PortalCalendarFrame?) {
+        fun done() {
+            busy = false
+            if (pending != null) worker.postAtTime(dispatch, nextRead)
+        }
         try {
             client.process(InputImage.fromBitmap(pixels, 0))
                 .addOnCompleteListener(Executor { it.run() }) { task ->
-                    // This listener must free the bitmap even if the worker has already quit.
-                    pixels.recycle()
-                    if (!closed) worker.post {
-                        busy = false
-                        if (closed) return@post
-                        if (visible && generation == epoch) {
-                            try {
+                    // Keep the frame alive only while OCR and the optional crop need its pixels.
+                    if (closed || !worker.post {
+                        var followUp: PortalCalendarFrame? = null
+                        try {
+                            if (!closed && visible && generation == epoch) {
                                 if (!task.isSuccessful) error("OCR failed")
-                                val values = PortalLayout.read(task.result)
-                                val plan = PortalLayout.plan(task.result)
-                                main.post { if (!closed) PortalSession.observed(sessionId, values, capturedAt, plan) }
-                            } catch (_: Exception) {
-                                fail("Не удалось распознать текст. Повторите сеанс.")
-                                return@post
+                                val text = task.result
+                                val fields = if (detail == null) PortalLayout.read(text) else emptyMap()
+                                val plan = detail?.read(text) ?: PortalLayout.plan(text)
+                                if (detail == null || plan.isNotEmpty()) main.post {
+                                    if (!closed) PortalSession.observed(sessionId, fields, capturedAt, plan)
+                                }
+                                if (detail == null) {
+                                    followUp = try { PortalCalendarFrame.prepare(pixels, text) }
+                                        catch (_: RuntimeException) { null }
+                                }
                             }
+                        } catch (_: Exception) {
+                            if (detail == null) fail("Не удалось распознать текст. Повторите сеанс.")
+                        } finally {
+                            pixels.recycle()
                         }
-                        if (pending != null) worker.postAtTime(dispatch, nextRead)
-                    }
+                        val extra = followUp
+                        if (extra != null && !closed) readFrame(client, extra.bitmap, generation, capturedAt, extra)
+                        else {
+                            extra?.bitmap?.recycle()
+                            done()
+                        }
+                    }) pixels.recycle()
                 }
         } catch (_: Exception) {
             pixels.recycle()
-            fail("Не удалось запустить распознавание текста.")
+            if (detail == null) fail("Не удалось запустить распознавание текста.")
+            done()
         }
     }
 

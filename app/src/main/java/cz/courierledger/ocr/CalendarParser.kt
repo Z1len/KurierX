@@ -118,18 +118,24 @@ object CalendarOcrParser {
         return CalendarImportResult(month, unique, confidence, warnings)
     }
 
+    // Červen (June) is a prefix of Červenec (July). Match complete words in
+    // both positioned OCR lines and the plain-text fallback.
+    private val word = Regex("""\p{L}+""")
+    private fun monthNumber(normalized: String): Int? =
+        word.findAll(normalized).firstNotNullOfOrNull { monthNames[it.value] }
+
     private fun findMonth(ocr: OcrText): Pair<YearMonth, OcrLine?>? {
         val yearRegex = Regex("\\b(20\\d{2})\\b")
         for (line in ocr.lines) {
             val normalized = ascii(line.text).lowercase()
-            val month = monthNames.entries.firstOrNull { normalized.contains(it.key) }?.value ?: continue
+            val month = monthNumber(normalized) ?: continue
             val year = yearRegex.find(normalized)?.groupValues?.get(1)?.toIntOrNull()
                 ?: yearRegex.find(ascii(ocr.text))?.groupValues?.get(1)?.toIntOrNull()
                 ?: continue
             return YearMonth.of(year, month) to line
         }
         val normalized = ascii(ocr.text).lowercase()
-        val month = monthNames.entries.firstOrNull { normalized.contains(it.key) }?.value ?: return null
+        val month = monthNumber(normalized) ?: return null
         val year = yearRegex.find(normalized)?.groupValues?.get(1)?.toIntOrNull() ?: return null
         return YearMonth.of(year, month) to null
     }

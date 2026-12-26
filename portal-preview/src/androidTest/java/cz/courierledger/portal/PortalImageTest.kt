@@ -19,6 +19,64 @@ import java.util.concurrent.TimeUnit
 /** Runs the project's actual bundled OCR on fake statistics. No portal login or projection needed. */
 @RunWith(AndroidJUnit4::class)
 class PortalImageTest {
+    @Test fun smallColoredCalendarSecondPassKeepsDatesAndDoesNotInventFreeDays() {
+        // Dense synthetic calendar on a compact device. August 2026 starts on Saturday.
+        val bitmap = Bitmap.createBitmap(756, 1450, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        fun label(value: String, x: Float, y: Float, size: Float, color: Int = Color.BLACK) {
+            ink.textSize = size
+            ink.color = color
+            canvas.drawText(value, x, y, ink)
+        }
+        label("Plánování bloků", 378f, 180f, 32f)
+        label("Srpen 2026", 378f, 274f, 38f)
+        listOf("PON", "ÚTE", "STŘ", "ČTV", "PÁT", "SOB", "NED").forEachIndexed { column, day ->
+            label(day, 72f + column * 102f, 337f, 24f)
+        }
+        val colors = listOf(Color.rgb(65,186,131), Color.rgb(190,0,35), Color.rgb(214,190,20))
+        val expected = mutableListOf<PortalPlan.Block>()
+        for (day in 1..31) {
+            val x = 72f + (day + 4) % 7 * 102f
+            val top = 360f + (day + 4) / 7 * 108f
+            val free = day % 3 == 0
+            val dark = day % 3 == 1
+            val color = if (dark) Color.WHITE else Color.rgb(34, 47, 42)
+            val index = if (dark) 1 else if (day % 2 == 0) 0 else 2
+            ink.color = if (free) Color.WHITE else colors[index]
+            canvas.drawRect(x - 50f, top, x + 50f, top + 106f, ink)
+            label(day.toString(), x, top + 32f, 30f, if (free) Color.BLACK else color)
+            if (free) continue
+            val warehouse = if (dark) "CH" else "L"
+            val time = if (dark) "8:00" else "7:30"
+            val rings = if (dark) 4 else 3
+            label("$warehouse$time-", x + 3f, top + 69f, 19f, color)
+            label("${rings}k", x, top + 95f, 20f, color)
+            expected += PortalPlan.Block(LocalDate.of(2026, 8, day), if (dark) 480 else 450, rings, warehouse)
+        }
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            fun read(b: Bitmap) = Tasks.await(recognizer.process(InputImage.fromBitmap(b, 0)), 45, TimeUnit.SECONDS)
+            val full = read(bitmap)
+            val crop = checkNotNull(PortalCalendarFrame.prepare(bitmap, full)) { full.text }
+            try {
+                val detail = read(crop.bitmap)
+                val first = PortalLayout.plan(full)
+                val second = crop.read(detail)
+                val actual = (first + second).distinct()
+                val message = "KX calendar small original=${first.size} detail=${second.size} combined=${actual.size} expected=${expected.size}"
+                android.util.Log.i("KXCalendar", message)
+                assertEquals("$message, unexpected dates or times: ${actual.filterNot { it in expected }.map { it.date }}",
+                    emptyList<PortalPlan.Block>(), actual.filterNot { it in expected })
+                check(second.isNotEmpty() && actual.size >= 16) { "$message, OCR = ${detail.text}" }
+            } finally { crop.bitmap.recycle() }
+        } finally {
+            recognizer.close()
+            bitmap.recycle()
+        }
+    }
+
     @Test fun plannedBlocksFromCzechMonthGrid() {
         // A fixed synthetic month. July starts on Tuesday and must not be read as June.
         val bitmap = Bitmap.createBitmap(1640, 1420, Bitmap.Config.ARGB_8888)

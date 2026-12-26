@@ -56,6 +56,12 @@ public final class PortalPlan {
             .toUpperCase(Locale.ROOT).replaceAll("[«»<>]", " ").replaceAll("[\\s\\p{Z}]+", " ").trim();
     }
 
+    static YearMonth monthTitle(String text) {
+        Matcher m = TITLE.matcher(normalize(text));
+        if (!m.matches() || !MONTHS.contains(m.group(1))) return null;
+        return YearMonth.of(Integer.parseInt(m.group(2)), MONTHS.indexOf(m.group(1)) + 1);
+    }
+
     public static List<Block> read(List<Box> cells) {
         if (cells.size() > 350) return Collections.emptyList();
         List<Box> boxes = new ArrayList<>();
@@ -76,10 +82,10 @@ public final class PortalPlan {
                     }
                 }
             }
-            Matcher m = TITLE.matcher(title);
-            if (!m.matches() || !MONTHS.contains(m.group(1))) continue;
+            YearMonth parsed = monthTitle(title);
+            if (parsed == null) continue;
             if (month != null) return Collections.emptyList();
-            month = YearMonth.of(Integer.parseInt(m.group(2)), MONTHS.indexOf(m.group(1)) + 1);
+            month = parsed;
             titleY = b.cy();
         }
         if (month == null) return Collections.emptyList();
