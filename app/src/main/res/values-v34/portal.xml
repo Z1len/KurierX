@@ -1,0 +1,3 @@
+<resources>
+    <bool name="portal_tile_enabled">true</bool>
+</resources>

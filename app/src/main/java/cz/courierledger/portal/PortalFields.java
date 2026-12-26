@@ -23,7 +23,7 @@ public final class PortalFields {
     private enum Field {
         RATING("rating", "Рейтинг",
             "(?:moje |prumerne |zakaznicke )?hodnoceni(?: kuryra| zakazniku)?|(?:my |average |driver )?rating|(?:мой |средний )?рейтинг(?: курьера)?"),
-        KARMA("karma", "Карма", "(?:moje |my |kuryrni )?karma(?: kuryra| body)?|stav karmy|(?:моя )?карма"),
+        KARMA("karma", "Карма", "(?:prubezna |moje |tvoje |aktualni |my |kuryrni )?karma(?: kuryra| body)?|(?:stav|hodnota|pocet bodu) karmy|(?:моя )?карма"),
         DELAY("delay", "Опоздания", "zpozdeni|zpozdene objednavky|delays?|late deliveries|опоздания"),
         MONTHLY("orders_month", "Заказы за месяц",
             ORDERS + " " + MONTH + "|" + MONTH + " " + ORDERS
@@ -33,14 +33,21 @@ public final class PortalFields {
             "(?:celkem |celkovy )" + ORDERS + "|" + ORDERS + " (?:celkem|celkove|za celou dobu)"
             + "|total " + EN_ORDERS + "|" + EN_ORDERS + " (?:total|all time)"
             + "|(?:всего |общее )" + RU_ORDERS + "|" + RU_ORDERS + " (?:всего|за всё время|за все время)"),
-        PENALTIES("penalties", "Штрафы", "pokuty|penalizace|sankce|penalties|fines|штрафы"),
-        BONUSES("bonuses", "Бонусы", "bonusy|bonus|odmeny|bonuses|бонусы"),
+        PENALTIES("penalties", "Штрафы",
+            "(?:(?:celkove |mesicni )?(?:pokuty|penalizace|sankce|penale)|pokuta"
+            + "|(?:soucet|celkova vyse) (?:pokut|penalizaci|sankci))(?: " + MONTH + ")?|penalties|fines|штрафы"),
+        BONUSES("bonuses", "Бонусы",
+            "(?:(?:celkove |mesicni )?(?:bonusy|odmeny|premie)|bonus|odmena"
+            + "|(?:soucet|celkova vyse) (?:bonusu|odmen|premii))(?: " + MONTH + ")?|bonuses|бонусы"),
         EARNINGS("earnings", "Заработок", "vydelek|vydelky|vyplata|celkovy vydelek|earnings|pay|заработок|доход"),
-        TIPS("tips", "Чаевые", "spropitne|dyska|dysko|tips|чаевые"),
+        TIPS("tips", "Чаевые", "(?:(?:celkove |mesicni )?spropitne|dyska|dysko|soucet spropitneho)(?: " + MONTH + ")?|tips|чаевые"),
+        BLOCKS("blocks", "Блоки заказов", "zakazkove bloky"),
         SHIFTS("shifts", "Количество смен",
-            "(?:pocet (?:odpracovanych )?(?:smen|bloku)|odpracovane smeny|smeny|bloky)|(?:completed )?shifts|смены|количество смен|отработано смен"),
+            "(?:pocet (?:(?:odpracovanych|odjetych|dokoncenych) )?(?:smen|bloku)"
+            + "|(?:(?:odpracovane|odjete|dokoncene) )?(?:smeny|bloky))(?: celkem| " + MONTH + ")?"
+            + "|(?:completed )?shifts|смены|количество смен|отработано смен"),
         TIME("shift_time", "Время смены",
-            "(?:(?:dnesni|pristi|dalsi) )?(?:smena|blok)|cas smeny|(?:next )?shift(?: time)?|(?:следующая |время )?смен[аы]");
+            "(?:(?:dnesni|pristi|dalsi) )?(?:smena|blok)|cas (?:smeny|bloku)|(?:next )?shift(?: time)?|(?:следующая |время )?смен[аы]");
 
         final String key;
         final String title;
@@ -61,10 +68,14 @@ public final class PortalFields {
     private static final Pattern NUMBER = Pattern.compile("([+-]? ?[0-9].*)");
     private static final Pattern CURRENCY = Pattern.compile("kc|czk");
     private static final String INTEGER = "(?:[0-9]{1,8}|[0-9]{1,3}(?: [0-9]{3}){1,2})";
-    private static final Pattern MONEY = Pattern.compile("([+-]? ?" + INTEGER + "(?:[,.][0-9]{1,2})?) ?(?:kc|czk)");
+    // A dot is a thousands separator only with an explicit Czech decimal comma.
+    // Keep an ambiguous 1.250 Kč invalid. The Czech suffix ",-" means zero hellers.
+    private static final Pattern MONEY = Pattern.compile("([+-]? ?(?:" + INTEGER + "(?:[,.] ?[0-9]{1,2}|, ?-)?"
+        + "|[0-9]{1,3}(?:[.][0-9]{3}){1,2},(?:[0-9]{1,2}|-))) ?(?:kc|czk)");
     private static final Pattern ORDER_COUNT = Pattern.compile("(" + INTEGER + ")(?: objednavek| orders| заказов)?");
-    private static final Pattern SHIFT_COUNT = Pattern.compile("([0-9]{1,5})(?: smen| bloku| shifts| смен)?");
-    private static final Pattern SCORE = Pattern.compile("([+-]? ?[0-9]{1,5}(?:[,.][0-9]{1,2})?)(?: ?(%|/ ?(?:5|10)|bodu|points|баллов))?");
+    private static final Pattern SHIFT_COUNT = Pattern.compile("([0-9]{1,5})(?: smen[ay]?| blok[yu]?| shifts| смен)?");
+    private static final Pattern BLOCK_COUNTS = Pattern.compile("([0-9]{1,5}) ?/ ?([0-9]{1,5})");
+    private static final Pattern SCORE = Pattern.compile("([+-]? ?[0-9]{1,5}(?:[,.] ?[0-9]{1,2})?)(?: ?(%|/ ?(?:5|10)|bod[yu]?|points|баллов))?");
     private static final String CLOCK = "([01]?[0-9]|2[0-3]):([0-5][0-9])";
     private static final Pattern RANGE = Pattern.compile(CLOCK + " ?- ?" + CLOCK);
 
@@ -91,6 +102,15 @@ public final class PortalFields {
     public static String valueOf(String key, String rawValue) {
         for (Field field : Field.values()) if (field.key.equals(key)) return value(field, normalize(rawValue));
         return null;
+    }
+
+    static boolean currencyOnly(String text) {
+        return CURRENCY.matcher(normalize(text)).matches();
+    }
+
+    static boolean signOnly(String text) {
+        String s = normalize(text);
+        return "+".equals(s) || "-".equals(s);
     }
 
     public static Map<String, String> parse(String text) {
@@ -138,6 +158,9 @@ public final class PortalFields {
             case SHIFTS:
                 m = (field == Field.SHIFTS ? SHIFT_COUNT : ORDER_COUNT).matcher(raw);
                 return m.matches() ? decimal(m.group(1)) : null;
+            case BLOCKS:
+                m = BLOCK_COUNTS.matcher(raw);
+                return m.matches() ? m.group(1) + " / " + m.group(2) : null;
             case TIME:
                 m = RANGE.matcher(raw);
                 return m.matches() ? hour(m.group(1)) + ":" + m.group(2) + "–" + hour(m.group(3)) + ":" + m.group(4) : null;
@@ -157,7 +180,10 @@ public final class PortalFields {
                 return number;
             default:
                 m = MONEY.matcher(raw);
-                return m.matches() ? decimal(m.group(1)) + " Kč" : null;
+                if (!m.matches()) return null;
+                String amount = m.group(1).replace(" ", "");
+                if (amount.contains(",")) amount = amount.replace(".", "").replace(",-", "");
+                return decimal(amount) + " Kč";
         }
     }
 

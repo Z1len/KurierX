@@ -69,6 +69,11 @@ public final class PortalIntervals {
     }
 
     public List<Interval> select(LocalDate from, LocalDate to, LocalDate today, ZoneId zone) {
+        return select(from, to, today, zone, java.util.Collections.emptyMap());
+    }
+
+    public List<Interval> select(LocalDate from, LocalDate to, LocalDate today, ZoneId zone,
+                                 Map<String, LocalDate> openings) {
         List<Interval> result = new ArrayList<>();
         if (to.isAfter(today)) to = today;
         if (from.isAfter(to)) return result;
@@ -83,9 +88,17 @@ public final class PortalIntervals {
             LocalDate through = last.getKey();
             boolean provisional = incomplete(end, through, today, zone);
             long value = end.value;
+            // Do not count activity before local tracking began. The first
+            // reading itself remains visible without an invented difference.
+            LocalDate start = from;
+            LocalDate opening = openings.get(key);
+            if (from.getDayOfMonth() == 1 && opening != null
+                    && !opening.isBefore(from) && opening.isBefore(through)) {
+                start = opening.plusDays(1);
+            }
             // Do not align a week or day with the entire month.
-            if (from.getDayOfMonth() != 1) {
-                LocalDate baseDate = from.minusDays(1);
+            if (start.getDayOfMonth() != 1) {
+                LocalDate baseDate = start.minusDays(1);
                 Point base = series.get(baseDate);
                 if (base == null) continue;
                 value -= base.value;
@@ -98,7 +111,7 @@ public final class PortalIntervals {
                 if (prior != null && !prior.getKey().isBefore(through.withDayOfMonth(1))
                         && prior.getValue().value > end.value) provisional = true;
             }
-            result.add(new Interval(key, from, through, value, end.at, provisional));
+            result.add(new Interval(key, start, through, value, end.at, provisional));
         }
         // Never compare a lifetime count with locally tracked orders directly.
         NavigableMap<LocalDate, Point> total = fields.get("orders_total");

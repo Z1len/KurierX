@@ -1,0 +1,4 @@
+<resources>
+    <bool name="portal_tile_enabled">false</bool>
+    <string name="portal_tile_name">Сверка KurierX</string>
+</resources>

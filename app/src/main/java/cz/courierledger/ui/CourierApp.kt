@@ -279,8 +279,14 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 IconButton(onClick = onCalendar) { Icon(Icons.Rounded.CalendarMonth, "Календарь смен") }
             }
-            Text(if (shift == null) "Моя смена" else if (activeTrip != null) "Трасса в пути" else "Смена идёт",
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (shift == null) "Моя смена" else if (activeTrip != null) "Трасса в пути" else "Смена идёт",
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold)
+                if (LocalPortal.current != null) {
+                    TextButton(onClick = { PortalSession.show() }) { Text("Сверка Rohlík") }
+                }
+            }
             Box(Modifier.fillMaxWidth().aspectRatio(2.45f)) {
                 Image(painterResource(R.drawable.kx_van), contentDescription = null,
                     modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)

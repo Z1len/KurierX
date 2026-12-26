@@ -36,7 +36,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-private val order = listOf("orders_month", "orders_total", "karma", "rating", "delay", "shifts",
+private val order = listOf("orders_month", "orders_total", "karma", "rating", "delay", "blocks", "shifts",
     "shift_time", "earnings", "tips", "bonuses", "penalties")
 private val amounts = setOf("earnings", "tips", "bonuses", "penalties")
 private val dateText = DateTimeFormatter.ofPattern("dd.MM.yyyy")
@@ -85,7 +85,7 @@ internal fun PortalScreen(
         if (!allowed) PortalReminder.cancel(context)
         notice = when {
             enable && !allowed -> "Уведомления отключены в настройках Android."
-            allowed -> "Напоминание появится через 6 часов после следующего сохранения или позже."
+            allowed -> "После следующего сохранения напомним на следующий день примерно в это же время."
             else -> "Напоминание отключено."
         }
     }
@@ -160,7 +160,9 @@ internal fun PortalScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Выбрать окно портала")
                     }
-                    Text("До 3 минут. Кадры обрабатываются на телефоне и не сохраняются. Сеанс можно остановить в любой момент.",
+                    Text("До 3 минут. Кадры обрабатываются на телефоне и не сохраняются. Для каждого нового сеанса Android попросит выбрать окно.",
+                        style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                    if (comparison != null) Text("Для быстрого доступа добавьте «Сверка KurierX» в быстрые настройки Android.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                 }
                 if (!state.running && state.message.isNotBlank()) {
@@ -181,7 +183,7 @@ internal fun PortalScreen(
             Surface(shape = RoundedCornerShape(16.dp), color = scheme.surface) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("По какой день включительно?", fontWeight = FontWeight.Bold)
-                    Text("Укажите последний день, за который Rohlík уже учёл заказы.",
+                    Text("Выберите последний день, за который портал учёл заказы. «Aktualizace dat» показывает время обновления, а не последний учтённый день.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterChip(enabled = !working, selected = through == observed, onClick = { through = observed },
@@ -225,8 +227,8 @@ internal fun PortalScreen(
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                Text("Напомнить через 6 часов", fontWeight = FontWeight.SemiBold)
-                Text("После сохранения придёт одно уведомление. Захват сам не запустится.",
+                Text("Напомнить на следующий день", fontWeight = FontWeight.SemiBold)
+                Text("Одно уведомление примерно в то же время, когда вы сохранили данные. Захват запускаете вы.",
                     style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
             Switch(checked = remind, enabled = !working, onCheckedChange = { enable ->

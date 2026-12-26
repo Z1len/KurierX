@@ -49,6 +49,18 @@ internal class ReportSnapshot(
     private val routes = history.flatMap { it.routes }
     val comparison: StatisticsSnapshotComparison = compare()
 
+    // A manually recorded payment can predate the first tracked route.
+    internal fun firstEntryDate(field: String, dates: ClosedRange<String>): String? {
+        if (field != "bonuses" && field != "penalties" && field != "earnings") return null
+        return financial.asSequence().filter { entry ->
+            entry.date in dates && when (field) {
+                "bonuses" -> entry.type == FinancialType.BONUS || entry.type == FinancialType.COMPENSATION
+                "penalties" -> entry.type == FinancialType.PENALTY
+                else -> true
+            }
+        }.minOfOrNull { it.date }
+    }
+
     private fun compare(): StatisticsSnapshotComparison {
         val current = snapshots.firstOrNull()
         val previous = snapshots.getOrNull(1)

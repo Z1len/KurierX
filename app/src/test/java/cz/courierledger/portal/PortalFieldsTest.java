@@ -44,6 +44,39 @@ public class PortalFieldsTest {
         assertEquals(4, fields.size());
     }
 
+    @Test public void czechBonusPenaltyTipsAndShiftSummariesStayDistinct() {
+        Map<String,String> rows = PortalFields.parse(
+            "Bonusy za tento měsíc: + 1.250,50 Kč\nCelková výše pokut: − 300,– Kč\n"
+            + "Celkové spropitné: 2\u202f750, 30 Kč\nPočet odjetých směn: 3 směny\n"
+            + "Čas bloku: 7:00 – 16:00\nAktuální karma: − 1, 25 bodu");
+        assertEquals("1250,5 Kč", rows.get("bonuses"));
+        assertEquals("-300 Kč", rows.get("penalties"));
+        assertEquals("2750,3 Kč", rows.get("tips"));
+        assertEquals("3", rows.get("shifts"));
+        assertEquals("07:00–16:00", rows.get("shift_time"));
+        assertEquals("-1,25", rows.get("karma"));
+        assertEquals(6, rows.size());
+    }
+
+    @Test public void acceptsOnlyExplicitUnambiguousFinancialLabelsAndAmounts() {
+        assertEquals("bonuses", PortalFields.keyOf("Prémie"));
+        assertEquals("penalties", PortalFields.keyOf("Penále"));
+        assertEquals("tips", PortalFields.keyOf("Spropitné tento měsíc"));
+        assertEquals("shifts", PortalFields.keyOf("Odpracované bloky celkem"));
+        assertTrue(PortalFields.parse("Bonusy a sankce 300 Kč\nVýše objednávky 500 Kč\n"
+            + "Bonusy minulý měsíc 750 Kč\nPokuta 1.250 Kč\nPrémie 500 EUR\n"
+            + "Odpracované směny 35 h\nSpropitné: 15 %\nPokuty 200,-").isEmpty());
+    }
+
+    @Test public void dashboardBlockPairHasItsOwnKeyAndCannotBecomeShiftCount() {
+        assertEquals("karma", PortalFields.keyOf("Průběžná karma"));
+        assertEquals("blocks", PortalFields.keyOf("Zakázkové bloky"));
+        assertEquals("15 / 20", PortalFields.valueOf("blocks", "15/20"));
+        assertNull(PortalFields.valueOf("blocks", "15"));
+        assertNull(PortalFields.valueOf("blocks", "15 / 20 / 25"));
+        assertNull(PortalFields.valueOf("shifts", "15 / 20"));
+    }
+
     @Test public void alternateLocales() {
         Map<String, String> fields = PortalFields.parse(
             "Рейтинг: 4.93\nКАРМА -1.5\nЗаказов в этом месяце: 700\nВсего заказов 5000\nБонусы: 100 Kč\n"

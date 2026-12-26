@@ -24,7 +24,7 @@ object PortalReminder {
     // Called after a successful import only when the user opted in.
     fun schedule(context: Context) {
         val request = OneTimeWorkRequestBuilder<PortalReminderWorker>()
-            .setInitialDelay(6, TimeUnit.HOURS)
+            .setInitialDelay(PortalReminderTime.delayMillis(java.time.ZonedDateTime.now()), TimeUnit.MILLISECONDS)
             .build()
         WorkManager.getInstance(context)
             .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
@@ -67,7 +67,7 @@ class PortalReminderWorker(context: Context, params: WorkerParameters) : Worker(
         val notification = Notification.Builder(context, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("KurierX")
-            .setContentText("Откройте приложение, чтобы обновить данные.")
+            .setContentText("Проверьте, обновились ли данные в Kurýrní portál.")
             .setContentIntent(openApp)
             .setCategory(Notification.CATEGORY_REMINDER)
             .setAutoCancel(true)

@@ -56,7 +56,7 @@ private fun PortalLine.title() = when (field) {
 }
 private fun PortalLine.formatValue(value: Long) =
     if (field.startsWith("orders_")) value.toString() else reportCash(value)
-private fun PortalLine.difference() = (if (delta > 0) "+" else "") + formatValue(delta)
+private fun PortalLine.difference() = delta?.let { (if (it > 0) "+" else "") + formatValue(it) }.orEmpty()
 private fun dates(from: LocalDate, to: LocalDate) = when {
     from == to -> from.format(portalDay)
     from.year == to.year -> from.format(DateTimeFormatter.ofPattern("dd.MM")) + " – " + to.format(portalDay)
@@ -78,28 +78,22 @@ internal fun PortalComparison(
         if (range == null) records else records.filter { it.through in window.from..window.to }
     }
     if (home && visible.isEmpty()) return
-    // A provisional reading from an open day must not hide an earlier
-    // conclusive discrepancy. Show it on the home screen until rechecked.
-    val comparable = remember(home, records) {
-        if (!home) records else records.filter {
-            it.through < Instant.ofEpochMilli(it.capturedAt).atZone(ZoneId.systemDefault()).toLocalDate()
-        }
-    }
-    val lines = key(data.uid, comparable, report, today, window) {
+    val lines = key(data.uid, records, report, today, window, home) {
         produceState<List<PortalLine>?>(null) {
             value = withContext(Dispatchers.Default) {
-                report?.reconcilePortal(comparable, window, today, data.uid).orEmpty()
+                report?.reconcilePortal(records, window, today, data.uid, closedOnly = home).orEmpty()
             }
         }.value
     } ?: return
-    val differences = lines.filter { !it.pending && it.delta != 0L }
-    val pending = lines.any { it.pending }
+    val differences = lines.filter { it.discrepancy }
+    val pending = lines.any { it.local != null && it.pending }
+    val waiting = lines.any { it.local == null }
     val changed = differences.firstOrNull()
     if (home && changed == null) return
     val colors = MaterialTheme.colorScheme
     val accent = when {
         data.failed || changed != null -> colors.error
-        pending || lines.isEmpty() -> colors.onSurfaceVariant
+        pending || waiting || lines.isEmpty() -> colors.onSurfaceVariant
         else -> ReportPositive
     }
     var expanded by remember(data.uid, window) { mutableStateOf(!home) }
@@ -109,6 +103,7 @@ internal fun PortalComparison(
         changed != null -> "Есть расхождения · " + differences.size
         lines.isEmpty() -> "Сверка с Rohlík"
         pending -> "Предварительные итоги"
+        waiting -> "Пока не с чем сравнить"
         else -> "Проверенные показатели совпадают"
     }
     Surface(shape = RoundedCornerShape(20.dp), color = colors.surface,
@@ -131,10 +126,21 @@ internal fun PortalComparison(
                     }, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 }
                 if (lines.isNotEmpty()) {
-                    Text("Разница = Rohlík − KurierX", style = MaterialTheme.typography.bodySmall,
+                    if (lines.any { it.local != null }) Text("Разница = Rohlík − KurierX", style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant)
                     for (line in lines) {
                         HorizontalDivider(color = colors.outlineVariant)
+                        if (line.local == null) {
+                            val opening = line.field != "orders_total" && line.from.dayOfMonth == 1
+                            Text(line.title() + " в Rohlík · " + line.formatValue(line.portal), fontWeight = FontWeight.Bold)
+                            Text(if (opening) "Начальное показание на " + line.through.format(portalDay) +
+                                ". После следующей смены обновите данные за новый отчётный день. Сравним только прирост."
+                            else "За этот период в KurierX пока нет данных для сверки.",
+                                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                            if (opening && line.pending) Text("После закрытия дня обновите начальное показание.",
+                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            continue
+                        }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(line.title(), Modifier.weight(1f), fontWeight = FontWeight.Bold)
                             Text(line.difference(), fontWeight = FontWeight.Bold,
@@ -160,7 +166,7 @@ internal fun PortalComparison(
                     }
                     if (pending) Text("Обновите данные после закрытия дня и смены. Предварительные расхождения не вызывают предупреждений.",
                         style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    if (lines.any { it.through < window.to || it.from > window.from })
+                    if (lines.any { it.local != null && (it.through < window.to || it.from > window.from) })
                         Text("Сравнены только даты под каждым показателем.", style = MaterialTheme.typography.bodySmall)
                 }
                 if (!home && visible.isNotEmpty()) PortalHistoryRows(visible)

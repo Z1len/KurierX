@@ -17,6 +17,42 @@ public class PortalIntervalsTest {
     private List<PortalIntervals.Interval> select(int first, int last) {
         return ledger.select(today.withDayOfMonth(first), today.withDayOfMonth(last), today, zone);
     }
+    @Test public void openingAffectsOnlyMonthlyOrderCount() {
+        read(23,24,"orders_month","314");
+        read(23,24,"tips","100 Kč");
+        read(25,26,"orders_month","330");
+        read(25,26,"tips","150 Kč");
+        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23)));
+        assertEquals(2, rows.size());
+        assertEquals(16L, rows.get(0).value);
+        assertEquals(24, rows.get(0).from.getDayOfMonth());
+        assertFalse(rows.get(0).provisional);
+        assertEquals(15000L, rows.get(1).value);
+        assertEquals(1, rows.get(1).from.getDayOfMonth());
+    }
+
+    @Test public void currentDayOpeningStaysProvisionalAndResetNeverBecomesNegativeGrowth() {
+        read(23,23,"orders_month","314");
+        read(25,26,"orders_month","330");
+        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23)));
+        assertTrue(rows.get(0).provisional);
+        read(26,26,"orders_month","5");
+        assertTrue(ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23))).isEmpty());
+    }
+
+    @Test public void confirmedTipsHaveIndependentOpeningDay() {
+        read(22,23,"orders_month","314");
+        read(23,24,"tips","2 120 Kč");
+        read(25,26,"orders_month","330");
+        read(25,26,"tips","2 157,50 Kč");
+        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone,
+            Map.of("orders_month",today.withDayOfMonth(22), "tips",today.withDayOfMonth(23)));
+        assertEquals(16L, rows.get(0).value);
+        assertEquals(23, rows.get(0).from.getDayOfMonth());
+        assertEquals(3750L, rows.get(1).value);
+        assertEquals(24, rows.get(1).from.getDayOfMonth());
+    }
+
     @Test public void capturesAreReplacedPerFieldNotAdded() {
         read(23,24,"orders_month","420");
         read(23,26,"orders_month","421");

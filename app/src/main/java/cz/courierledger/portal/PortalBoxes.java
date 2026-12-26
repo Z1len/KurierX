@@ -43,11 +43,39 @@ public final class PortalBoxes {
         boolean aligned = value.cx() >= label.left - h / 2 && value.cx() <= label.right + h / 2
             || dx <= h || Math.abs(value.left - label.left) < h / 2;
         if (!aligned || dy > h * 2.45 || dy < h * 0.6) return Double.POSITIVE_INFINITY;
-        boolean tile = key.startsWith("orders_") || key.equals("rating") || key.equals("karma") || key.equals("delay");
+        boolean tile = key.startsWith("orders_") || key.equals("rating") || key.equals("karma") || key.equals("delay")
+            || key.equals("shifts") || key.equals("blocks");
         boolean above = value.cy() < label.cy();
-        // Never take money from an unrelated row above a financial caption.
-        if (!tile && above) return Double.POSITIVE_INFINITY;
+        // The dashboard tips tile is the one financial caption below its value.
+        // Require the larger centered amount so an ordinary row above is ignored.
+        if (!tile && above && !(key.equals("tips") && value.height() >= 1.35 * label.height()
+                && dx <= h * .5 && dy <= h * 2)) return Double.POSITIVE_INFINITY;
         return (double) dy / h + Math.min(1.0, (double) dx / h) * 0.3 + (tile && !above ? 0.65 : 0);
+    }
+
+    // ML Kit may split a sign or currency off the same value. Rejoin only one
+    // unambiguous, immediately adjacent neighbour on the same baseline. Never
+    // join distinct numbers, and never leave the unsigned amount as a candidate.
+    private static void joinTokens(List<Box> boxes, boolean signs) {
+        for (Box token : new ArrayList<>(boxes)) {
+            if (!(signs ? PortalFields.signOnly(token.text) : PortalFields.currencyOnly(token.text))) continue;
+            Box match = null;
+            for (Box candidate : boxes) {
+                if (candidate == token) continue;
+                int gap = signs ? candidate.left - token.right : token.left - candidate.right;
+                int h = Math.max(token.height(), candidate.height());
+                if (gap < -h / 6 || gap > h * .65 || Math.abs(candidate.cy() - token.cy()) > h * .32) continue;
+                if (match != null) { match = null; break; }
+                match = candidate;
+            }
+            if (match == null || !match.text.matches(".*[0-9].*")) continue;
+            Box left = signs ? token : match;
+            Box right = signs ? match : token;
+            boxes.remove(token);
+            boxes.remove(match);
+            boxes.add(new Box(left.text + " " + right.text, left.left, Math.min(left.top, right.top),
+                right.right, Math.max(left.bottom, right.bottom)));
+        }
     }
 
     public static Map<String,String> read(List<Box> input) {
@@ -56,8 +84,13 @@ public final class PortalBoxes {
         Map<String, String> result = new LinkedHashMap<>();
         Set<String> conflicts = new HashSet<>();
         Map<Box, String> labels = new LinkedHashMap<>();
+        List<Box> cells = new ArrayList<>();
         for (Box b : input) {
-            if (b.text == null || b.text.length() > 160 || b.height() < 1 || b.left >= b.right) continue;
+            if (b.text != null && b.text.length() <= 160 && b.height() > 0 && b.left < b.right) cells.add(b);
+        }
+        joinTokens(cells, true);
+        joinTokens(cells, false);
+        for (Box b : cells) {
             String key = PortalFields.keyOf(b.text);
             if (key != null) labels.put(b, key);
             else {
@@ -94,6 +127,8 @@ public final class PortalBoxes {
             for (Box other : labels.keySet()) {
                 if (other != a && other.cx() > a.cx() && other.cx() < best.cx()
                     && Math.abs(other.cy() - a.cy()) < a.height() * 0.6) crossed = true;
+                if (key.equals("tips") && best.bottom <= a.top && other.right <= best.left
+                    && Math.abs(other.cy() - best.cy()) < best.height() * .55) crossed = true;
             }
             if (crossed) continue;
             String previous = used.put(best, key);

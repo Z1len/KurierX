@@ -44,6 +44,38 @@ public class PortalBoxesTest {
         assertEquals("1500 Kč",m.get("bonuses"));
         assertEquals("-200 Kč",m.get("penalties"));
     }
+    @Test public void joinsSeparatedSignsAndCrownsOnSameRowOnly() {
+        var m = PortalBoxes.read(Arrays.asList(
+            b("Karma kurýra",20,70,135,18), b("1,50",65,32,55,26), b("−",43,37,18,16),
+            b("Počet odjetých směn",238,70,200,18), b("12",305,32,50,26),
+            b("Pokuta",20,150,90,22), b("−",282,152,12,16), b("350",300,148,45,24), b("Kč",351,150,29,20),
+            b("Prémie",20,204,90,20), b("+500 Kč",278,204,102,20),
+            b("Spropitné",20,974,120,21), b("1 250,50",240,975,100,21), b("Kč",349,976,31,20)
+        ));
+        assertEquals("-1,5",m.get("karma"));
+        assertEquals("12",m.get("shifts"));
+        assertEquals("-350 Kč",m.get("penalties"));
+        assertEquals("500 Kč",m.get("bonuses"));
+        assertEquals("1250,5 Kč",m.get("tips"));
+    }
+
+    @Test public void stackedTipsNeverBorrowPriceFromAboveOrAdjacentColumn() {
+        var m = PortalBoxes.read(Arrays.asList(
+            b("1 250 Kč",20,880,110,24), b("Spropitné",20,916,112,22),
+            b("230",22,948,52,22), b("Kč",114,948,29,22),
+            b("Pokuty",280,916,88,22), b("250 Kč",277,948,89,22)
+        ));
+        assertFalse(m.containsKey("tips"));
+        assertEquals("250 Kč",m.get("penalties"));
+        assertEquals("15 Kč",PortalBoxes.read(Arrays.asList(
+            b("Spropitné",20,910,115,22), b("15 Kč",24,946,90,22)
+        )).get("tips"));
+        var labeledRow = PortalBoxes.read(Arrays.asList(
+            b("Pokuty",10,828,72,22), b("380 Kč",240,820,110,40), b("Spropitné",252,882,86,19)
+        ));
+        assertFalse(labeledRow.containsKey("tips"));
+        assertEquals("380 Kč", labeledRow.get("penalties"));
+    }
     @Test public void rejectsAmbiguousNearMatchesAndIrrelevantData() {
         Map<String,String> m = PortalBoxes.read(Arrays.asList(
             b("Karma",15,50,88,18), b("3",38,22,18,20), b("4",62,22,18,20),

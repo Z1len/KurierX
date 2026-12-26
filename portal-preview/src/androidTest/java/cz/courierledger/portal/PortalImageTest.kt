@@ -17,6 +17,34 @@ import java.util.concurrent.TimeUnit
 /** Runs the project's actual bundled OCR on fake statistics. No portal login or projection needed. */
 @RunWith(AndroidJUnit4::class)
 class PortalImageTest {
+    @Test fun greenDashboardTilesWithCaptionsBelowValues() {
+        val bitmap = Bitmap.createBitmap(1080, 760, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(36, 104, 28) }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textAlign = Paint.Align.CENTER
+        }
+        fun tile(top: Float, value: String, caption: String) {
+            canvas.drawRoundRect(40f, top, 1040f, top + 320f, 32f, 32f, background)
+            text.textSize = 112f
+            canvas.drawText(value, 540f, top + 158f, text)
+            text.textSize = 48f
+            canvas.drawText(caption, 540f, top + 250f, text)
+        }
+        tile(40f, "+3.0", "Průběžná karma")
+        tile(400f, "7 625 Kč", "Spropitné")
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            val result = Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0)), 45, TimeUnit.SECONDS)
+            assertEquals(mapOf("karma" to "3", "tips" to "7625 Kč"), PortalLayout.read(result))
+        } finally {
+            recognizer.close()
+            bitmap.recycle()
+        }
+    }
+
     @Test fun dashboardAndPayments() {
         val bitmap = Bitmap.createBitmap(1080, 1000, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

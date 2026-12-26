@@ -48,6 +48,76 @@ class PortalReconciliationTest {
     private fun compare(vararg records: PortalRecord, range: ReportWindow = month) =
         snapshot().reconcilePortal(records.toList(), range, today, owner)
 
+    private fun ledger(vararg shifts: ShiftHistorySummary) = ReportSnapshot(
+        shifts.toList(), emptyList(), emptyList(), emptyList(), emptyList(), emptyList()
+    )
+
+    @Test fun firstImportWithoutLocalOrdersIsNeitherMismatchNorMatch() {
+        val opening = reading(first, "orders_month" to "314", "orders_total" to "5402",
+            "rating" to "4,86", captured = at(second, 12))
+        for (closed in listOf(false, true)) {
+            val line = ledger().reconcilePortal(listOf(opening), month, today, owner, closed).single()
+            assertEquals(314L, line.portal)
+            assertNull(line.local)
+            assertNull(line.delta)
+            assertFalse(line.discrepancy)
+        }
+    }
+
+    @Test fun subsequentImportComparesOnlyGrowthAgainstTrackedDays() {
+        val data = ledger(shift(second, 16, 0), shift(today, 5, 0))
+        val initial = reading(first, "orders_month" to "313")
+        val corrected = reading(first, "orders_month" to "314", captured = at(second, 12))
+        for (finalCount in listOf(330L, 332L)) {
+            val latest = reading(second, "orders_month" to finalCount.toString(), captured = at(today, 10))
+            val line = data.reconcilePortal(listOf(latest, corrected, initial), month, today, owner).single()
+            assertEquals(second, line.from)
+            assertEquals(second, line.through)
+            assertEquals(16L, line.local)
+            assertEquals(finalCount - 314L, line.portal)
+            assertEquals(finalCount - 330L, line.delta)
+            assertEquals(finalCount != 330L, line.discrepancy)
+        }
+    }
+
+    @Test fun provisionalOpeningDoesNotBecomeAHomeAlertAfterFirstRoute() {
+        val opening = reading(first, "orders_month" to "314", captured = at(first, 9))
+        val latest = reading(second, "orders_month" to "332", captured = at(today, 10))
+        val data = ledger(shift(first, 5, 0), shift(second, 16, 0))
+        assertNull(data.reconcilePortal(listOf(opening), month, today, owner).single().delta)
+        for (closed in listOf(false, true)) {
+            val line = data.reconcilePortal(listOf(opening, latest), month, today, owner, closed).single()
+            assertEquals(18L, line.portal)
+            assertEquals(16L, line.local)
+            assertTrue(line.pending)
+            assertFalse(line.discrepancy)
+        }
+    }
+
+    @Test fun repeatedImportsWithoutLocalOrdersNeverBecomeAMismatch() {
+        val records = listOf(reading(first, "orders_month" to "314", captured = at(second, 12)),
+            reading(second, "orders_month" to "330", captured = at(today, 10)))
+        val line = ledger().reconcilePortal(records, month, today, owner).single()
+        assertEquals(330L, line.portal)
+        assertNull(line.delta)
+        assertFalse(line.discrepancy)
+    }
+
+    @Test fun confirmedTipsAndOrdersDoNotCreateInitialDebtOrDuplicatePayroll() {
+        val start = reading(first, "tips" to "3400 Kč", "orders_month" to "214", money = true,
+            captured = at(second, 12))
+        val end = reading(second, "tips" to "3450 Kč", "orders_month" to "221", money = true,
+            captured = at(today, 12))
+        val initial = ledger().reconcilePortal(listOf(start), month, today, owner)
+        assertEquals(2, initial.size)
+        assertTrue(initial.all { it.delta == null && !it.discrepancy })
+        val snapshot = ledger(shift(second, 7, 5000))
+        val result = snapshot.reconcilePortal(listOf(start, end), month, today, owner)
+        assertEquals(setOf(7L, 5000L), result.map { it.portal }.toSet())
+        assertTrue(result.all { it.delta == 0L && it.from == second })
+        assertEquals(5000L, snapshot.period(month.from, today).statistics.tipsHellers)
+    }
+
     @Test fun delayedMonthToDateReadingUsesItsOwnCutoffAndFactualOrders() {
         val line = compare(reading(second, "orders_month" to "5", captured = at(today, 10))).single()
         assertEquals(month.from, line.from)
