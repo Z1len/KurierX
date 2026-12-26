@@ -130,7 +130,7 @@ internal fun PortalScreen(
                     }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
                 )
                 Text(when {
-                    state.running -> "Откройте нужные разделы портала. Задержитесь на каждом на пару секунд. Затем вернитесь сюда и остановите сеанс."
+                    state.running -> "В боковом меню портала откройте нужный раздел. Покажите итог с подписью и валютой на пару секунд. Затем вернитесь сюда и остановите сеанс."
                     draft.isNotEmpty() -> "Проверьте аккаунт и дату отчёта. Снимите отметки с неверных значений. Расчёт зарплаты останется без изменений."
                     else -> "Войдите в портал заранее. В Android выберите «Одно приложение» и Kurýrní portál. Если доступен только весь экран, отмените выбор. Во время распознавания не вводите пароли и коды."
                 }, color = scheme.onSurfaceVariant)
@@ -183,7 +183,7 @@ internal fun PortalScreen(
             Surface(shape = RoundedCornerShape(16.dp), color = scheme.surface) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("По какой день включительно?", fontWeight = FontWeight.Bold)
-                    Text("Выберите последний день, за который портал учёл заказы. «Aktualizace dat» показывает время обновления, а не последний учтённый день.",
+                    Text("Выберите последний учтённый день. «Aktualizace dat» показывает время обновления портала.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         FilterChip(enabled = !working, selected = through == observed, onClick = { through = observed },
@@ -211,7 +211,7 @@ internal fun PortalScreen(
                             Text("Выбранные суммы — итоги с 1-го по " + through.format(dateText) + " включительно",
                                 style = MaterialTheme.typography.bodyMedium)
                         }
-                        Text("Сравниваем начисления до вычета топлива и авансов. Бонусы включают компенсации. Уберите суммы с другой базой расчёта. Без отметки суммы сохранятся только в истории.",
+                        Text("Проверьте итоги за месяц. Повторы при прокрутке не суммируются. Отдельные операции из списка исключите. Бонусы включают компенсации, начисления сверяются до вычета топлива и авансов. Без отметки суммы останутся в истории.",
                             color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -219,7 +219,7 @@ internal fun PortalScreen(
             if (contradictory) Text("Заказов за месяц больше, чем за всё время. Снимите отметку с неверного счётчика.",
                 color = scheme.error)
             if (draft.values.any { it.changed }) Text(
-                "Противоречивые значения сняты с выбора. Сверьте их с порталом.", color = scheme.secondary
+                "Во время просмотра были разные значения. Показаны последние. Отметьте их только после сверки с итогом в портале.", color = scheme.secondary
             )
             ReadingList(draft, checked) { field ->
                 if (!working) PortalSession.toggle(owner, field)

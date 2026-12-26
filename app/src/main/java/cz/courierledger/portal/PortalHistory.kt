@@ -112,7 +112,10 @@ internal class PortalHistory(context: Context, owner: String) {
             val row = rows.getJSONObject(index)
             val readings = decode(row.getJSONObject("readings"))
             require(readings.isNotEmpty())
-            PortalRecord(LocalDate.parse(row.getString("through")), readings, row.getBoolean("moneyConfirmed"))
+            val record = PortalRecord(LocalDate.parse(row.getString("through")), readings, row.getBoolean("moneyConfirmed"))
+            val first = row.optLong("firstCaptureAt", record.capturedAt)
+            require(first in 1L..record.capturedAt)
+            record.copy(firstCaptureAt = first)
         }
         return PortalArchive(decode(data.getJSONObject("display")), records)
     }
@@ -135,8 +138,10 @@ internal class PortalHistory(context: Context, owner: String) {
     private fun writeArchive(archive: PortalArchive) {
         val records = JSONArray()
         archive.records.forEach { record ->
-            records.put(JSONObject().put("through", record.through.toString())
-                .put("moneyConfirmed", record.moneyConfirmed).put("readings", encode(record.readings)))
+            val row = JSONObject().put("through", record.through.toString())
+                .put("moneyConfirmed", record.moneyConfirmed).put("readings", encode(record.readings))
+            if (record.firstCaptureAt < record.capturedAt) row.put("firstCaptureAt", record.firstCaptureAt)
+            records.put(row)
         }
         val data = JSONObject().put("version", VERSION).put("display", encode(archive.display))
             .put("records", records)

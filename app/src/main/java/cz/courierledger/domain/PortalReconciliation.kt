@@ -37,7 +37,7 @@ private fun ReportSnapshot.openingDates(
             if (date !in dates || (entry != null && date >= entry)) return@filter false
             if (field != "orders_month" && !record.moneyConfirmed) return@filter false
             val reading = record.readings[field] ?: return@filter false
-            (first == null || date < first || (date == first && reading.at < firstFinish)) &&
+            (first == null || date < first || (date == first && minOf(reading.at, record.firstCaptureAt) < firstFinish)) &&
                 !reading.changed && PortalFields.valueOf(field, reading.value) != null
         }.maxOfOrNull { it.through }
         if (day != null) openings[field] = day

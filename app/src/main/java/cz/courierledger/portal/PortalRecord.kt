@@ -9,7 +9,9 @@ import java.time.LocalDate
 internal data class PortalRecord(
     val through: LocalDate,
     val readings: Readings,
-    val moneyConfirmed: Boolean
+    val moneyConfirmed: Boolean,
+    // Preserve the first sighting of identical counters across same-day rescans.
+    val firstCaptureAt: Long = readings.values.maxOfOrNull { it.at } ?: 0L
 ) {
     val capturedAt: Long = readings.values.maxOfOrNull { it.at } ?: 0L
 }
@@ -36,17 +38,41 @@ internal data class PortalArchive(
                 other.readings.all { (key, row) -> row.at == record.readings[key]?.at }
         }) return this
 
-        // A rescan of the same counters updates their observation time without adding a copy.
-        // Partial captures stay separate, even on the same day. Never carry unobserved values
-        // to a new date or promote earlier monetary readings to confirmed month totals.
-        val prior = records.indexOfFirst { it.through == record.through }
         val next = records.toMutableList()
-        if (prior >= 0 && record.capturedAt >= next[prior].capturedAt && next[prior].sameValues(record)) {
-            next.removeAt(prior)
-        }
         next.add(0, record)
         next.sortByDescending { it.capturedAt }
-        return PortalArchive(latest, next.take(LIMIT))
+
+        // Compare whole captures in observation order, even for delayed saves.
+        // Unrelated partial scans do not interrupt a run of identical readings.
+        // A correction of any shared field does: 214 → 215 → 214 is real history.
+        var newest = -1
+        val kept = ArrayList<PortalRecord>(next.size)
+        for (candidate in next) {
+            if (candidate.through != record.through) {
+                kept.add(candidate)
+                continue
+            }
+            if (candidate.sameValues(record)) {
+                val later = kept.getOrNull(newest)
+                if (later != null && candidate.readings.all { (field, row) ->
+                    row.at <= later.readings.getValue(field).at
+                }) {
+                    if (candidate.firstCaptureAt < later.firstCaptureAt) {
+                        kept[newest] = later.copy(firstCaptureAt = candidate.firstCaptureAt)
+                    }
+                    continue
+                }
+                newest = kept.size
+            } else if (candidate.readings.any { (field, row) ->
+                val inputRow = record.readings[field] ?: return@any false
+                candidate.moneyConfirmed != record.moneyConfirmed || row.value != inputRow.value
+            }) {
+                newest = -1
+            }
+            kept.add(candidate)
+        }
+        if (kept == records) return this
+        return PortalArchive(latest, kept.take(LIMIT))
     }
 
     private fun PortalRecord.sameValues(other: PortalRecord): Boolean =

@@ -48,6 +48,52 @@ class PortalRecordTest {
         assertEquals(listOf(14L, 13L, 12L), next.records.map { it.capturedAt })
     }
 
+    @Test fun alternatingPartialScansKeepOnlyLatestIdenticalCaptures() {
+        val saved = PortalArchive()
+            .append(orders(december, "214", 1))
+            .append(PortalRecord(december, mapOf("tips" to row("1325 CZK", 2)), true))
+            .append(orders(december, "214", 3))
+            .append(PortalRecord(december, mapOf("tips" to row("1325 Kč", 4)), true))
+        assertEquals(listOf(4L, 3L), saved.records.map { it.capturedAt })
+        assertEquals(listOf(setOf("tips"), setOf("orders_month")), saved.records.map { it.readings.keys })
+        assertEquals(listOf(true, false), saved.records.map { it.moneyConfirmed })
+        assertEquals(3L, saved.display.getValue("orders_month").at)
+        assertEquals(4L, saved.display.getValue("tips").at)
+        assertSame(saved, saved.append(orders(december, "214", 1)))
+    }
+
+    @Test fun overlappingPartialCorrectionPreservesEarlierValueAndItsReturn() {
+        val saved = PortalArchive()
+            .append(orders(december, "214", 1))
+            .append(PortalRecord(december, mapOf(
+                "orders_month" to row("215", 2), "orders_total" to row("1281", 2)), false))
+            .append(orders(december, "214", 3))
+        assertEquals(listOf("214", "215", "214"),
+            saved.records.map { it.readings.getValue("orders_month").value })
+        assertEquals(listOf(1, 2, 1), saved.records.map { it.readings.size })
+    }
+
+    @Test fun confirmationChangesAndDistinctReportDatesStaySeparate() {
+        fun tips(day: LocalDate, at: Long, confirmed: Boolean) =
+            PortalRecord(day, mapOf("tips" to row("1325 Kč", at)), confirmed)
+        val saved = PortalArchive()
+            .append(tips(december, 1, false))
+            .append(tips(december, 2, true))
+            .append(tips(december, 3, false))
+            .append(tips(january, 4, false))
+        assertEquals(listOf(4L, 3L, 2L, 1L), saved.records.map { it.capturedAt })
+        assertEquals(listOf(false, false, true, false), saved.records.map { it.moneyConfirmed })
+    }
+
+    @Test fun mixedTimestampRescanCannotDiscardFresherEvidenceForOneField() {
+        fun scan(monthAt: Long, totalAt: Long) = PortalRecord(december, mapOf(
+            "orders_month" to row("214", monthAt), "orders_total" to row("1280", totalAt)), false)
+        val saved = PortalArchive().append(scan(3, 4)).append(scan(2, 5))
+        assertEquals(listOf(5L, 4L), saved.records.map { it.capturedAt })
+        assertEquals(3L, saved.display.getValue("orders_month").at)
+        assertEquals(5L, saved.display.getValue("orders_total").at)
+    }
+
     @Test fun delayInSavingDoesNotMoveOlderCaptureToFront() {
         val saved = PortalArchive().append(orders(january, "30", 5))
             .append(orders(december, "412", 2))

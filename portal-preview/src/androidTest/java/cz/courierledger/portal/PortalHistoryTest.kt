@@ -51,6 +51,16 @@ class PortalHistoryTest {
         assertFalse(file.exists())
     }
 
+    @Test fun repeatedCaptureKeepsBothTimesAfterReopeningHistory() {
+        fun scan(at: Long) = PortalRecord(day,
+            mapOf("orders_month" to PortalReview.Reading("117", at, false)), false)
+        history.save(scan(5))
+        history.save(scan(11))
+        val saved = PortalHistory(context, owner).records().single()
+        assertEquals(5L, saved.firstCaptureAt)
+        assertEquals(11L, saved.capturedAt)
+    }
+
     @Test fun unreadableFileIsNeverOverwrittenByAnotherSave() {
         history.save(orders(1))
         val damaged = file.readBytes()

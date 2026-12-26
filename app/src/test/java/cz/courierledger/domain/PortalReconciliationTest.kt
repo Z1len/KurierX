@@ -1,6 +1,7 @@
 package cz.courierledger.domain
 
 import cz.courierledger.db.*
+import cz.courierledger.portal.PortalArchive
 import cz.courierledger.portal.PortalRecord
 import cz.courierledger.portal.PortalReview
 import org.junit.Assert.*
@@ -92,6 +93,16 @@ class PortalReconciliationTest {
             assertTrue(line.pending)
             assertFalse(line.discrepancy)
         }
+    }
+
+    @Test fun rescanAfterWorkKeepsTheOriginalPreShiftOpeningTime() {
+        val records = PortalArchive()
+            .append(reading(first, "orders_month" to "124", captured = at(first, 9)))
+            .append(reading(first, "orders_month" to "124", captured = at(first, 18))).records
+        assertEquals(at(first, 18), records.single().capturedAt)
+        assertEquals(at(first, 9), records.single().firstCaptureAt)
+        val data = ledger(shift(first, 12, 0))
+        assertNull(data.reconcilePortal(records, month, today, owner).single().delta)
     }
 
     @Test fun repeatedImportsWithoutLocalOrdersNeverBecomeAMismatch() {
