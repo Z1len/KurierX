@@ -2,6 +2,7 @@ package cz.courierledger.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -13,8 +14,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -22,6 +27,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -29,9 +35,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,12 +61,15 @@ import cz.courierledger.trips.ListCapture
 import cz.courierledger.trips.LocatedCard
 import cz.courierledger.trips.RouteCheck
 import cz.courierledger.trips.ScanVotes
+import cz.courierledger.trips.Stop
 import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 private val scannerExecutor by lazy { Executors.newSingleThreadExecutor() }
 private val orange = Color(0xFFFF622C)
+private val amber = Color(0xFFFFBD55)
 private val mint = Color(0xFF58E3B0)
 private val ink = Color(0xFF0C0E12)
 private val panel = Color(0xFF21252B)
@@ -66,9 +77,11 @@ private val panel = Color(0xFF21252B)
 private data class Capture(val frame: OcrText, val width: Int, val height: Int, val glare: List<Patch>,
                            val counterBox:OcrLine?,
                            val cards: List<LocatedCard>, val count: Int?, val remainingKm: Double?)
-private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet(),
+private data class Feedback(val hint: String, val current: String, val confirmed: Map<Int, Stop> = emptyMap(),
                             val hidden: Set<Int> = emptySet(), val uncertain: Boolean = false,
-                            val facts: AnnotatedString? = null, val address: String = "")
+                            val facts: AnnotatedString? = null, val address: String = "",
+                            val recent: List<IndexedValue<Stop>> = emptyList(),
+                            val checked: Boolean = false)
 
 @Composable
 internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>, onStop: () -> Unit) {
@@ -77,6 +90,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
     val counter = !input.inList
     val votes = remember(input, history, counter) { ScanVotes() }
     val listCapture = remember(input, history, counter) { ListCapture() }
+    val confirmations = remember(input, history, counter) { RecentConfirmations() }
     val dashboard = remember(input, history, counter) { RouteCheck.DashboardScan() }
     val expected = input.count.toIntOrNull() ?: 0
     val progress = if (history) input.rows.count { it.tip != null || it.cancelled } else input.rows.size
@@ -96,7 +110,7 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
         val frame = shot.frame
         if (finished) return@Scanner Feedback("Готово", "")
         if (counter) {
-            val now = android.os.SystemClock.elapsedRealtime()
+            val now = SystemClock.elapsedRealtime()
             dashboard.observe(shot.count, shot.remainingKm, now)
             val orders = dashboard.orders
             if (orders != null) {
@@ -120,19 +134,28 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val cards = shot.cards.map { it.card }
             val before = input.rows
             val reading = if (history) null else listCapture.read(before,shot.cards,expected,shot.width,shot.height)
-            val after = reading?.rows ?: RouteCheck.reconcile(before,votes.cards(cards,true),earlier)
+            val voted = if (history) votes.cards(cards, true) else emptyList()
+            val after = reading?.rows ?: RouteCheck.reconcile(before, voted, earlier)
+            val recent = if (history) confirmations.history(before, after, voted, earlier)
+                else confirmations.list(before, after)
             val added = after.size > before.size
             if (after != before) {
                 input.rows = after
-                if (history || added) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                if (added || history && after.indices.any { before[it].tip == null && after[it].tip != null })
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 noChange = 0
             } else noChange++
             val slots = reading?.slots ?: RouteCheck.visibleSlots(after,cards,true)
-            val done = cards.indices.filter { slots[it] != null }.toSet()
+            val confirmed = cards.indices.mapNotNull { i ->
+                val row = slots[i]?.let { after[it] } ?: return@mapNotNull null
+                val card = cards[i]
+                if (history && !card.timed && (card.key in earlier || row.key in earlier)) null
+                else i to row
+            }.toMap()
             val hidden = reading?.hidden.orEmpty()
             val held = reading?.uncertain.orEmpty()
-            val active = cards.indices.firstOrNull { it !in done && it !in hidden && it !in held }
-                ?: held.keys.firstOrNull()
+            val active = held.keys.firstOrNull()
+                ?: cards.indices.firstOrNull { it !in confirmed && it !in hidden }
             val uncertain = active != null && active in held
             val suspect = active?.let { held[it] }
             val focusIndex = active ?: cards.indices.lastOrNull { it !in hidden }
@@ -141,25 +164,25 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
             val conflict = active != null && RouteCheck.addressSeen(after,cards[active]) &&
                 (complete || noChange >= 3)
             val message = when {
-                suspect != null -> "Похож на №${suspect+1}. Повтор не добавлен. Если заказ другой, покажи обе карточки вместе."
-                uncertain -> "В списке есть похожие заказы. Повтор не добавлен. Покажи карточки вместе."
+                suspect != null -> "Похож на №${suspect+1}. Покажи оба заказа вместе. Повтор не добавлен."
+                uncertain -> "Похожие заказы. Покажи обе карточки вместе. Повтор не добавлен."
                 conflict && history -> "Сверь клиента и карго вручную. Данные не совпали."
                 conflict -> "Один адрес? Покажи обе карточки вместе или проверь заказ вручную."
-                active != null && complete -> "Список заполнен. Проверь заказ в оранжевой рамке."
+                active != null && complete -> "Список заполнен. Проверь заказ без галочки."
                 complete && history -> "Сверка окончена. Проверь суммы и карго."
                 complete && after.any { !it.cancelled && it.bags < 0 } ->
                     "Не все пакеты видны. Покажи Tašky целиком или впиши количество вручную."
                 complete && after.any { !it.cancelled && it.fullName.isBlank() } ->
-                    "Пропущено имя. Покажи строку над адресом или нажми «Добавить имя» в списке."
+                    "Покажи имя над адресом или выбери «Добавить имя» в списке."
                 complete -> "Готово. Проверь имена, пакеты, чаевые и адреса."
                 cards.isEmpty() -> if (history) "Покажи всю строку Dýško с суммой и адрес выше." else "Покажи имя, адрес с номером дома и строку Tašky."
                 active != null && noChange > 12 -> if (history) "Неоднозначное совпадение. Проверь вручную." else "Останови прокрутку. Дождись зелёной рамки."
-                active != null -> "Оранжевая рамка — считываю. Дождись зелёной."
+                active != null -> "Считываю заказ. Дождись зелёной рамки с галочкой."
                 noChange > 15 -> "Уже считано. Прокрути дальше или вернись к пропуску."
                 else -> hint
             }
             val slot = focusIndex?.let { slots[it] }
-            val saved = slot?.let { after.getOrNull(it) }
+            val saved = focusIndex?.let { confirmed[it] }
             val current = if (focus == null) {
                 when {
                     complete -> "✓ Все $expected заказов"
@@ -186,7 +209,8 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                     saved?.tip, it.tip ?: saved?.suggestedTip ?: it.suggestedTip,
                     cancelled=saved?.cancelled == true,reviewing=history,camera=true)
             }
-            Feedback(message,current,done,hidden,uncertain,facts,saved?.address ?: focus?.address.orEmpty())
+            Feedback(message, current, confirmed, hidden, uncertain || conflict, facts,
+                saved?.address ?: focus?.address.orEmpty(), recent, saved != null || focus == null && complete)
         }
     }
 }
@@ -214,6 +238,15 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var last by remember { mutableStateOf<Capture?>(null) }
     var notice by remember { mutableStateOf(Feedback(hint,"Наведи камеру на экран")) }
+    val tracker = remember { ScannerTracker() }
+    // Discard in-flight results captured before a pause or zoom change.
+    val previewRevision = remember { AtomicInteger() }
+    var overlay by remember { mutableStateOf(BoxFrame()) }
+    LaunchedEffect(overlay.expiresAt) {
+        val deadline = overlay.expiresAt ?: return@LaunchedEffect
+        delay((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1L))
+        overlay = tracker.expire(SystemClock.elapsedRealtime())
+    }
     var failures by remember { mutableIntStateOf(0) }
     var tap by remember { mutableStateOf<Offset?>(null) }
     LaunchedEffect(tap) { if (tap != null) { delay(850); tap = null } }
@@ -256,6 +289,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         var bitmap: Bitmap? = null
                         var upright: Bitmap? = null
                         try {
+                            val revision = previewRevision.get()
                             if (!open.get() || paused) return@setAnalyzer
                             val sourceBitmap = proxy.toBitmap()
                             bitmap = sourceBitmap
@@ -268,9 +302,15 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                             val shot = Capture(result.text, image.width, image.height, result.glare,
                                 result.countBox, result.cards, result.count, result.remainingKm)
                             main.execute {
-                                if (open.get() && !paused) try {
+                                if (open.get() && !paused && revision == previewRevision.get()) try {
+                                    val feedback = currentRead(shot)
+                                    if (list) {
+                                        overlay = tracker.update(shot.cards, feedback.confirmed, feedback.hidden,
+                                            shot.width, shot.height, SystemClock.elapsedRealtime())
+                                    }
                                     last = shot
-                                    notice = currentRead(shot)
+                                    // Avoid flashing an empty footer during a brief OCR dropout.
+                                    if (!list || shot.cards.isNotEmpty() || overlay.boxes.isEmpty()) notice = feedback
                                     failures = 0
                                 } catch (_: Exception) { fail() }
                             }
@@ -313,6 +353,9 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                 color = if (progress == expected) mint else orange,trackColor = panel,modifier = Modifier.fillMaxWidth())
             Box(Modifier.fillMaxWidth().weight(1f).background(Color.Black)) {
                 if (permission && problem == null) AndroidView(factory = { preview },modifier = Modifier.fillMaxSize())
+                if (list) last?.let { shot ->
+                    ScannerBoxes(overlay.boxes, shot.width, shot.height, Modifier.matchParentSize())
+                }
                 Canvas(Modifier.matchParentSize().pointerInput(camera) {
                     detectTapGestures { point ->
                         tap = point
@@ -324,23 +367,6 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         val scale = minOf(size.width / shot.width,size.height / shot.height)
                         val dx = (size.width - scale*shot.width)/2
                         val dy = (size.height - scale*shot.height)/2
-                        shot.cards.forEachIndexed { index, located ->
-                            if (index in notice.hidden) return@forEachIndexed
-                            val box = located.box
-                            val ok = index in notice.done
-                            val tint = if (ok) mint else orange
-                            val pad = 5.dp.toPx()
-                            val start = Offset(dx + box.left*scale-pad,dy+box.top*scale-pad)
-                            val rect = androidx.compose.ui.geometry.Size((box.right-box.left)*scale+2*pad,(box.bottom-box.top)*scale+2*pad)
-                            drawRoundRect(tint.copy(alpha=.09f),start,rect,CornerRadius(10.dp.toPx()))
-                            drawRoundRect(tint,start,rect,CornerRadius(10.dp.toPx()),style=Stroke(1.7.dp.toPx()))
-                            val dot = Offset((start.x + rect.width).coerceAtMost(size.width - 12.dp.toPx()),start.y + rect.height/2)
-                            drawCircle(tint,10.dp.toPx(),dot)
-                            if (ok) {
-                                drawLine(ink,dot + Offset(-5.dp.toPx(),0f),dot + Offset(-1.dp.toPx(),4.dp.toPx()),2.dp.toPx())
-                                drawLine(ink,dot + Offset(-1.dp.toPx(),4.dp.toPx()),dot + Offset(5.dp.toPx(),-4.dp.toPx()),2.dp.toPx())
-                            } else drawCircle(ink,4.dp.toPx(),dot,style=Stroke(1.5.dp.toPx()))
-                        }
                         shot.counterBox?.let { b ->
                             drawRoundRect(mint,Offset(dx + b.left*scale-8f,dy + b.top*scale-8f),
                                 androidx.compose.ui.geometry.Size((b.right-b.left)*scale+16f,b.height*scale+16f),
@@ -363,10 +389,16 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                         onClick = {
                             zoom = stops[(stops.indexOf(zoom)+1) % stops.size]
                             camera?.cameraControl?.setZoomRatio(zoom)
+                            previewRevision.incrementAndGet()
+                            overlay = tracker.clear()
                         },
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        modifier = Modifier.align(if (list) Alignment.TopEnd else Alignment.BottomEnd).padding(6.dp),
                         colors = ButtonDefaults.textButtonColors(containerColor=ink.copy(alpha=.85f), contentColor=Color.White)
                     ) { Text(java.lang.String.format(java.util.Locale.ROOT, "%.1f×", zoom)) }
+                }
+                if (list && notice.recent.isNotEmpty()) {
+                    RecentOrdersPanel(notice.recent, history,
+                        Modifier.align(Alignment.BottomCenter).padding(horizontal = 10.dp, vertical = 6.dp))
                 }
                 if (paused) Text("Пауза", modifier = Modifier.align(Alignment.Center).background(ink,RoundedCornerShape(12.dp)).padding(16.dp),
                     color = Color.White,fontWeight = FontWeight.Bold)
@@ -389,7 +421,12 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     else -> notice.hint
                 }
                 Column {
-                    Text(notice.current, color=if (notice.done.isNotEmpty() && !notice.uncertain) mint else orange,
+                    val statusColor = when {
+                        !list -> orange
+                        notice.checked && overlay.boxes.all { it.accepted } -> mint
+                        else -> amber
+                    }
+                    Text(notice.current, color=statusColor,
                         fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                     // Fixed rows keep the preview and overlay coordinates stable
                     // across blurred frames, even when the name disappears.
@@ -400,9 +437,20 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                             maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
                 }
-                Text(advice, color=Color.White,fontSize=14.sp,lineHeight=18.sp,minLines=2)
+                if (list && problem == null) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val lines = if (maxWidth.value / LocalDensity.current.fontScale < 320f) 3 else 2
+                        Text(advice, color=Color.White, fontSize=14.sp, lineHeight=18.sp,
+                            minLines=lines, maxLines=lines, overflow=TextOverflow.Ellipsis)
+                    }
+                } else Text(advice, color=Color.White, fontSize=14.sp, lineHeight=18.sp, minLines=2)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { paused = !paused; last = null }, enabled=problem == null,
+                    Button(onClick = {
+                        paused = !paused
+                        previewRevision.incrementAndGet()
+                        last = null
+                        overlay = tracker.clear()
+                    }, enabled=problem == null,
                         colors=ButtonDefaults.buttonColors(containerColor=panel,contentColor=Color.White),
                         shape=RoundedCornerShape(16.dp),modifier=Modifier.weight(1f).heightIn(min=50.dp)) {
                         Text(if (paused) "Продолжить" else "Пауза",maxLines=1)
@@ -410,6 +458,93 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                     Button(onClick = onStop, colors=ButtonDefaults.buttonColors(containerColor=orange,contentColor=ink),
                         shape=RoundedCornerShape(16.dp),modifier=Modifier.weight(1.25f).heightIn(min=50.dp)) {
                         Text(if (list) "Проверить" else "Ввести вручную",fontWeight=FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ScannerBoxes(boxes: List<ScanBox>, width: Int, height: Int, modifier: Modifier = Modifier) {
+    Canvas(modifier.fillMaxSize()) {
+        val scale = minOf(size.width / width.coerceAtLeast(1), size.height / height.coerceAtLeast(1))
+        val dx = (size.width - scale * width) / 2
+        val dy = (size.height - scale * height) / 2
+        val pad = 5.dp.toPx()
+        val corner = CornerRadius(10.dp.toPx())
+        for (box in boxes) {
+            val tint = if (box.accepted) mint else amber
+            val start = Offset(dx + box.left * scale - pad, dy + box.top * scale - pad)
+            val rect = androidx.compose.ui.geometry.Size((box.right - box.left) * scale + 2 * pad,
+                (box.bottom - box.top) * scale + 2 * pad)
+            drawRoundRect(tint.copy(alpha = .07f), start, rect, corner)
+            drawRoundRect(ink.copy(alpha = .52f), start, rect, corner, style = Stroke(3.dp.toPx()))
+            drawRoundRect(tint, start, rect, corner, style = Stroke(1.8.dp.toPx()))
+            val dot = Offset((start.x + rect.width).coerceAtMost(size.width - 12.dp.toPx()),
+                start.y + rect.height / 2)
+            drawCircle(ink.copy(alpha = .65f), 11.dp.toPx(), dot)
+            drawCircle(tint, 10.dp.toPx(), dot)
+            if (box.accepted) {
+                val elbow = dot + Offset(-1.dp.toPx(), 4.dp.toPx())
+                drawLine(ink, dot + Offset(-5.dp.toPx(), 0f), elbow, 2.dp.toPx())
+                drawLine(ink, elbow, dot + Offset(5.dp.toPx(), -4.dp.toPx()), 2.dp.toPx())
+            } else drawCircle(ink, 4.dp.toPx(), dot, style = Stroke(1.5.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+internal fun RecentOrdersPanel(
+    recent: List<IndexedValue<Stop>>, history: Boolean, modifier: Modifier = Modifier
+) {
+    if (recent.isEmpty()) return
+    BoxWithConstraints(modifier.fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
+        val compact = maxHeight.value / LocalDensity.current.fontScale < 230f
+        var expanded by remember(compact) { mutableStateOf(!compact) }
+        val visible = if (expanded) recent.takeLast(4) else recent.takeLast(1)
+        val shape = RoundedCornerShape(14.dp)
+        Column(Modifier.widthIn(max = 490.dp).fillMaxWidth()
+            .clip(shape).background(Color(0xF114191F))
+            .border(1.dp, Color(0xFF3D4950), shape)
+            .padding(horizontal = 11.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth().clickable(
+                onClickLabel = if (expanded) "Свернуть" else "Развернуть"
+            ) { expanded = !expanded }.padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Default.CheckCircle, null, Modifier.size(15.dp), tint = mint)
+                Text(if (history) "Последние сверенные заказы" else "Последние считанные заказы",
+                    Modifier.weight(1f), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
+                    color = mint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(if (expanded) Icons.Default.ExpandMore else Icons.Default.ExpandLess, null,
+                    Modifier.size(18.dp), tint = Color(0xFFB4C0CC))
+            }
+            // On a very short landscape preview the header remains reachable
+            // while the list scrolls, initially showing the latest confirmation.
+            val scroll = if (compact && expanded)
+                Modifier.verticalScroll(rememberScrollState(), reverseScrolling = true) else Modifier
+            Column(scroll) {
+                for ((i, entry) in visible.withIndex()) {
+                    val latest = i == visible.lastIndex
+                    val stop = entry.value
+                    val (street, number) = remember(stop.address) { scannerStreet(stop.address) }
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text("№${entry.index + 1}", fontSize = 12.sp, lineHeight = 16.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1, color = if (latest) ink else mint,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(min = 38.dp).background(if (latest) mint else Color(0xFF233F38), RoundedCornerShape(5.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp))
+                        Text(stop.fullName.ifBlank { "Без имени" }, Modifier.weight(1f), color = Color.White,
+                            fontWeight = if (latest) FontWeight.Bold else FontWeight.Medium, fontSize = 13.sp,
+                            lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(Modifier.weight(1.32f), verticalAlignment = Alignment.CenterVertically) {
+                            Text(street, Modifier.weight(1f, fill = false), color = Color(0xFFD4DCE7),
+                                fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (number.isNotBlank()) Text(" $number", fontWeight = FontWeight.SemiBold, color = Color.White,
+                                fontSize = 13.sp, lineHeight = 17.sp, maxLines = 1)
+                        }
                     }
                 }
             }

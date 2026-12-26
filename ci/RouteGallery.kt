@@ -11,6 +11,10 @@ import androidx.compose.material3.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cz.courierledger.addresses.*
 import cz.courierledger.db.Warehouse
 import cz.courierledger.fuel.Geo
@@ -92,6 +96,121 @@ class RouteGallery : ComponentActivity() {
             emptyList(), emptyList(), money, listOf(AdvanceEntity(1L, 500_000L, "2026-12-05")), emptyList())
     }
 
+    // Synthetic two-line clusters exercise real ML Kit and the shipping reader.
+    // No camera permission, customer records or external storage required.
+    private val badgeNames = listOf("Eva Testova", "Roman Model", "Jana Vzorova", "Pavel Test")
+    private val badgeStreets = listOf("Lipova", "Zahradni", "Polni", "Nova")
+    private val badgeTips = listOf(30,0,20,50)
+    private fun badgeBitmap(): Bitmap {
+        val b = Bitmap.createBitmap(980,1920,Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        c.drawColor(0xff141922.toInt())
+        val pen = Paint(Paint.ANTI_ALIAS_FLAG)
+        fun text(x: Int, y: Int, s: String, size: Float = 32f, color: Long = 0xffe7efff, bold: Boolean = false) {
+            pen.style=Paint.Style.FILL
+            pen.color=color.toInt()
+            pen.textSize=size
+            pen.isFakeBoldText=bold
+            c.drawText(s,x.toFloat(),y.toFloat(),pen)
+        }
+        text(45,55,"Historie zakázek",38f,0xffdcecff,true)
+        for (i in 0..3) {
+            val y=105+i*452
+            text(72,y,"Doručeno v",27f)
+            text(610,y,"Objednáno na",27f)
+            text(72,y+43,"14. 05. 2026 10:4${8-i}")
+            text(610,y+43,"10:00 - 11:00")
+            val nameColor=if (i%2==0) 0xfffc8eaa else 0xfff2f7ff
+            text(35,y+103,badgeNames[i],37f,nameColor,true)
+            text(35,y+152,"${badgeStreets[i]} ${41+i}/2, Testov 10000")
+            text(35,y+197,"Patro: 2",28f)
+            text(35,y+256,"Cena:")
+            text(35,y+299,"Dýško:")
+            text(35,y+342,"Tašky:")
+            text(35,y+390,"Typ platby:")
+            pen.textAlign=Paint.Align.RIGHT
+            text(653,y+256,if (i%2==0) "1 585,00 Kč" else "0,00 Kč")
+            text(653,y+299,"${badgeTips[i]},00 Kč")
+            text(653,y+342,"A(3) - C(2) - F(1) - (6)")
+            text(653,y+390,if (i%2==0) "Zaplatit hotově" else "Placeno kartou")
+            pen.textAlign=Paint.Align.LEFT
+            pen.strokeWidth=5f
+            pen.style=Paint.Style.STROKE
+            val colors=listOf(0xff74eacc,0xfff5aa2c,0xff0db7ff,0xffff86bf)
+            for (n in 0 until 8-i) {
+                pen.color=colors[n%4].toInt()
+                val x=699f+(n%4)*69f
+                val cy=y+252f+(n/4)*63f
+                if (n%2==0) {
+                    c.drawCircle(x,cy,22f,pen)
+                    c.drawLine(x-13,cy,x+13,cy,pen)
+                    c.drawLine(x,cy-13,x,cy+13,pen)
+                } else {
+                    c.drawRoundRect(x-23,cy-19,x+23,cy+19,5f,5f,pen)
+                    c.drawLine(x-23,cy-5,x+23,cy-5,pen)
+                }
+            }
+            pen.color=0xff435163.toInt()
+            pen.strokeWidth=2f
+            c.drawLine(18f,y+416f,961f,y+416f,pen)
+        }
+        return b
+    }
+
+    private suspend fun badgeFixture(): String = withContext(Dispatchers.IO) {
+        val image=badgeBitmap()
+        val client=TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            val reader=ScreenReader(client)
+            val plan=reader.read(image,wantList=true).cards.map { it.card }
+            val checked=reader.read(image,wantList=true,history=true).cards.map { it.card }
+            for (cards in listOf(plan,checked)) {
+                check(cards.size==4 && cards.indices.all { i ->
+                    "${41+i}/2" in cards[i].address && cards[i].fullName==badgeNames[i] && cards[i].bags==6
+                }) { "Badge fixture could not read four separate orders: $cards" }
+            }
+            check(plan.all { it.tip==null })
+            check(checked.map { it.tip }==badgeTips.map { it*100L }) { "Badge tips $checked" }
+            "KX badge ML Kit passed list and history, 4 names, addresses, bags and tips ${checked.map { it.tip }}"
+        } finally {
+            client.close()
+            image.recycle()
+        }
+    }
+
+    private fun scannerPreview() {
+        val image=badgeBitmap()
+        val recent=badgeNames.mapIndexed { i,name ->
+            IndexedValue(9-i,Stop("${badgeStreets[i]} ${41+i}/2, Testov 10000",6,badgeTips[i]*100L,
+                firstName=name.substringBefore(' '),lastName=name.substringAfter(' ')))
+        }
+        setContent {
+            MaterialTheme(colorScheme=darkColorScheme()) {
+                Column(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xff0c0e12)).safeDrawingPadding()) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement=Arrangement.SpaceBetween) {
+                        Text("История заказов",fontSize=18.sp, color=androidx.compose.ui.graphics.Color.White)
+                        Text("4 / 10",fontSize=17.sp,color=androidx.compose.ui.graphics.Color(0xffff622c))
+                    }
+                    LinearProgressIndicator(progress={ .4f },color=androidx.compose.ui.graphics.Color(0xffff622c),modifier=Modifier.fillMaxWidth())
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        androidx.compose.foundation.Image(image.asImageBitmap(),null,modifier=Modifier.matchParentSize())
+                        ScannerBoxes(List(4) { i -> ScanBox(28f,160f+i*452,940f,465f+i*452,true) },
+                            image.width,image.height,Modifier.matchParentSize())
+                        RecentOrdersPanel(recent,true,Modifier.align(androidx.compose.ui.Alignment.BottomCenter)
+                            .padding(horizontal=10.dp,vertical=6.dp))
+                    }
+                    Text("✓ Уже учтён №7",color=androidx.compose.ui.graphics.Color(0xff58e3b0), modifier=Modifier.padding(16.dp,6.dp))
+                    Text("Веди от новых к старым. Покажи адрес и Dýško вместе.",color=androidx.compose.ui.graphics.Color.White,
+                        fontSize=14.sp,modifier=Modifier.padding(16.dp,6.dp))
+                    Row(Modifier.padding(16.dp,8.dp), horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Button({},Modifier.weight(1f),colors=ButtonDefaults.buttonColors(containerColor=androidx.compose.ui.graphics.Color(0xff21252b))) { Text("Пауза",color=androidx.compose.ui.graphics.Color.White) }
+                        Button({},Modifier.weight(1.25f),colors=ButtonDefaults.buttonColors(containerColor=androidx.compose.ui.graphics.Color(0xffff622c))) { Text("Проверить",color=androidx.compose.ui.graphics.Color.Black) }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun cameraFixture(): String {
         val b = Bitmap.createBitmap(950,1420,Bitmap.Config.ARGB_8888)
         val canvas = Canvas(b)
@@ -122,6 +241,7 @@ class RouteGallery : ComponentActivity() {
         val jitter = try { jitterFixture(b) } finally { b.recycle() }
         return buildString {
             appendLine(jitter)
+            appendLine(badgeFixture())
             appendLine("KX ML Kit dashboard distance=${RouteCheck.remainingKm(ocr)} km")
             appendLine("KX mileage preserved through draft, start, edit, review and finish, manual correction retained")
             appendLine("KX checked rescan, manual priority and portable mileage snapshot restore")
@@ -613,6 +733,10 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("scannerPreview",false)) {
+            scannerPreview()
+            return
+        }
         if (intent.getBooleanExtra("closedRoutes", false)) {
             closedRoutesScreen()
             return

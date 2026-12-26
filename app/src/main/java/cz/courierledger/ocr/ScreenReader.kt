@@ -69,7 +69,6 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     }
     private val clock=Regex("""\b\d\d?:\d\d\s*[-–—]\s*\d\d?:\d\d\b""")
     private val dashboard=Regex("""(?iu)sklad|teplota|odjet|odchylka|zak[aáeé]zek|zb[yýij]""")
-    private val addressNumber=Regex("""\p{L}.*\s+\d{1,5}(?:/\d{1,5})?\s*,""")
 
     private fun measure(original:Bitmap):Surface {
         val scale=min(1.0,640.0/max(original.width,original.height))
@@ -130,6 +129,33 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         return Sheet(result,back)
     }
 
+    // Look for groups of badges before ML Kit can merge them with a price
+    // or a bag total. Draw only on a temporary sheet, never on a camera frame.
+    private val cover=Paint().apply { color=Color.rgb(21,24,30) }
+    private fun maskBadges(sheet:Sheet, source:Bitmap):Sheet {
+        val bitmap=sheet.bitmap
+        val scale=min(1f,960f/max(bitmap.width,bitmap.height))
+        val w=max(1,(bitmap.width*scale).roundToInt())
+        val h=max(1,(bitmap.height*scale).roundToInt())
+        val sample=Bitmap.createScaledBitmap(bitmap,w,h,true)
+        val pixels=IntArray(w*h)
+        sample.getPixels(pixels,0,w,0,0,w,h)
+        if(sample!==bitmap) sample.recycle()
+        val icons=OrderBadges.detect(pixels,w,h)
+        if(icons.isEmpty()) return sheet
+        val clean=if(bitmap===source) bitmap.copy(Bitmap.Config.ARGB_8888,true) ?: return sheet else bitmap
+        val canvas=Canvas(clean)
+        val sx=bitmap.width.toFloat()/w
+        val sy=bitmap.height.toFloat()/h
+        for (icon in icons) {
+            val pad=max(1f,icon.width()*.12f)
+            canvas.drawRect((icon.left-pad)*sx,(icon.top-pad)*sy,
+                (icon.right+pad)*sx,(icon.bottom+pad)*sy,cover)
+        }
+        return Sheet(clean,sheet.back)
+    }
+
+    private var nextRegion=0
     private val maybePerson=Regex("""[\p{Lu}][\p{L}’'\-]+(?:\s+[\p{Lu}][\p{L}’'\-]+){1,5}""")
     private val unusualAccent=Regex("""[äëïöüÿėèêâô]""",RegexOption.IGNORE_CASE)
 
@@ -255,7 +281,8 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     fun read(source:Bitmap, wantList:Boolean, history:Boolean=false, startedAt:Long=0L,
              wantCounter:Boolean=!wantList):ScreenRead {
         val geometry=measure(source)
-        val sheet=rectify(source,geometry)
+        val page=rectify(source,geometry)
+        val sheet=if(wantList) maskBadges(page,source) else page
         try {
             val bitmap=sheet.bitmap
             val base=recognize(bitmap,source,sheet)
@@ -280,49 +307,30 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     }
                 }
             }
-            val found=if(wantList) FrameReader.locate(raw,history,startedAt).toMutableList() else mutableListOf()
-            // Time windows delimit adjacent customer cards. Do not retry a bottom
-            // crop just because the bags line is entirely outside the viewfinder.
+            // Keep the address anchor of a history card whose Dýško was
+            // unreadable. The full-frame time restriction is still applied.
+            val anchors=if(wantList) FrameReader.locate(raw,history,startedAt,
+                includeMissingTips=history) else emptyList()
+            val found=anchors.toMutableList()
             if(wantList) {
-                // Include the first visible order even if its window scrolled
-                // off the top. In history only enrich already admitted orders.
-                val boundaries=(listOf(0) + raw.lines.filter{clock.containsMatchIn(it.text)}
-                    .map{(it.top-it.height*2).coerceAtLeast(0)}).distinct().sorted()
-                for((i,top) in boundaries.withIndex()) {
-                    if(retries>=2) break
-                    val bottom=boundaries.getOrNull(i+1)?:bitmap.height
-                    val zone=raw.lines.filter{it.centerY in top until bottom}
-                    val old=found.filter{it.box.centerY in top until bottom}
-                    if(old.size>1 || zone.size<3) continue
-                    val before=old.singleOrNull()
-                    if(history && before==null) continue
-                    val missingTip = !history && before?.card?.suggestedTip == null &&
-                        zone.any { it.text.contains("Dýš",true) || it.text.contains("Dys",true) }
-                    if(before!=null && before.card.fullName.isNotBlank() && !missingTip &&
-                        (before.card.bags>=0 || zone.none{it.text.contains("A(",true) || it.text.contains("Tašk",true)})) continue
-                    if(before==null && zone.none { addressNumber.containsMatchIn(it.text) || it.text.contains("Tašk",true) }) continue
-                    if(bottom-top>bitmap.height*.81 && boundaries.size==1) continue
-                    val part=region(bitmap,top,bottom,before?.card?.fullName.isNullOrBlank()) ?: continue
-                    retries++
-                    val better=FrameReader.locate(part,history,startedAt).singleOrNull() ?: continue
-                    if(better.box.centerY !in top until bottom) continue
-                    if(before==null) {
-                        if(better.card.fullName.isNotBlank() || better.card.bags>=0) found.add(better)
-                    } else if(before.card.key==better.card.key) {
-                        val a=before.card
-                        val b=better.card
-                        if(history && a.tip != b.tip) continue
-                        if(a.fullName.isNotBlank() && b.fullName.isNotBlank() && a.fullName != b.fullName) continue
-                        found[found.indexOf(before)]=before.copy(card=a.copy(
-                            firstName=if(a.fullName.isBlank()) b.firstName else a.firstName,
-                            lastName=if(a.fullName.isBlank()) b.lastName else a.lastName,
-                            bags=if(a.bags<0) b.bags else a.bags,
-                            window=a.window.ifBlank{b.window}, floor=a.floor.ifBlank{b.floor},
-                            suggestedTip=a.suggestedTip?:b.suggestedTip))
+                val regions=CardRecovery.regions(raw,anchors,bitmap.height,history)
+                if (regions.isNotEmpty()) {
+                    // Avoid starving a lower card behind two permanently clipped ones.
+                    val start=nextRegion % regions.size
+                    for(n in regions.indices) {
+                        if(retries>=2) break
+                        val zone=regions[(start+n)%regions.size]
+                        nextRegion=(start+n+1)%regions.size
+                        val before=anchors.getOrNull(zone.index)
+                        retries++
+                        val part=region(bitmap,zone.top,zone.bottom,before?.card?.fullName.isNullOrBlank()) ?: continue
+                        val read=FrameReader.locate(part,history,startedAt).singleOrNull() ?: continue
+                        val better=CardRecovery.combine(zone,before,read,history) ?: continue
+                        if(before==null) found.add(better) else found[zone.index]=better
                     }
                 }
             }
-            val cards=found.sortedBy{it.box.centerY}.map{it.copy(box=sheet.overlay(it.box))}
+            val cards=found.filter { !history || it.card.tip!=null }.sortedBy{it.box.centerY}.map{it.copy(box=sheet.overlay(it.box))}
             val box=if(counter==null) null else countFrame.elements.filter{it.text.trim()==counter.toString()}
                 .minByOrNull{it.left}?.let(sheet::overlay)
             return ScreenRead(raw,cards,counter,box,geometry.glare.map{patch(it,geometry,source)},geometry,retries,remainingKm)

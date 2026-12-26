@@ -13,15 +13,17 @@ internal data class LocatedCard(val card: Card, val box: OcrLine)
 object FrameReader {
     private val address = Regex("""(?iu)^[\p{L}\d][\p{L}\d .’'/-]{0,70}\s+\d{1,5}[a-z]?(?:/\d{1,5}[a-z]?)?(?:\s*,.*|\s+\p{L}.*\d{3}\s?\d{2})?$""")
     private val exclude = Regex("""(?iu)^(?:praha\s*\d|zak[aá]zk|odjet|odchylka|teplota|zb[yýj]v|sklad|pl[aá]nov|navigovat|liboc\b|objedn|doru|ta[sš]k|patro|cena|d[yý][sš]ko|rampa|cargo|platba|poschod|zb[yý]v|vchod|zvonek|id\b|telefon|v[aá]ha|[cč][ií]slo|bal[ií][ck]|kur[yý]r|sou[cč]et|typ platby|placeno|historie|seznam|vyzved|trasa\b|pozn[aá]m|nakl[aá]d|celkem|z[aá]kazn[ií]k)""")
-    private val bagLabel = Regex("""(?iu)\bta[sšd][kķ][yauei]?\s*[:.]?\s*""")
+    private const val BAG = """t\s*a\s*[sšd]\s*[kķ](?:\s*(?:[yuei]|a(?!\s*[\[(])))?"""
+    private const val TIP = """d\s*[yýÿ]\s*[sšś58]\s*[kķ](?:\s*[oó0]|(?=\s*:))"""
+    private val bagLabel = Regex("""(?iu)\b$BAG(?!\p{L})\s*[:.]?\s*""")
     private val category = Regex("""(?iu)\b([ACF])\s*[\[(]\s*([0-9o]{1,3})\s*[\])]""")
     private val bagTerm = Regex("""(?iu)(?:([ACF])\s*)?[\[(]\s*([0-9o]{1,3})\s*[\])]""")
     private val afterFrozen = Regex("""^\s*[-–—−=]?\s*[\[(]\s*(\d{1,3})\s*[\])]""")
-    private val markedTotal = Regex("""=\s*\(?\s*(\d{1,3})(?!\d)""")
-    private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*)""")
+    private val markedTotal = Regex("""=\s*\(?\s*(\d{1,3})(?!\d|\s*\+)""")
+    private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*?)(?=,|;|\bzvonek\b|$)""")
     private val floorValue = Regex("""^(-?\d{1,3})[.]?(?:\s+.*)?$""")
-    private val tipLabel = Regex("""(?iu)\bd[yýÿ][sšś58][kķ][oó0]\s*[:.]?\s*""")
-    private val emptyPrice = Regex("""(?iu)^cena\s*[:.]?\s*$""")
+    private val tipLabel = Regex("""(?iu)\b$TIP(?!\p{L})\s*[:.]?\s*""")
+    private val emptyPrice = Regex("""(?iu)^ce\s*na\s*[:.]?\s*$""")
     private val money = Regex("""(?iu)^(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
     // Android's navigation buttons can appear as isolated OCR glyphs between
     // the tip label and its value. This relaxed rule is for previews only.
@@ -29,14 +31,15 @@ object FrameReader {
     private val postal = Regex("""\s+\d{3}\s?\d{2}$""")
     private val continuation = Regex("""^\d{1,5}[a-zA-Z]?(?:/\d{1,5}[a-zA-Z]?)?\s*,.*""")
     private val clock = Regex("""\b\d\d?:\d\d\b""")
-    private val deliveryTime = Regex("""(?iu)doru[cč]eno\s*(?:v\s*)?:?\s*([01]?\d|2[0-3]):([0-5]\d)""")
+    private val deliveryTime = Regex("""(?iu)doru[cč]eno\s*(?:v\s*)?:?\s*([01]?\d|2[0-3]):([0-5]\d)(?!\d|\s*[-–—])""")
     private val window = Regex("""\b((?:[01]?\d|2[0-3]):[0-5]\d)\s*[-–—]\s*((?:[01]?\d|2[0-3]):[0-5]\d)\b""")
     private val noise = Regex("""^[^0-9\p{L}]+|[>›»•|]+$""")
     private val spaces = Regex("""\s+""")
-    private val rowNumber = Regex("""^(?:#?\d{1,3}[.)]?\s+|[AΔ]\s+(?=\p{L}+\s+\p{L}+))""")
+    private val rowNumber = Regex("""^(?:#?\d{1,3}[.)\]]?\s+|[AΔIl]\]?\s+(?=\p{L}{2}))""")
+    private val companyComma = Regex("""(?iu),\s*(?=s\.?\s*r\.?\s*o\.?$)""")
     private val spacedSlash = Regex("""(\d)\s*/\s*(\d)""")
     private val grid = Regex("""(?iu)zb[yýij]v.*zak[aáeé]zek|odjet[yý]ch\s*kol|odchylka od|\bhistorie\s+zak[aá]zek\b""")
-    private val visualHistory = Regex("""(?iu)doru[cč]eno\s*v\b.{0,30}?(?:\d{1,2}[. ]+\d{1,2}[. ]+\d{4}\s+)(\d{1,2}:\d{2})""")
+    private val visualHistory = Regex("""(?iu)doru[cč]eno\s*v\b.{0,30}?(?:\d{1,2}[., ]+\d{1,2}[., ]+\d{4}\s+)(\d{1,2}:\d{2})(?!\s*[-–—])""")
     private val trailingControl = Regex("""\s+[>›»•|}\]]+.*$""")
     private val customer = Regex("""[\p{L}][\p{L}.'’\-]*(?:\s+[\p{L}][\p{L}.'’\-]*){0,5}""")
 
@@ -58,11 +61,36 @@ object FrameReader {
         lines.maxOf { it.right },lines.maxOf { it.bottom },lines.mapNotNull { it.confidence }.minOrNull())
 
     private val dateAndTime = Regex("""\d{1,2}[.,]\s*\d{1,2}[.,]\s*\d{4}\s+\d{1,2}:\d{2}""")
-    private val section = Regex("""(?iu)^(?:pl[aá]nov|objedn|doru[cč]eno|navigovat)""")
-    private val price = Regex("""(?iu)\d+\s*(?:[.,]\d\d)?\s*(?:K\s*[cčeé]|CZK)\b""")
-    private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|cena|ta[sš]ky|d[yý][sš8]ko|typ platby)\s*[:.])""")
+    private val section = Regex("""(?iu)^(?:pl[aá]nov|objedn|doru[cč]eno|navigovat|typ\s*platby|placeno\b|zaplatit\b)""")
+    private val price = Regex("""(?iu)\d+\s*(?:[.,]\s*\d{1,2})?\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
+    private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|ce\s*na|$BAG|$TIP|typ\s*platby)\s*[:.])""")
     private val endOfAddress = Regex("""(?iu)\s+(?=(?:patro\b|pl[aá]nov|objedn|\d{1,2}:\d{2}\b))|(?<=\d{5})\s+(?=\p{L})""")
     private val directBags = Regex("""^\d{1,3}$""")
+    private val currencyEnd = Regex("""(?iu)(?:^|[\s\d])(?:k\s*[cčeé]|czk)\s*$""")
+    private val iconAge = Regex("""(?iu)^(?:[oxai\s+()=©⊕®°|]{3,}18\s*\+?|[oxai\s+()=©⊕®°|]*18\s*\+)$""")
+    private val attachedBadge = Regex("""(?iu)(\d\s*(?:k\s*[cčeé]|czk))(?=(?:[ox©⊕®°=+]+|18\+)(?:\s|$))""")
+
+    // Both amounts end at the same column, just before the two rows of badges.
+    // Recognized badges can look like a street ending in 18, or a second total.
+    // Discard detached boxes there before estimating text height or baselines.
+    // The delivery window above the customer extends into this column.
+    private fun withoutBadges(frame: OcrText): List<OcrLine> {
+        val lines = frame.lines.filter { it.text.isNotBlank() }.distinct()
+        val ends = frame.elements.filter { currencyEnd.containsMatchIn(it.text) }
+            .ifEmpty { lines.filter { price.containsMatchIn(it.text) && currencyEnd.containsMatchIn(it.text) } }
+            .ifEmpty { lines.filter { row ->
+                category.containsMatchIn(row.text) &&
+                    bagTerm.findAll(row.text).elementAtOrNull(3)?.range?.last == row.text.trimEnd().lastIndex
+            } }
+            .map { it.right }.sorted()
+        val edge = ends.getOrNull(ends.size / 2) ?: return lines
+        return lines.filter { row ->
+            row.left < edge || clock.containsMatchIn(row.text) || section.containsMatchIn(row.text) ||
+                postal.containsMatchIn(row.text) || price.containsMatchIn(row.text) ||
+                category.containsMatchIn(row.text) || grid.containsMatchIn(row.text) ||
+                row.text.trim() in listOf("-","–","—")
+        }
+    }
 
     // A rotated line's axis-aligned box includes the tilt across its entire width.
     // In particular, stacked name, street and Patro boxes often overlap vertically.
@@ -70,9 +98,10 @@ object FrameReader {
     private data class Baseline(val y: Double, val slope: Double)
 
     private fun layout(frame: OcrText): List<OcrLine> {
-        val lines = frame.lines.ifEmpty {
+        val lines = if (frame.lines.isEmpty()) {
             frame.text.lines().mapIndexed { i,s -> OcrLine(s,0,i*20,300,i*20+16,null) }
-        }.filter { it.text.isNotBlank() }.distinct()
+                .filter { it.text.isNotBlank() }
+        } else withoutBadges(frame)
         if (lines.isEmpty()) return emptyList()
         val h = lines.map { it.height }.sorted()[lines.size / 3].coerceAtLeast(1)
         val axis = lines.minOf { it.left }
@@ -123,9 +152,10 @@ object FrameReader {
             val text = row.sortedBy { it.left }.joinToString(" ") { it.text }
                 .replace('\u00a0',' ').replace('\u202f',' ').replace(spaces," ")
                 .replace(spacedSlash,"$1/$2")
+                .replace(attachedBadge,"$1 ")
                 .let { if (price.containsMatchIn(it)) it else it.replace(trailingControl,"") }
                 .let { if (bagTerm.containsMatchIn(it)) it else it.replace(noise, "") }.trim()
-            embeddedField.split(text).filter { it.isNotBlank() }.map { span(row,it) }
+            embeddedField.split(text).filter { it.isNotBlank() && !iconAge.matches(it) }.map { span(row,it) }
         }
     }
 
@@ -133,6 +163,7 @@ object FrameReader {
         // History sometimes appends the account holder in parentheses after
         // the delivery name. Keep the primary name even when the tail is cut off.
         val main = text.substringBefore('(').trim().replace(rowNumber, "").trim()
+            .replace(companyComma, " ")
         val words = main.split(' ')
         val s = if (words.size >= 4 && words.size % 2 == 0 &&
             words.take(words.size/2) == words.drop(words.size/2))
@@ -167,9 +198,9 @@ object FrameReader {
         val fourth = terms.getOrNull(3)?.takeIf { it.groupValues[1].isEmpty() }?.let(::amount)
         if (ordered && slots.any { it.isNotEmpty() } && fourth == sum) return positive(sum)
         val f = category.findAll(value).lastOrNull { it.groupValues[1].equals("F",true) }
-        val printed = (markedTotal.find(value) ?: f?.let {
+        val printed = (f?.let {
             afterFrozen.find(value.substring(it.range.last+1))
-        })?.groupValues?.get(1)?.toIntOrNull()
+        } ?: markedTotal.find(value))?.groupValues?.get(1)?.toIntOrNull()
         if (ordered && slots.none { it.isEmpty() }) {
             // A positive but contradictory printed sum needs another frame.
             if (printed != null && printed > 0 && printed != sum) return UNKNOWN_BAGS
@@ -194,8 +225,12 @@ object FrameReader {
             }
             val value = inline.ifEmpty { details.getOrNull(i+1).orEmpty().trim() }
             val amount = money.find(value) ?: if (!history) suggestedMoney.find(value) else null
-            if (amount != null) return BigDecimal(amount.groupValues[1].replace(spaces,"").replace(',', '.'))
-                .movePointRight(2).longValueExact()
+            if (amount != null) {
+                // ML Kit may collapse both currency cells into one box.
+                if (price.containsMatchIn(value.substring(amount.range.last + 1))) return null
+                return BigDecimal(amount.groupValues[1].replace(spaces,"").replace(',', '.'))
+                    .movePointRight(2).longValueExact()
+            }
         }
         return null
     }
@@ -221,7 +256,8 @@ object FrameReader {
     fun cards(frame: OcrText, history: Boolean, startedAt: Long = 0L, now: Long = System.currentTimeMillis()): List<Card> =
         locate(frame, history, startedAt, now).map { it.card }
 
-    internal fun locate(frame: OcrText, history: Boolean, startedAt: Long, now: Long = System.currentTimeMillis()): List<LocatedCard> {
+    internal fun locate(frame: OcrText, history: Boolean, startedAt: Long, now: Long = System.currentTimeMillis(),
+                        includeMissingTips: Boolean = false): List<LocatedCard> {
         val rows = layout(frame)
         val clean = rows.map { it.text }
         val anchors = mutableListOf<Anchor>()
@@ -233,7 +269,8 @@ object FrameReader {
             val prefix = continuation.matches(t) && name(previous).isNotBlank() && previous.none(Char::isDigit)
             var full = if (prefix) "$previous $t" else t
             full = endOfAddress.find(full)?.let { full.substring(0,it.range.first).trim() } ?: full
-            if (price.containsMatchIn(full) || category.containsMatchIn(full)) continue
+            if (price.containsMatchIn(full) || category.containsMatchIn(full) ||
+                tipLabel.containsMatchIn(full) || bagLabel.containsMatchIn(full)) continue
             var end = i
             if (full.endsWith('/') && next.firstOrNull()?.isDigit() == true) { full += next; end++ }
             if (exclude.containsMatchIn(full) || clock.containsMatchIn(full) || !address.matches(full)) continue
@@ -276,7 +313,9 @@ object FrameReader {
             }
             val count = bags(details)
             val tip = readTip(details, history)
-            if (history && tip == null) return@mapIndexedNotNull null
+            // A crop retry can use the box of a known address, but the normal
+            // history path only receives explicit tips, including a real zero.
+            if (history && tip == null && !includeMissingTips) return@mapIndexedNotNull null
             val level = readFloor(details)
             val boxStart = if (person.isNotEmpty() && nameIndex != null) nameIndex else a.start
             val bagsIndex = details.indexOfFirst { bagLabel.containsMatchIn(it) || category.containsMatchIn(it) }
@@ -318,8 +357,8 @@ internal class ScanVotes {
 
     private fun compatibleName(a: Card,b: Card): Boolean {
         if (a.fullName.isBlank() || b.fullName.isBlank()) return true
-        val left = AddressHints.canonical(a.fullName)
-        val right = AddressHints.canonical(b.fullName)
+        val left = a.personKey
+        val right = b.personKey
         if (left == right) return true
         return (' ' !in left && (right.startsWith("$left ") || right.endsWith(" $left"))) ||
             (' ' !in right && (left.startsWith("$right ") || left.endsWith(" $right")))

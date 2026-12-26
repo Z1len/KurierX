@@ -96,10 +96,14 @@ internal class ListCapture {
         val seen = next.streetKey
         val sameDigits = street.filter(Char::isDigit) == seen.filter(Char::isDigit)
         if (!stationary && !sameDigits) return false
+        // A chain can use one account for several branches. Neither a shared
+        // street number and bag count nor a shared street in two different
+        // towns is evidence that the earlier card is still on the screen.
+        if (street == seen && old.withoutPostal != old.key && next.withoutPostal != next.key &&
+            !closeText(old.withoutPostal,next.withoutPostal)) return false
         val nearStreet = closeText(street,seen) || clipped(street,seen)
         val sameCustomer = identified && old.personKey == next.personKey && ' ' in next.personKey
-        if (!nearStreet && !(stationary && (closeText(old.key,next.key) || clipped(old.key,next.key) ||
-            sameCustomer && sameDigits && old.bags == next.bags))) return false
+        if (!nearStreet && !(stationary && (closeText(old.key,next.key) || clipped(old.key,next.key)))) return false
         val nearName = !identified || old.personKey == next.personKey ||
             !RouteCheck.distinctPeople(old,next) || clipped(old.personKey,next.personKey)
         if (!nearName) return false
@@ -150,7 +154,22 @@ internal class ListCapture {
         val assigned = RouteCheck.visibleSlots(after, raw, false)
         val slots = MutableList<Int?>(frame.size) { null }
         usable.forEachIndexed { pos,i ->
-            val id = assigned[pos] ?: return@forEachIndexed
+            // A name can briefly leave the crop. Keep its saved number only on
+            // the same band with a unique, exact address and a matching count.
+            // This display fallback never votes, fills fields or assigns money.
+            val id = assigned[pos]
+            if (id == null) {
+                val c = raw[pos]
+                if (c.fullName.isNotBlank() || c.bags <= 0 ||
+                    visible.count { it.key == c.key } != 1) return@forEachIndexed
+                val next = c.stop()
+                val slot = after.indices.singleOrNull { RouteCheck.matches(after[it],next) } ?: return@forEachIndexed
+                val saved = after[slot]
+                if (saved.key != c.key || saved.bags != c.bags || saved.fullName.isBlank() ||
+                    slot in assigned || anchors.none { it.row == saved && it.band.covers(bands[i]) }) return@forEachIndexed
+                slots[i] = slot
+                return@forEachIndexed
+            }
             slots[i] = id
             anchors.removeAll { it.band.covers(bands[i]) }
             anchors.add(Anchor(after[id],bands[i]))

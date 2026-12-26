@@ -7,6 +7,11 @@ import java.text.Normalizer
 import java.util.Locale
 import kotlin.math.abs
 
+// OCR variously returns "s.r.o.", "s. r. o." or "sro". Only normalize the
+// terminal legal form, keeping the business name and delivery address intact.
+private val companySuffix = Regex("""\bs *r *o$""")
+private fun customerKey(name: String) = AddressHints.canonical(name).replace(companySuffix, "sro")
+
 /** The slot is a position on this run, never a customer or cargo identifier. */
 data class Stop(
     val address: String,
@@ -20,7 +25,7 @@ data class Stop(
 ) {
     val key = AddressHints.canonical(address)
     val fullName get() = "$firstName $lastName".trim()
-    internal val personKey = AddressHints.canonical(fullName)
+    internal val personKey = customerKey(fullName)
     internal val streetKey = if (',' in address) AddressHints.canonical(address.substringBefore(',')) else key
     internal val withoutPostal = if (key.substringAfterLast(' ').let { it.length == 5 && it.all(Char::isDigit) })
         key.substringBeforeLast(' ') else key
@@ -30,6 +35,7 @@ data class Card(val address: String, val bags: Int, val tip: Long? = null, val t
                 val firstName: String = "", val lastName: String = "", val window: String = "", val floor: String = "", val suggestedTip: Long? = null) {
     val key = AddressHints.canonical(address)
     val fullName get() = "$firstName $lastName".trim()
+    internal val personKey = customerKey(fullName)
     internal fun stop() = Stop(address, bags, firstName = firstName, lastName = lastName, window = window, floor = floor, suggestedTip = suggestedTip)
 }
 
@@ -331,7 +337,7 @@ object RouteCheck {
         private var current = emptySet<Pair<String,String>>()
 
         fun observe(cards: List<Card>) {
-            current = cards.map { it.key to AddressHints.canonical(it.fullName) }.toSet()
+            current = cards.map { it.key to it.personKey }.toSet()
             current.forEach { id ->
                 if (id.first.isNotBlank() && id.second.split(' ').count { it.length >= 2 } >= 2)
                     seen[id] = 1 + (seen[id] ?: 0).coerceAtMost(1)
@@ -427,17 +433,29 @@ object RouteCheck {
         return result
     }
 
-    // The overlay must refer to the same customer as the saved row. For two
-    // identical deliveries require both cards on-screen to assign by position.
+    private fun historySlot(stops: List<Stop>, next: Stop): Int? {
+        val slot = stops.indices.singleOrNull { canFill(stops[it],next) } ?: return null
+        val row = stops[slot]
+        // A street clipped before the town needs a second matching field.
+        return slot.takeIf { row.key == next.key ||
+            row.personKey.isNotEmpty() && row.personKey == next.personKey ||
+            row.bags > 0 && row.bags == next.bags }
+    }
+
+    // History may be in a different order. Resolve identity before checking
+    // amounts, so an already saved zero cannot break a tie between customers.
     internal fun visibleSlots(stops: List<Stop>, cards: List<Card>, history: Boolean): List<Int?> {
         val shown = cards.map { it.stop() }
         val used = mutableSetOf<Int>()
         return shown.mapIndexed { i, next ->
-            val matches = stops.indices.filter { j ->
-                val row = stops[j]
-                canFill(row, next) && nameKey(row) == nameKey(next) &&
-                    (!history || !row.cancelled && row.tip != null && row.tip == cards[i].tip)
+            if (history) {
+                val slot = historySlot(stops,next) ?: return@mapIndexed null
+                val row = stops[slot]
+                return@mapIndexed slot.takeIf {
+                    !row.cancelled && row.tip != null && row.tip == cards[i].tip && used.add(slot)
+                }
             }
+            val matches = stops.indices.filter { canFill(stops[it], next) && nameKey(stops[it]) == nameKey(next) }
             val simultaneous = shown.count { it.key == next.key && nameKey(it) == nameKey(next) && it.bags == next.bags }
             val slot = when {
                 matches.size == 1 -> matches.first()
@@ -454,30 +472,46 @@ object RouteCheck {
         return stops.any { matches(it,next) }
     }
 
+    private fun earlierAddress(row: Stop, candidate: Stop, earlier: Set<String>): Boolean {
+        if (earlier.isEmpty()) return false
+        val full = if (row.key.length > candidate.key.length) row else candidate
+        if (row.key in earlier || candidate.key in earlier ||
+            full.streetKey in earlier || full.withoutPostal in earlier) return true
+        // Earlier keys have lost their commas. A town or postcode may be
+        // missing from both current readings. A second house number (12/3)
+        // is not a town and must not be discarded as a suffix of house 12.
+        if (full.key != full.withoutPostal) return false
+        val prefix = full.key + " "
+        return earlier.any { key ->
+            if (!key.startsWith(prefix)) return@any false
+            val suffix = key.substring(prefix.length)
+            suffix.length == 5 && suffix.all(Char::isDigit) ||
+                full.streetKey == full.key && suffix.firstOrNull()?.isLetter() == true
+        }
+    }
+
     /** Never assign a tip twice or infer a zero from an unreadable amount. */
     fun reconcile(stops: List<Stop>, cards: List<Card>, earlier: Set<String> = emptySet()): List<Stop> {
         val result = stops.toMutableList()
         val proposals = mutableMapOf<Int, MutableList<Card>>()
         for (c in cards) {
             val tip = c.tip ?: continue
-            if (tip < 0 || c.key.isBlank() || (!c.timed && c.key in earlier)) continue
+            if (tip < 0 || c.key.isBlank()) continue
             val candidate = c.stop()
-            val possible = stops.indices.filter { i ->
-                val s = stops[i]
-                matches(s, candidate) && (c.bags == UNKNOWN_BAGS || s.bags == UNKNOWN_BAGS || s.bags == c.bags) &&
-                    (c.fullName.isBlank() || s.fullName.isBlank() || AddressHints.canonical(c.fullName) == AddressHints.canonical(s.fullName))
-            }
-            val index = possible.singleOrNull() ?: continue
-            if (!c.timed && stops[index].key in earlier) continue
+            val index = historySlot(stops,candidate) ?: continue
+            if (!c.timed && earlierAddress(stops[index],candidate,earlier)) continue
             proposals.getOrPut(index) { mutableListOf() }.add(c)
         }
         for ((i, readings) in proposals) {
             val stop = stops[i]
             if (stop.cancelled || readings.map { it.tip }.distinct().size > 1 ||
                 stop.tip != null && stop.tip != readings.first().tip) continue
-            val known = readings.map { it.bags }.filter { it >= 0 }.distinct()
-            if (known.size > 1) continue
-            val observation = readings.first().stop().copy(bags = known.singleOrNull() ?: UNKNOWN_BAGS)
+            // A partial plan entry can individually fit two different people
+            // or towns. The same amount (especially zero) is no corroboration.
+            val observations = readings.map { it.stop() }
+            if (observations.any { one -> observations.any { other -> !canFill(one,other) } }) continue
+            val named = observations.firstOrNull { it.fullName.isNotBlank() } ?: observations.first()
+            val observation = named.copy(bags = observations.firstOrNull { it.bags >= 0 }?.bags ?: UNKNOWN_BAGS)
             result[i] = fill(stop, observation).copy(tip = stop.tip ?: readings.first().tip)
         }
         return result
