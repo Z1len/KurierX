@@ -573,7 +573,13 @@ private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openT
                 }
             }
             if (shift.plannedRings > 0) {
-                Text(if (remaining == 0) "План колечек выполнен" else "Осталось по плану: $remaining колечка")
+                val ringUnit = when {
+                    remaining % 100 in 11..14 -> "колец"
+                    remaining % 10 == 1 -> "кольцо"
+                    remaining % 10 in 2..4 -> "кольца"
+                    else -> "колец"
+                }
+                Text(if (remaining == 0) "План выполнен" else "До выполнения плана — $remaining $ringUnit")
                 TextButton(onClick = onEditPlan, contentPadding = PaddingValues(0.dp)) { Text("Изменить план") }
             } else {
                 Text("План смены ещё не импортирован из календаря.", color = MaterialTheme.colorScheme.tertiary)

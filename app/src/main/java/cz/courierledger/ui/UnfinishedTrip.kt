@@ -51,7 +51,7 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
                     fontWeight = FontWeight.Bold)
             }
             input.remainingKm?.let {
-                Text("План трассы  ·  ${formatRouteKm(it)} км", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Километраж  ·  ${formatRouteKm(it)} км", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (input.persistenceError) Text("Не удалось сохранить изменения. Не закрывай приложение.",
                 color = MaterialTheme.colorScheme.error)

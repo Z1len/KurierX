@@ -322,8 +322,6 @@ jobs:
           emulator -list-avds | grep -Fx kxverify
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
       - name: Exercise real route screens on synthetic orders and run ML Kit
-        env:
-          ROUTE_PREVIEW: ${{ startsWith(github.event.head_commit.message, 'Test KurierX Android camera fixture for distance screenshots') }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -376,10 +374,6 @@ jobs:
           shot home
           adb shell uiautomator dump /sdcard/home.xml >/dev/null
           adb exec-out cat /sdcard/home.xml > shots/guide_home.xml
-          if [[ "$ROUTE_PREVIEW" == true ]]; then
-            python3 ci/check_closed_routes.py
-            exit 0
-          fi
           tap 'Удалить трассу'
           sleep 1
           tap 'Назад'

@@ -2,7 +2,7 @@
 import time
 from pathlib import Path
 from check_scroll import adb, tap
-from check_reports import wait
+from check_reports import wait, screen
 
 def check():
     adb("shell", "am", "force-stop", "cz.courierledger")
@@ -47,6 +47,30 @@ def check():
     wait("Исправь адрес заказа", "Далее", "Показать больше")
     Path("shots/tutorial-address.png").write_bytes(adb("exec-out", "screencap", "-p"))
     print("KX opened the new address lesson from the illustrated contents")
+
+    # Follow the same contents list that a courier uses, then advance between the four ring lessons.
+    tap(wait("Все шаги")["Все шаги"])
+    tap(wait("Считай заказы и километры")["Считай заказы и километры"])
+    ui = wait("Считай заказы и километры", "Показать больше", "Далее")
+    Path("shots/tutorial-route-count.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    tap(ui["Далее"])
+    ui = wait("Проверь километраж", "Показать больше", "Все шаги")
+    Path("shots/tutorial-route-km.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    tap(ui["Все шаги"])
+    for _ in range(7):
+        time.sleep(.65)
+        ui = screen()
+        if "Проверь итог смены" in ui:
+            break
+        adb("shell", "input", "swipe", 400, 1300, 400, 570, 600)
+    tap(ui["Проверь итог смены"])
+    for key, title in (("rings", "Проверь итог смены"), ("ring", "Открой нужную трассу"),
+                       ("edit", "Уточни километраж"), ("archive", "Найди прошлую трассу")):
+        ui = wait(title, "Показать больше", "Далее")
+        Path(f"shots/tutorial-{key}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+        tap(ui["Далее"])
+    wait("Сравни месяцы на графике")
+    print("KX checked six illustrated lessons for scan, mileage, shift, switching, corrections and route history")
 
 if __name__ == "__main__":
     check()

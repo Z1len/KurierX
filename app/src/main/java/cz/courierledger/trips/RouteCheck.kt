@@ -90,6 +90,9 @@ object RouteCheck {
         return right.left - left.right in -h/4..2*h && abs(right.centerY-left.centerY) <= h*.7
     }
 
+    private fun distanceNumber(boxes: List<Pair<OcrLine,String>>, unit: OcrLine) =
+        boxes.filter { (n,s) -> kmNumber.matches(s) && adjacent(n,unit) }.maxByOrNull { it.first.right }
+
     /** Never use the next OCR line as the count when coordinates are available.
      * ML Kit may list the number first and the adjacent column many lines later. */
     fun expected(frame: OcrText): Int? {
@@ -98,8 +101,7 @@ object RouteCheck {
         // An integer immediately before the unit belongs to the distance,
         // even if ML Kit splits it into a separate word next to the count.
         val distances = boxes.filter { it.second == "km" }.mapNotNull { (unit,_) ->
-            boxes.filter { (n,s) -> kmNumber.matches(s) && adjacent(n,unit) }
-                .maxByOrNull { it.first.right }?.first
+            distanceNumber(boxes,unit)?.first
         }.toSet()
         val candidates = boxes.mapNotNull { (box,t) ->
             if (box in distances) return@mapNotNull null
@@ -234,7 +236,7 @@ object RouteCheck {
         // The number and km can end up in separate ML Kit lines.
         for ((unit,t) in lines) {
             if (t != "km") continue
-            val number = lines.singleOrNull { (box,s) -> kmNumber.matches(s) && adjacent(box,unit) } ?: continue
+            val number = distanceNumber(lines,unit) ?: continue
             kilometers(number.second)?.let { values += number.first.copy(right = unit.right) to it }
         }
         if (anchors.isNotEmpty()) {
@@ -292,10 +294,10 @@ object RouteCheck {
             }
             distances.addLast(km)
             if (distances.size > 4) distances.removeFirst()
-            if (km != null || distance !in distances) {
-                distance = km?.takeIf { distances.count { it == km } >= 2 &&
+            if (km != null) {
+                distance = km.takeIf { distances.count { it == km } >= 2 &&
                     distances.none { it != null && it != km } }
-            }
+            } else if (distance !in distances) distance = null
         }
 
         fun ready(now: Long) = orders != null && (distance != null || now - countAt >= 2500L)

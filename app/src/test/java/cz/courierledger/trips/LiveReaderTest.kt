@@ -59,6 +59,9 @@ class LiveReaderTest {
         val words = count + line("44",158,335,20) + line("km",181,336,29)
         assertEquals(18,RouteCheck.expected(OcrText("",.9,words)))
         assertEquals(44.0,read(words)!!,0.0)
+        // The text recognizer can emit the unit, count and distance in any order.
+        assertEquals(44.0, read(words.reversed())!!, 0.0)
+        assertEquals(44.0, read(words.take(1) + words.drop(2) + words[1])!!, 0.0)
         assertNull(RouteCheck.expected(OcrText("",.9,words.filterNot { it.text == "18" })))
     }
 
