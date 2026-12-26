@@ -352,10 +352,21 @@ jobs:
           sleep 17
           # A cold emulator can evict the recognition log before the first screenshot.
           # The debug-only activity writes the synthetic fixture result atomically.
-          for n in {1..45}; do
-            if adb shell run-as cz.courierledger cat files/fixture.txt > /dev/null 2>&1; then break; fi
+          # Cold ML Kit model load and the database round-trip may take over
+          # two minutes on a busy runner. Fail early if the app actually exits.
+          for n in {1..120}; do
+            if adb shell run-as cz.courierledger cat files/fixture.txt >/dev/null 2>&1; then break; fi
+            if ! adb shell pidof cz.courierledger >/dev/null; then
+              adb logcat -d -b crash -t 45
+              exit 1
+            fi
             sleep 2
           done
+          if ! adb shell run-as cz.courierledger cat files/fixture.txt >/dev/null 2>&1; then
+            echo "::error::Preview activity timed out writing its test results"
+            adb logcat -d -b crash -t 45
+            exit 1
+          fi
           adb exec-out run-as cz.courierledger cat files/fixture.txt | tr -d '\r' > synthetic.txt
           cat synthetic.txt
           grep -F 'KX badge ML Kit passed list and history' synthetic.txt
