@@ -91,6 +91,29 @@ public class PortalIntervalsTest {
         assertEquals(8L, select(1,26).get(0).value);
     }
 
+    @Test public void newerTotalOnlyScanSupersedesStaleMonthlyReadingWithoutMixingCounters() {
+        read(23,24,"orders_month","314");
+        read(23,24,"orders_total","2100");
+        read(23,24,"tips","100 Kč");
+        read(24,25,"orders_total","2116");
+        read(24,25,"tips","105 Kč");
+        for (boolean home : new boolean[]{true, false}) {
+            var rows = ledger.select(today.withDayOfMonth(1), today, today, zone, home);
+            assertEquals(2, rows.size());
+            assertEquals("orders_total", rows.get(0).field);
+            assertEquals(16L, rows.get(0).value);
+            assertEquals(today.withDayOfMonth(24), rows.get(0).from);
+            assertEquals(rows.get(0).from, rows.get(0).through);
+            assertFalse(rows.get(0).opening);
+            assertEquals(500L, rows.get(1).value);
+        }
+        read(24,25,"orders_month","330");
+        assertEquals("orders_month", select(1,26).get(0).field);
+        read(26,26,"orders_total","2120");
+        assertTrue(select(1,26).get(0).provisional);
+        assertEquals("orders_month", ledger.select(today.withDayOfMonth(1), today, today, zone, true).get(0).field);
+    }
+
     @Test public void capturesAreReplacedPerFieldNotAdded() {
         read(23,24,"orders_month","420");
         read(23,26,"orders_month","421");

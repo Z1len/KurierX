@@ -10,6 +10,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.google.android.gms.tasks.Tasks
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Source
@@ -113,29 +114,75 @@ internal class AddressStore private constructor(context: Context, private val ui
             .sortedBy { it.address }
     }
 
-    suspend fun change(address: String, editMark: (Mark) -> Mark) = withContext(Dispatchers.IO) {
+    // Serialize the entire publication, including its local copy, with corrections to this profile.
+    private suspend fun mutate(action: () -> Unit) = withContext(Dispatchers.IO) {
         lock.withLock {
             check(uid == currentUid())
-            val id = AddressHints.id(address)
-            val mark = editMark(read(id) ?: Mark(address))
-            val edit = prefs.edit()
-            if (mark.empty) edit.remove("p_$id")
-            else {
-                val json = JSONObject().put("address", mark.address).put("note", mark.note)
-                    .put("flags", JSONArray(mark.tags.map { it.name }))
-                    .put("published", JSONArray(mark.published.map { it.name }))
-                    .put("pins", JSONArray(mark.pins.map { pin ->
-                        JSONObject().put("kind", pin.kind.name).put("id", pin.id).put("shared", pin.shared)
-                            .put("lat", pin.point.lat).put("lon", pin.point.lon)
-                    }))
-                val c = Cipher.getInstance("AES/GCM/NoPadding")
-                c.init(Cipher.ENCRYPT_MODE, key)
-                c.updateAAD(id.toByteArray())
-                val bytes = c.iv + c.doFinal(json.toString().toByteArray())
-                edit.putString("p_$id", Base64.encodeToString(bytes, Base64.NO_WRAP))
+            action()
+        }
+    }
+
+    suspend fun change(address: String, editMark: (Mark) -> Mark) = mutate {
+        changeLocal(address, editMark)
+    }
+
+    private fun changeLocal(address: String, editMark: (Mark) -> Mark) {
+        val id = AddressHints.id(address)
+        store(id, editMark(read(id) ?: Mark(address)))
+    }
+
+    private fun store(id: String, mark: Mark, removeId: String? = null) {
+        check(uid == currentUid())
+        val edit = prefs.edit()
+        if (mark.empty) edit.remove("p_$id")
+        else {
+            val json = JSONObject().put("address", mark.address).put("note", mark.note)
+                .put("flags", JSONArray(mark.tags.map { it.name }))
+                .put("published", JSONArray(mark.published.map { it.name }))
+                .put("pins", JSONArray(mark.pins.map { pin ->
+                    JSONObject().put("kind", pin.kind.name).put("id", pin.id).put("shared", pin.shared)
+                        .put("lat", pin.point.lat).put("lon", pin.point.lon)
+                }))
+            val c = Cipher.getInstance("AES/GCM/NoPadding")
+            c.init(Cipher.ENCRYPT_MODE, key)
+            c.updateAAD(id.toByteArray())
+            val bytes = c.iv + c.doFinal(json.toString().toByteArray())
+            edit.putString("p_$id", Base64.encodeToString(bytes, Base64.NO_WRAP))
+        }
+        // The key is authenticated by AES-GCM, so re-encrypt before removing the old key in one edit.
+        if (removeId != null && removeId != id) edit.remove("p_$removeId")
+        check(edit.commit())
+        version.update { it + 1 }
+    }
+
+    suspend fun correctAddress(oldAddress: String, newAddress: String) = mutate {
+        val address = newAddress.trim()
+        require(AddressHints.canonical(address).isNotBlank())
+        val source = AddressHints.id(oldAddress)
+        val target = AddressHints.id(address)
+        val old = read(source) ?: Mark(oldAddress)
+        if (source == target) {
+            if (!old.empty && old.address != address) store(target, old.copy(address = address))
+            return@mutate
+        }
+        val report = reports.value[source]
+        val pins = AddressCorrection.sharedPinIds(old, report?.pins.orEmpty())
+        val shared = pins.isNotEmpty() || old.published.isNotEmpty() || report?.published == true
+        if (old.empty && !shared) return@mutate
+        val current = read(target) ?: Mark(address)
+        // A private correction works offline. For shared items an unsuccessful transaction leaves
+        // both local entries untouched. A retry reads the destination if the server already moved it.
+        val moved = if (shared) movePublished(source, target, pins) else null
+        store(target, AddressCorrection.merge(address, current, old, moved), removeId = source)
+        if (moved != null && enabled.value) reports.update { all ->
+            fun patched(key: String, labels: List<String>, added: List<AddressPin>): Reports {
+                val previous = all[key] ?: Reports()
+                return previous.copy(mine = AddressHints.decode(labels), published = labels.isNotEmpty(),
+                    pins = previous.pins.filterNot { it.mine && it.id in pins } + added,
+                    checkedAt = -180_000L)
             }
-            check(edit.commit())
-            version.update { it + 1 }
+            all + (source to patched(source, emptyList(), emptyList())) +
+                (target to patched(target, moved.flags, moved.pins))
         }
     }
 
@@ -150,6 +197,63 @@ internal class AddressStore private constructor(context: Context, private val ui
 
     private fun points(id: String) = FirebaseFirestore.getInstance().collection("address_hints")
         .document(id).collection("points")
+
+    // Only read and move this author's already-public values. Deleted server rows stay deleted
+    // even if the device has an old cached copy. No raw address, local flags or notes enter Firestore.
+    private fun movePublished(source: String, target: String, ids: Set<String>): MovedPublication {
+        val author = requireNotNull(uid)
+        val db = FirebaseFirestore.getInstance()
+        fun DocumentSnapshot.labels(): List<String> = if (!exists()) emptyList()
+            else (get("tags") as List<*>).map { it as String }
+        fun DocumentSnapshot.ownPoint(): AddressPin? {
+            if (!exists()) return null
+            check(getString("author") == author)
+            return AddressPin(PinKind.valueOf(checkNotNull(getString("kind"))),
+                Geo(checkNotNull(getDouble("lat")), checkNotNull(getDouble("lon"))),
+                shared = true, id = id)
+        }
+        return Tasks.await(db.runTransaction { tx ->
+            check(currentUid() == author)
+            val original = tx.get(collection(source).document(author)).labels()
+            val existing = tx.get(collection(target).document(author)).labels()
+            val merged = AddressCorrection.publishedFlags(existing, original)
+            // Firestore requires all reads to precede every write.
+            val pairs = ids.map { id ->
+                val old = tx.get(points(source).document(id)).ownPoint()
+                val present = tx.get(points(target).document(id)).ownPoint()
+                check(old == null || present == null || old == present)
+                old to present
+            }
+            check(currentUid() == author)
+            fun event(hash: String, action: String, flags: List<String>) {
+                tx.set(db.collection("addressEvents").document(), mapOf("author" to author,
+                    "hash" to hash, "action" to action, "flags" to flags,
+                    "createdAt" to FieldValue.serverTimestamp()))
+            }
+            if (merged != existing) {
+                tx.set(collection(target).document(author),
+                    mapOf("tags" to merged, "updatedAt" to FieldValue.serverTimestamp()))
+                event(target, "PUBLISH", merged)
+            }
+            if (original.isNotEmpty()) {
+                tx.delete(collection(source).document(author))
+                event(source, "REMOVE", emptyList())
+            }
+            for ((pin, present) in pairs) {
+                if (pin == null) continue
+                val kind = pin.kind.name
+                if (present == null) {
+                    tx.set(points(target).document(pin.id), mapOf("kind" to kind,
+                        "lat" to pin.point.lat, "lon" to pin.point.lon, "author" to author,
+                        "updatedAt" to FieldValue.serverTimestamp()))
+                    event(target, "POINT", listOf(kind))
+                }
+                tx.delete(points(source).document(pin.id))
+                event(source, "POINT_REMOVE", listOf(kind))
+            }
+            MovedPublication(merged, pairs.mapNotNull { (old, present) -> present ?: old })
+        }, 20, TimeUnit.SECONDS)
+    }
 
     // Release our slot immediately on screen change, even if Firestore is offline.
     // The SDK can still finish the request, but the cancelled caller cannot publish it.
@@ -209,7 +313,7 @@ internal class AddressStore private constructor(context: Context, private val ui
 
     // Write only the signed-in user's enum values. Transactions fail offline instead of
     // silently queuing a publication that the user might assume was cancelled.
-    suspend fun publish(address: String, tags: Set<Flag>) = withContext(Dispatchers.IO) {
+    suspend fun publish(address: String, tags: Set<Flag>) = mutate {
         val id = AddressHints.id(address)
         val author = requireNotNull(uid)
         check(currentUid() == author)
@@ -224,13 +328,13 @@ internal class AddressStore private constructor(context: Context, private val ui
             else tx.set(ref, mapOf("tags" to tags.map { it.name }, "updatedAt" to FieldValue.serverTimestamp()))
             true
         }, 12, TimeUnit.SECONDS)
-        change(address) { it.copy(published = tags) }
+        changeLocal(address) { it.copy(published = tags) }
         if (enabled.value) reports.update { all ->
             all + (id to (all[id] ?: Reports()).copy(mine = tags, published = tags.isNotEmpty()))
         }
     }
 
-    suspend fun updatePin(address: String, pin: AddressPin, remove: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun updatePin(address: String, pin: AddressPin, remove: Boolean) = mutate {
         check(pin.mine)
         val id = AddressHints.id(address)
         if (pin.shared) {
@@ -252,7 +356,7 @@ internal class AddressStore private constructor(context: Context, private val ui
         }
         fun updated(list: List<AddressPin>) = list.filterNot { it.id == pin.id } +
             if (remove) emptyList() else listOf(pin)
-        change(address) { it.copy(pins = updated(it.pins)) }
+        changeLocal(address) { it.copy(pins = updated(it.pins)) }
         if (pin.shared && enabled.value) reports.update { all ->
             val previous = all[id] ?: Reports()
             all + (id to previous.copy(pins = updated(previous.pins)))

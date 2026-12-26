@@ -87,14 +87,14 @@ internal fun PortalComparison(
     } ?: return
     val differences = lines.filter { it.discrepancy }
     val pending = lines.any { it.local != null && it.pending }
-    val waiting = lines.any { it.local == null }
+    val waiting = lines.any { !it.opening && it.local == null }
     val first = lines.isNotEmpty() && lines.all { it.opening }
     val changed = differences.firstOrNull()
     if (home && changed == null) return
     val colors = MaterialTheme.colorScheme
     val accent = when {
         data.failed || changed != null -> colors.error
-        pending || waiting || lines.isEmpty() -> colors.onSurfaceVariant
+        pending || first || waiting || lines.isEmpty() -> colors.onSurfaceVariant
         else -> ReportPositive
     }
     var expanded by remember(data.uid, window) { mutableStateOf(!home) }

@@ -349,7 +349,8 @@ private fun MarkEditor(vault: AddressStore, record: Mark, report: Reports?, mapH
                             }
                         }
                     }
-                    if (!sharing) OutlinedTextField(note, { note = it.take(180) }, modifier = Modifier.fillMaxWidth(),
+                    // A correction may combine two notes. Editing must not truncate their saved text.
+                    if (!sharing) OutlinedTextField(note, { note = it.take(maxOf(180, record.note.length)) }, modifier = Modifier.fillMaxWidth(),
                         enabled = !busy, label = { Text("Личная заметка") }, maxLines = 4,
                         supportingText = { Text("Не добавляй имена, коды и телефоны.") })
                     if (selected.isNotEmpty() || (!sharing && note.isNotEmpty())) {

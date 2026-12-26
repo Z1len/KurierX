@@ -151,6 +151,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     val homeList = key(shiftId, hasOrders) { rememberLazyListState() }
     val routeScroll = key(input.planToken, currentDraft?.startedAt) { rememberRouteScroll() }
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
+    var portalTutorial by remember { mutableStateOf(false) }
 
     MaterialTheme(colorScheme = AppDarkColors) {
         var requestLaunch by remember { mutableStateOf<PlanRequest?>(null) }
@@ -183,6 +184,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     if (portalRequested && portalOwner != null) {
                         PortalScreen(owner = portalOwner, onBack = { PortalSession.routed() },
+                            onGuide = { portalTutorial = true; showTutorial = true },
                             savePlan = { blocks ->
                                 repo.addPortalBlocks(portalOwner, blocks.map { block ->
                                     CalendarEntryEntity(date = block.date.toString(), plannedStartMinutes = block.startMinutes,
@@ -219,7 +221,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                             }
                             Tab.TRIP -> TripScreen(repo, state.activeShift, currentDraft, input, routeNo = state.activeRoutes.size + 1,
                                 onFuel = { fromTrip = true; tab = Tab.FINDER }, onHome = { tab = Tab.HOME }, routeScroll = routeScroll)
-                            Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { showTutorial = true }, menuList = moreList)
+                            Tab.MORE -> MoreScreen(repo, moreResetKey, developerUnlocked, licenseManager, licenseState, onDeveloperUnlocked = { developerUnlocked = it }, onStartTutorial = { portalTutorial = false; showTutorial = true }, menuList = moreList)
                         }
                     }
                 }
@@ -234,10 +236,12 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             }
         }
         if (showTutorial) {
-            CourierGuide(
-                onFinish = { featureStore.tutorialCompleted = true; showTutorial = false },
-                onSkip = { featureStore.tutorialCompleted = true; showTutorial = false },
-            )
+            val closeGuide = {
+                if (!portalTutorial) featureStore.tutorialCompleted = true
+                showTutorial = false
+                portalTutorial = false
+            }
+            CourierGuide(onFinish = closeGuide, onSkip = closeGuide, openPortal = portalTutorial)
         }
         UpdateOffer()
     }
@@ -379,7 +383,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val current = state.displayShift?.date == LocalDate.now().toString() || shift != null
                     val rings = if (current) state.completedRings else 0
-                    val planned = if (current) state.displayShift?.plannedRings ?: 0 else
+                    val planned = if (current) (shift ?: state.displayShift)?.plannedRings ?: 0 else
                         state.calendar.filter { it.date == LocalDate.now().toString() }.sumOf { it.plannedRings }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Кольца за смену", fontWeight = FontWeight.SemiBold)
@@ -781,15 +785,10 @@ private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, 
         EditCustomerDialog(
             row = row,
             onDismiss = { editingRow = null },
-            onSave = { first, last, address, packages, tipHellers ->
-                scope.launch {
-                    runCatching { repo.updateCustomerOrder(row.orderId, first, last, address, packages, tipHellers) }
-                        .onSuccess {
-                            actionMessage = "✓ Изменения сохранены."
-                            editingRow = null
-                        }
-                        .onFailure { actionMessage = "Не удалось сохранить клиента: ${it.message}" }
-                }
+            repo = repo,
+            onSaved = {
+                actionMessage = "✓ Изменения сохранены."
+                editingRow = null
             }
         )
     }
@@ -906,7 +905,8 @@ private fun CustomerLine(
 private fun EditCustomerDialog(
     row: RouteCustomerRow,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Int, Long) -> Unit
+    repo: CourierRepository,
+    onSaved: () -> Unit
 ) {
     var first by remember(row.orderId) { mutableStateOf(row.firstName) }
     var last by remember(row.orderId) { mutableStateOf(row.lastName) }
@@ -914,16 +914,24 @@ private fun EditCustomerDialog(
     var packages by remember(row.orderId) { mutableStateOf(bagInput(row.packages)) }
     var tip by remember(row.orderId) { mutableStateOf(hellersToInputKc(row.tipHellers)) }
 
+    val scope = rememberCoroutineScope()
+    val editorUid = remember(row.orderId) { cz.courierledger.addresses.currentUid() }
+    var moveMarks by remember(row.orderId) { mutableStateOf(true) }
+    var saving by remember(row.orderId) { mutableStateOf(false) }
+    var problem by remember(row.orderId) { mutableStateOf<String?>(null) }
+
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         title = { Text("Редактировать клиента") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(first, { first = it }, label = { Text("Имя") }, modifier = Modifier.weight(1f), singleLine = true)
                     OutlinedTextField(last, { last = it }, label = { Text("Фамилия") }, modifier = Modifier.weight(1f), singleLine = true)
                 }
-                OutlinedTextField(address, { address = it }, label = { Text("Адрес") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(address, { address = it.take(maxOf(200, row.displayAddress.length)) },
+                    label = { Text("Адрес") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+                MoveAddressMarks(row.displayAddress, address, moveMarks) { moveMarks = it }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         packages,
@@ -944,16 +952,36 @@ private fun EditCustomerDialog(
                 }
                 if (packages.isBlank()) Text("Количество неизвестно. Проверь строку Tašky на экране заказа.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
-                Text("После изменения адреса merge-группы этой трассы будут безопасно пересчитаны.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (row.mergeGroupId != null && address.trim() != row.displayAddress)
+                    Text("После смены адреса проверь объединение доставок в этой трассе.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
         confirmButton = {
-            Button(
-                enabled = address.isNotBlank(),
-                onClick = { onSave(first.trim(), last.trim(), address.trim(), bagsFromInput(packages), inputKcToHellers(tip)) }
-            ) { Text("Сохранить") }
+            Column(horizontalAlignment = Alignment.End) {
+                problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                Button(enabled = !saving && address.isNotBlank(), onClick = {
+                    saving = true
+                    problem = null
+                    scope.launch {
+                        try {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                                repo.updateCustomerOrder(row.orderId, first.trim(), last.trim(), address.trim(),
+                                    bagsFromInput(packages), inputKcToHellers(tip), row.displayAddress, editorUid, moveMarks)
+                            }
+                            onSaved()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            problem = e.message ?: "Не удалось сохранить заказ. Повтори попытку."
+                        } finally {
+                            saving = false
+                        }
+                    }
+                }) { Text(if (saving) "Сохранение…" else "Сохранить") }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+        dismissButton = { TextButton(enabled = !saving, onClick = onDismiss) { Text("Отмена") } }
     )
 }
 
@@ -2361,7 +2389,11 @@ private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, o
         EditCustomerDialog(
             row = RouteCustomerRow(row.orderId,row.customerId,row.firstName,row.lastName,row.displayAddress,"",row.packages,row.tipHellers,null),
             onDismiss = { editingOrder = null },
-            onSave = { first, last, address, packages, tipHellers -> scope.launch { runCatching { repo.updateCustomerOrder(row.orderId, first, last, address, packages, tipHellers) }.onSuccess { editMessage = "✓ Клиент сохранён и трасса пересчитана"; editingOrder = null }.onFailure { editMessage = "Не удалось сохранить: ${it.message}" } } }
+            repo = repo,
+            onSaved = {
+                editMessage = "✓ Клиент сохранён и трасса пересчитана"
+                editingOrder = null
+            }
         )
     }
     deleteOrder?.let { row ->

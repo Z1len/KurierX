@@ -516,6 +516,8 @@ jobs:
           echo "KX checked portal guide fixtures, baseline, +3 interval and plan preview"
           adb shell am force-stop cz.courierledger
           bash ci/check_portal_emulator.sh
+          python3 ci/check_portal_guide.py
+          python3 ci/check_correction.py
       - name: Save emulator screenshots only
         if: always()
         uses: actions/upload-artifact@v4
@@ -523,6 +525,6 @@ jobs:
           name: KurierX-2.5.11-Screens
           path: |
             shots/*.png
-            shots/guide_portal_*.xml
+            shots/guide_*.xml
           retention-days: 7
           if-no-files-found: warn

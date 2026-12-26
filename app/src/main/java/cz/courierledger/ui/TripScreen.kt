@@ -2,12 +2,15 @@ package cz.courierledger.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import cz.courierledger.domain.EarningsCalculator
 import cz.courierledger.domain.RouteMoneyInput
 import cz.courierledger.fuel.Warehouses
 import cz.courierledger.addresses.rememberRouteHints
 import cz.courierledger.addresses.AddressHints
+import cz.courierledger.addresses.AddressStore
+import cz.courierledger.addresses.currentUid
 import java.time.LocalDate
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -36,6 +40,8 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.math.BigDecimal
 
+private class MarkTransferFailure(cause: Throwable) : Exception(cause)
+
 internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDraft?) {
     val token = draft?.token
     private val departed = draft != null && !draft.preparing
@@ -43,6 +49,7 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
         private set
     private val writes = Mutex()
     private var promoted = false
+    private var correctionRevision = 0L
     var editClients by mutableStateOf(false)
     var remainingKm by mutableStateOf(draft?.let(TripStore::remainingKm))
     var count by mutableStateOf(draft?.expected?.takeIf { it > 0 }?.toString().orEmpty())
@@ -55,10 +62,30 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     var selected by mutableIntStateOf(draft?.let(TripStore::selected) ?: 0)
 
     fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
-        count.toIntOrNull() ?: 0, rows, remainingKm)
+        count.toIntOrNull() ?: 0, rows, remainingKm, correctionRevision)
 
     suspend fun persist(store: TripStore, plan: ScanPlan): Boolean = writes.withLock {
-        if (promoted || plan.token != planToken) true else store.savePlan(plan)
+        if (promoted || plan.token != planToken || plan.correctionRevision != correctionRevision) true
+        else store.savePlan(plan)
+    }
+
+    suspend fun correctAddress(store: TripStore, shiftId: Long, draft: TripDraft?, before: List<Stop>,
+                               index: Int, edited: Stop, moveMarks: suspend () -> Unit) = writes.withLock {
+        if (promoted || departed != (draft != null) || rows != before) throw DraftChanged()
+        val updated = before.correctedStop(index, edited)
+        if (draft != null) RouteCheck.validate(updated, draft.expected, false)
+        // Rotation should not interrupt the write after moving encrypted notes.
+        withContext(NonCancellable) {
+            if (draft == null) {
+                if (!store.savePlan(snapshot(shiftId).copy(rows = updated), moveMarks)) throw DraftChanged()
+                // Invalidate queued snapshots from before this explicit correction.
+                correctionRevision++
+            } else {
+                store.correctStop(draft, before, index, edited, selected, history, moveMarks)
+            }
+            rows = updated
+            persistenceError = false
+        }
     }
 
     suspend fun depart(store: TripStore, shiftId: Long) = writes.withLock {
@@ -275,7 +302,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                             Text("Осталось сверить  ·  " + pending.joinToString { "#${it+1}" },
                                 color = MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
                         }
-                        Text("Открой строку, чтобы сверить карго, ввести чаевые или отметить отмену.",
+                        Text("Открой заказ, чтобы исправить адрес, сверить карго, ввести чаевые или отметить отмену.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (repeats.isNotEmpty()) Text("Совпадений адресов  ·  ${repeats.size}. Каждый заказ считается отдельно.",
@@ -376,13 +403,32 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
     }
     editing?.let { index ->
         val original = rows.getOrNull(index)
+        val vault = remember(input, index) { AddressStore.get(appContext, currentUid()) }
+        var editError by remember(input, index) { mutableStateOf<String?>(null) }
         EditStop(original ?: Stop("", bags = UNKNOWN_BAGS), history, original != null && !history && draft == null,
-            addressLocked = draft != null || history, onDismiss = { editing = null }, onSave = { updated ->
+            saving = saving, error = editError, onDismiss = { editing = null }, onSave = { updated, moveMarks ->
                 if (updated != null && updated.cargo.isNotBlank() && rows.indices.any { it != index &&
                     RouteCheck.cargoKey(rows[it].cargo) == RouteCheck.cargoKey(updated.cargo) }) {
-                    error = "Один карго введён дважды. Проверь номер у клиента №${index + 1}."
-                    editing = null
-                    scope.launch { list.scrollToItem(0) }
+                    editError = "Один карго введён дважды. Проверь номер у клиента №${index + 1}."
+                    return@EditStop
+                }
+                if (original != null && updated != null && original.address != updated.address && shift != null) {
+                    editError = null
+                    save {
+                        try {
+                            input.correctAddress(repo.trips, shift.id, draft, rows, index, updated) {
+                                if (original.key.isNotBlank() && (moveMarks || original.key == updated.key)) {
+                                    try { vault.correctAddress(original.address, updated.address) }
+                                    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                    catch (e: Exception) { throw MarkTransferFailure(e) }
+                                }
+                            }
+                            editing = null
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (_: MarkTransferFailure) { editError = "Не удалось перенести метки. Проверь подключение и повтори." }
+                        catch (_: DraftChanged) { editError = "Трасса изменилась. Открой список заново." }
+                        catch (_: Exception) { editError = "Не удалось сохранить адрес. Проверь данные и повтори." }
+                    }
                     return@EditStop
                 }
                 input.rows = rows.toMutableList().apply {
@@ -400,8 +446,29 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
 }
 
 @Composable
-private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLocked: Boolean, onDismiss: () -> Unit, onSave: (Stop?) -> Unit) {
+internal fun MoveAddressMarks(oldAddress: String, address: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    val old = remember(oldAddress) { AddressHints.canonical(oldAddress) }
+    val target = remember(address) { AddressHints.canonical(address) }
+    if (old.isBlank() || target.isBlank() || old == target) return
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox, onValueChange = onCheckedChange)
+        .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, onCheckedChange = null)
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Text("Перенести мои метки, заметки и точки", style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold)
+            Text(if (checked) "Если это другой дом, сними галочку. Общие метки останутся общими."
+                else "Метки останутся у прежнего адреса.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+private fun EditStop(row: Stop, history: Boolean, removable: Boolean, saving: Boolean, error: String?,
+                     onDismiss: () -> Unit, onSave: (Stop?, Boolean) -> Unit) {
     var address by remember { mutableStateOf(row.address) }
+    var moveMarks by remember { mutableStateOf(true) }
+    val invalidAddress = remember(address) { AddressHints.canonical(address).isBlank() || address.trim().length > 200 }
     var first by remember { mutableStateOf(row.firstName) }
     var last by remember { mutableStateOf(row.lastName) }
     var floor by remember { mutableStateOf(row.floor) }
@@ -421,11 +488,24 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLoc
     val invalidBags = !cancelled && bags.toIntOrNull() == 0 && row.bags != 0
     val pendingTip = row.tip == null && tip.isBlank()
     val invalidTip = !cancelled && !pendingTip && (amount == null || amount !in 0..99_999_999L)
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(if (history) "Сверка доставки" else "Детали заказа") },
+    AlertDialog(onDismissRequest = { if (!saving) onDismiss() }, title = {
+        Column {
+            Text(if (history) "Сверка доставки" else "Детали заказа")
+            if (error != null) Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+    },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(first, { first = it.take(80) }, label = { Text("Имя") }, singleLine = true)
                 OutlinedTextField(last, { last = it.take(100) }, label = { Text("Фамилия") }, singleLine = true)
+                OutlinedTextField(address, { address = it.replace('\n', ' ').replace('\r', ' ') },
+                    label = { Text("Адрес") }, modifier = Modifier.fillMaxWidth(), maxLines = 4,
+                    isError = invalidAddress && address.isNotEmpty())
+                if (invalidAddress && address.isNotEmpty()) Text(
+                    if (address.trim().length > 200) "Сократи адрес до 200 символов." else "Укажи адрес латиницей.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                MoveAddressMarks(row.address, address, moveMarks) { moveMarks = it }
                 OutlinedTextField(bags, { bags = it.filter(Char::isDigit).take(3) }, singleLine = true,
                     label = { Text("Пакеты") }, placeholder = { Text("?") }, isError = invalidBags,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
@@ -456,8 +536,6 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLoc
                 } else {
                     OutlinedTextField(window, { window = it.take(30) }, label = { Text("Окно доставки") }, singleLine = true)
                 }
-                if (addressLocked) Text(row.address, fontWeight = FontWeight.Bold)
-                else OutlinedTextField(address, { address = it.take(200) }, label = { Text("Адрес") })
                 if (history) {
                     OutlinedTextField(cargo, { cargo = it.take(36) }, label = { Text("Карго для сверки") }, singleLine = true)
                     if (scanCargo) LiveReader("Покажи поле Cargo в карточке клиента.", onFrame = { frame ->
@@ -471,14 +549,15 @@ private fun EditStop(row: Stop, history: Boolean, removable: Boolean, addressLoc
                         Checkbox(cancelled, {cancelled = it}); Text("Заказ отменён")
                     }
                 }
-                if (removable) TextButton(onClick = { onSave(null) }) { Text("Удалить строку") }
+                if (removable) TextButton(onClick = { onSave(null, false) }) { Text("Удалить строку") }
             }
         }, confirmButton = {
             // A bag correction may leave a pending tip unresolved. Closing still requires a checked amount.
-            TextButton(enabled = address.isNotBlank() && !invalidBags && !invalidTip,
-                onClick = { onSave(row.copy(address = if (addressLocked) row.address else address.trim(), bags = bagsFromInput(bags),
+            TextButton(enabled = !saving && !invalidAddress && !invalidBags && !invalidTip,
+                onClick = { onSave(row.copy(address = address.trim(), addressEdited = row.addressEdited || row.address != address.trim(),
+                    bags = bagsFromInput(bags),
                     suggestedTip = if (preview) amount else row.suggestedTip,
                     tip = if (!history) row.tip else if (cancelled) null else amount, cancelled = cancelled, cargo = cargo.trim(),
-                    firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim())) }) { Text("Сохранить") }
-        }, dismissButton = { TextButton(onClick = onDismiss) { Text("Назад") } })
+                    firstName = first.trim(), lastName = last.trim(), window = window.trim(), floor = floor.trim()), moveMarks) }) { Text("Сохранить") }
+        }, dismissButton = { TextButton(onClick = onDismiss, enabled = !saving) { Text("Назад") } })
 }

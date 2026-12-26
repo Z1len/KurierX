@@ -250,11 +250,43 @@ class RouteGallery : ComponentActivity() {
             check(TripStore.decode(checkNotNull(dao.draft(shift))) == stops)
             store.rememberPoints(shift,active.token,mapOf(stops.first().address to Geo(50.01,14.01)))
             store.rememberPoints(shift,"wrong-token",mapOf(stops.first().address to Geo(0.0,0.0)))
-            store.rememberReview(active,stops,0,true)
-            val checked = stops.map { it.copy(tip = 2000L) }
+            // Exercise a live edit, including stale writes, an encrypted note and a transfer failure.
+            val vault = AddressStore.get(applicationContext, null)
+            val typo = stops[1].address
+            val corrected = stops[1].copy(address = "Testovací 123/2")
+            val target = corrected.address
+            val pin = AddressPin(PinKind.ENTRANCE, Geo(50.02,14.05))
+            vault.change(typo) { Mark(typo, setOf(Flag.WALK), "Gate", listOf(pin)) }
+            vault.change(target) { Mark(target, setOf(Flag.PARKING), "Parking") }
+            store.rememberPoints(shift, active.token, mapOf(typo to Geo(50.03,14.02)))
+            check(runCatching {
+                store.correctStop(active, stops, 1, corrected, 0, false) { error("Offline fixture") }
+            }.isFailure)
+            check(TripStore.decode(checkNotNull(dao.draft(shift))) == stops)
+            val updated = store.correctStop(active, stops, 1, corrected, 0, false) {
+                vault.correctAddress(typo, target)
+            }
+            check(updated == TripStore.decode(checkNotNull(dao.draft(shift))) && updated[1].addressEdited)
+            check(vault.one(AddressHints.id(typo)) == null)
+            val reread = checkNotNull(vault.one(AddressHints.id("Testovaci 123/2")))
+            check(reread.pins == listOf(pin) && reread.note == "Parking\nGate")
+            check(reread.tags == setOf(Flag.PARKING, Flag.WALK))
+            check(runCatching { store.rememberReview(active, stops, 0, true) }.isFailure)
+            check(runCatching { store.finish(active, stops.map { it.copy(tip = 2000L) }) }.isFailure)
+            store.rememberReview(active,updated,0,true)
+            val checked = updated.map { it.copy(tip = 2000L) }
             val savedId = TripStore(db).finish(active,checked)
             val delivery = dao.ordersForRoute(savedId).first { it.rawAddress == stops.first().address }
             check(delivery.latitude == 50.01 && delivery.longitude == 14.01)
+            val changed = dao.ordersForRoute(savedId).single { it.rawAddress == target }
+            check(changed.latitude != 50.03 && changed.longitude != 14.02)
+            val correctedAgain = "Testovací 123/3"
+            repo.updateCustomerOrder(changed.id, "Test", "Example", correctedAgain, changed.packages,
+                changed.tipHellers, target, null, true)
+            check(dao.order(changed.id)?.rawAddress == correctedAgain)
+            check(dao.customer(changed.customerId)?.displayAddress == correctedAgain)
+            check(vault.one(AddressHints.id(target)) == null)
+            check(vault.one(AddressHints.id(correctedAgain))?.note == reread.note)
             check(dao.draft(shift) == null)
             // Use an isolated preferences namespace for an activated courier.
             val addressStore = AddressStore.get(applicationContext,"gallery-user")
@@ -428,7 +460,13 @@ class RouteGallery : ComponentActivity() {
                 val row = TripDraft(id, java.util.UUID.randomUUID().toString(), RouteType.OT,
                     Warehouse.LIBOC, if (mode == "partial") 8 else 1, 0L,
                     """[{"address":"Test 20","bags":3,"firstName":"Test","remainingKm":44,"selected":0,"review":false}]""")
-                repo.dao.insertDraft(row)
+                if (mode == "correct") {
+                    AddressStore.get(applicationContext, null).change("estovací 20") {
+                        Mark("estovací 20", setOf(Flag.WALK), "Entrance")
+                    }
+                    repo.dao.insertDraft(row.copy(stopsJson = row.stopsJson.replace("Test 20", "estovací 20")
+                        .replace("\"firstName\":\"Test\"", "\"firstName\":\"Eva\",\"lastName\":\"Vzorová\"")))
+                } else repo.dao.insertDraft(row)
                 shift = repo.dao.activeShift()
             }
             MaterialTheme(colorScheme=AppDarkColors) {
@@ -437,6 +475,14 @@ class RouteGallery : ComponentActivity() {
                     ?: return@MaterialTheme
                 val input = bound.input
                 LaunchedEffect(bound.active, input.rows) {
+                    if (mode == "correct" && input.rows.singleOrNull()?.address == "Testovací 20") {
+                        val draft = checkNotNull(repo.dao.draft(current.id))
+                        check(TripStore.decode(draft).single().address == "Testovací 20")
+                        val store = AddressStore.get(applicationContext, null)
+                        check(store.one(AddressHints.id("estovací 20")) == null)
+                        check(store.one(AddressHints.id("Testovaci 20"))?.note == "Entrance")
+                        File(filesDir, "kx-address").writeText("corrected")
+                    }
                     if (bound.active != null) {
                         check(repo.dao.draft(current.id)?.startedAt == bound.active.startedAt)
                         File(filesDir,"kx-started").writeText("in-route")
@@ -497,9 +543,11 @@ class RouteGallery : ComponentActivity() {
                     Scaffold(bottomBar = { KurierNavigation(Tab.MORE) {} }) { pad ->
                         CompositionLocalProvider(LocalPortal provides data) {
                             Box(Modifier.fillMaxSize().padding(pad)) {
+                                var guide by remember { mutableStateOf(false) }
                                 if (lesson == "result" || lesson == "opening")
                                     PortalComparison(cz.courierledger.domain.ReportWindow(day.withDayOfMonth(1), day))
-                                else PortalScreen(owner, {}, onGuide = {}, savePlan = { 0 }) {}
+                                else PortalScreen(owner, {}, onGuide = { guide = true }, savePlan = { 0 }) {}
+                                if (guide) CourierGuide({ guide = false }, { guide = false }, openPortal = true)
                             }
                         }
                     }
@@ -568,7 +616,7 @@ class RouteGallery : ComponentActivity() {
             return
         }
         val testDraft = intent.getStringExtra("draftLifecycle")
-        if (testDraft == "partial" || testDraft == "depart") {
+        if (testDraft == "partial" || testDraft == "depart" || testDraft == "correct") {
             draftScreen(testDraft)
             return
         }

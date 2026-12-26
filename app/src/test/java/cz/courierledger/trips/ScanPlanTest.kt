@@ -96,4 +96,42 @@ class ScanPlanTest {
             three.copy(cancelled = true, cargo = "R-1234"))
         updated.requireOriginalAddresses(orders)
     }
+
+    @Test fun explicitCorrectionTouchesOnlyTheChosenDeliveryAndRebuildsItsKey() {
+        val edited = two.copy(address = "  Pokusná 11  ", bags = 4, tip = 2500L, cargo = "RX-301")
+        val updated = orders.correctedStop(1, edited)
+        assertSame(one, updated[0])
+        assertSame(three, updated[2])
+        assertEquals(edited.copy(address = "Pokusná 11", addressEdited = true), updated[1])
+        assertEquals(three.key, updated[1].key)
+        assertEquals(setOf(three.key), RouteCheck.repeats(updated))
+        assertEquals(3, RouteCheck.delivered(updated).size)
+        assertEquals("Pokusná 11", updated[1].toSavedOrder(1L, 2L, "pokusna 11").rawAddress)
+        assertThrows(IllegalArgumentException::class.java) { orders.requireOriginalAddresses(updated) }
+        updated.map { it.copy(tip = 1500L) }.requireOriginalAddresses(updated)
+    }
+
+    @Test fun addressCorrectionsSurviveRescanningAndDoNotAssignTipsFromTheOriginalTypo() {
+        val typo = Stop("Zahradni 1l", bags = UNKNOWN_BAGS)
+        val corrected = listOf(typo).correctedStop(0, typo.copy(address = "Zahradní 11"))
+        val noisy = Card("Zahradní 11, Praha 10008", 3)
+        val reread = RouteCheck.extend(corrected, listOf(noisy), 2)
+        assertEquals("Zahradní 11", reread.single().address)
+        assertEquals(3, reread.single().bags)
+        assertTrue(reread.single().addressEdited)
+        val oldCard = Card(typo.address, 3, tip = 5200L)
+        assertEquals(reread, RouteCheck.reconcile(reread, listOf(oldCard)))
+        val checked = RouteCheck.reconcile(reread, listOf(Card("Zahradni 11", 3, tip = 2700L)))
+        assertEquals(reread.single().copy(tip = 2700L), checked.single())
+    }
+
+    @Test fun invalidChangesCannotRemoveOrAppendOrders() {
+        assertThrows(DraftChanged::class.java) { orders.correctedStop(orders.size, one) }
+        assertThrows(DraftChanged::class.java) { orders.correctedStop(-1, two) }
+        for (invalid in listOf(" ", " ... ", "A".repeat(201))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                orders.correctedStop(0, one.copy(address = invalid))
+            }
+        }
+    }
 }

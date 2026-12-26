@@ -114,7 +114,7 @@ fun MoreMenuPanel(
 
         item { MoreMenuRow(Icons.Rounded.AccountCircle, "Аккаунт", "Профиль, лицензия и устройство", onAccount) }
         if (onPortal != null) item {
-            MoreMenuRow(Icons.Rounded.TrackChanges, "Kurýrní portál", "Распознать показатели с экрана", onPortal)
+            MoreMenuRow(Icons.Rounded.TrackChanges, "Kurýrní portál", "Сверка и график из Moje bloky", onPortal)
         }
         if (onTraining != null) item { MoreMenuRow(Icons.Rounded.Shield,"Школение","Školitel · ученики, инструкции и тест A2",onTraining) }
         if (onControl != null) item { MoreMenuRow(Icons.Rounded.AdminPanelSettings, "KurierX Control", "Ключи, пользователи и блокировки", onControl) }

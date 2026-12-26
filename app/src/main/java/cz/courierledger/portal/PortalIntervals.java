@@ -17,8 +17,8 @@ import java.util.TreeMap;
  * Values are factual order counts or integer hellers, never decimal floats.
  */
 public final class PortalIntervals {
-    private static final List<String> MONTHLY = Arrays.asList(
-            "orders_month", "tips", "bonuses", "penalties", "earnings");
+    private static final List<String> AMOUNTS = Arrays.asList(
+            "tips", "bonuses", "penalties", "earnings");
     private final Map<String, NavigableMap<LocalDate, Point>> fields = new HashMap<>();
 
     private static final class Point {
@@ -48,7 +48,7 @@ public final class PortalIntervals {
         for (Map.Entry<String, PortalReview.Reading> entry : readings.entrySet()) {
             String key = entry.getKey();
             boolean orders = "orders_month".equals(key) || "orders_total".equals(key);
-            if (!orders && (!moneyConfirmed || !MONTHLY.contains(key))) continue;
+            if (!orders && (!moneyConfirmed || !AMOUNTS.contains(key))) continue;
             PortalReview.Reading reading = entry.getValue();
             if (reading.changed) continue;
             String value = PortalFields.valueOf(key, reading.value);
@@ -78,14 +78,15 @@ public final class PortalIntervals {
         List<Interval> result = new ArrayList<>();
         if (to.isAfter(today)) to = today;
         if (from.isAfter(to)) return result;
-        for (String key : MONTHLY) {
+        // A partial scan may only show the lifetime count. Select the most recent
+        // eligible cutoff, preferring monthly orders on ties (including resets).
+        Interval orders = interval("orders_month", from, to, today, zone, closedOnly);
+        Interval total = interval("orders_total", from, to, today, zone, closedOnly);
+        if (total != null && (orders == null || total.through.isAfter(orders.through))) orders = total;
+        if (orders != null) result.add(orders);
+        for (String key : AMOUNTS) {
             Interval interval = interval(key, from, to, today, zone, closedOnly);
             if (interval != null) result.add(interval);
-        }
-        // Do not compare two representations of the same orders.
-        if (result.isEmpty() || !"orders_month".equals(result.get(0).field)) {
-            Interval total = interval("orders_total", from, to, today, zone, closedOnly);
-            if (total != null) result.add(0, total);
         }
         return result;
     }

@@ -17,7 +17,7 @@ internal val TripDraft.preparing: Boolean get() = startedAt == 0L
 
 internal data class ScanPlan(
     val shiftId: Long, val token: String, val type: RouteType, val warehouse: Warehouse,
-    val count: Int, val rows: List<Stop>, val remainingKm: Int?
+    val count: Int, val rows: List<Stop>, val remainingKm: Int?, val correctionRevision: Long = 0L
 ) {
     // Zero means "ask for the count again". Never promote a partial scan to a
     // complete trip merely because the user cleared the counter during editing.
@@ -29,7 +29,19 @@ internal data class ScanPlan(
 internal fun List<Stop>.requireOriginalAddresses(planned: List<Stop>) {
     require(size == planned.size && indices.all { index ->
         this[index].key == planned[index].key && this[index].address == planned[index].address
-    }) { "После выезда нельзя менять адреса и порядок доставок." }
+    }) { "Список изменился. Открой заказ заново и проверь адрес." }
+}
+
+// Only an explicit edit may change a live address. Neither a camera snapshot nor
+// a history reconciliation may reorder the route, delete rows or undo an edit.
+internal fun List<Stop>.correctedStop(index: Int, edited: Stop): List<Stop> {
+    val original = getOrNull(index) ?: throw DraftChanged()
+    val address = edited.address.trim()
+    require(edited.key.isNotBlank() && address.length <= 200) { "Проверь адрес" }
+    return toMutableList().apply {
+        this[index] = edited.copy(address = address,
+            addressEdited = original.addressEdited || address != original.address)
+    }
 }
 
 internal fun List<Stop>.moveOrder(from: Int, to: Int): List<Stop> {
@@ -76,7 +88,7 @@ class TripStore(private val db: AppDatabase) {
     private suspend fun <T> change(block: suspend () -> T): T =
         try { db.withTransaction { block() } } finally { refresh() }
 
-    internal suspend fun savePlan(plan: ScanPlan): Boolean = db.withTransaction {
+    internal suspend fun savePlan(plan: ScanPlan, afterWrite: suspend () -> Unit = {}): Boolean = db.withTransaction {
         val stored = dao.draft(plan.shiftId)
         // A delayed camera snapshot can never replace a started trip or another scan.
         if (!plan.canSaveOver(stored)) return@withTransaction false
@@ -89,6 +101,9 @@ class TripStore(private val db: AppDatabase) {
             plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm, points = positions(stored)))
         if (stored == null) dao.insertDraft(record)
         else if (stored != record) check(dao.updateDraft(record) == 1)
+        // Check the token and stage the write before moving marks. Any transfer error
+        // aborts this Room transaction, so the courier may safely retry from the editor.
+        afterWrite()
         true
     }.also { saved -> if (!saved) refresh() }
 
@@ -141,9 +156,25 @@ class TripStore(private val db: AppDatabase) {
         }
         val data = encode(rows, selected, reviewing, points = positions(current))
         if (current.stopsJson == data) return@withTransaction
-        // Never replace the departure addresses with the data we intend to verify at finish.
+        // The current addresses include any explicit corrections made by the courier.
         rows.requireOriginalAddresses(decode(current))
         check(dao.saveReview(current.shiftId, current.token, data) == 1) { "Трасса уже изменилась" }
+    }
+
+    internal suspend fun correctStop(draft: TripDraft, before: List<Stop>, index: Int, edited: Stop,
+                                     selected: Int, reviewing: Boolean,
+                                     afterWrite: suspend () -> Unit = {}): List<Stop> = change {
+        val current = dao.draft(draft.shiftId)
+        if (current == null || current.preparing || current.token != draft.token ||
+            current.startedAt != draft.startedAt || dao.activeShift()?.id != draft.shiftId) throw DraftChanged()
+        before.requireOriginalAddresses(decode(current))
+        val updated = before.correctedStop(index, edited)
+        RouteCheck.validate(updated, current.expected, false)
+        // Coordinates are keyed by the exact address, never by position.
+        val data = encode(updated, selected, reviewing, points = positions(current))
+        if (dao.saveReview(current.shiftId, current.token, data) != 1) throw DraftChanged()
+        afterWrite()
+        updated
     }
 
     suspend fun discard(draft: TripDraft) = change {
@@ -200,6 +231,7 @@ class TripStore(private val db: AppDatabase) {
             rows.forEachIndexed { index, row ->
                 put(JSONObject().apply {
                     put("address", row.address.trim())
+                    if (row.addressEdited) put("addressEdited", true)
                     (points[row.address.trim()] ?: Finder.cachedAddress(row.address))?.let {
                         put("lat",it.lat)
                         put("lon",it.lon)
@@ -236,7 +268,8 @@ class TripStore(private val db: AppDatabase) {
                     if (row.has("tip")) row.getLong("tip") else null,
                     row.optBoolean("cancelled", false), row.optString("cargo", ""),
                     row.optString("firstName", ""), row.optString("lastName", ""), row.optString("window", ""),
-                    row.optString("floor",""), if (row.has("suggestedTip")) row.getLong("suggestedTip") else null)
+                    row.optString("floor",""), if (row.has("suggestedTip")) row.getLong("suggestedTip") else null,
+                    addressEdited = row.optBoolean("addressEdited", false))
             }
         }
     }

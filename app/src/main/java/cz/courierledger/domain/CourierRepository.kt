@@ -75,6 +75,7 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         val additions = portalCalendarAdditions(owner, reviewed, dao.calendarBetween(from, to))
         if (additions.isNotEmpty()) {
             dao.insertCalendars(additions)
+            additions.map { LocalDate.parse(it.date) }.distinct().forEach { syncShiftPlanFromCalendar(it) }
             dao.audit(AuditLogEntity(action = "CALENDAR_PORTAL_ADD", entityType = "CalendarEntry",
                 entityId = "$from..$to", oldValue = null, newValue = additions.size.toString(),
                 source = DataSource.IMPORT))
@@ -269,7 +270,10 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         last: String,
         address: String,
         packages: Int,
-        tipHellers: Long
+        tipHellers: Long,
+        expectedAddress: String? = null,
+        editorUid: String? = cz.courierledger.addresses.currentUid(),
+        moveMarks: Boolean = false
     ) {
         require(address.isNotBlank()) { "Адрес не может быть пустым" }
         require(packages >= UNKNOWN_BAGS) { "Проверь количество пакетов" }
@@ -278,10 +282,17 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         db.withTransaction {
             val order = dao.order(orderId) ?: error("Заказ #$orderId не найден")
             require(order.deletedAt == null) { "Заказ уже удалён" }
-            require(dao.activeRoute(order.routeId) != null) { "Трасса удалена или относится к удалённой смене" }
+            val route = dao.activeRoute(order.routeId) ?: error("Трасса удалена или относится к удалённой смене")
+            check(editorUid == cz.courierledger.addresses.currentUid()) { "Аккаунт изменился. Открой заказ заново." }
             val customer = dao.customer(order.customerId) ?: error("Клиент #${order.customerId} не найден")
+            check(expectedAddress == null || customer.displayAddress == expectedAddress) {
+                "Адрес уже изменился. Открой заказ заново."
+            }
             val normalized = AddressNormalizer.normalize(address)
-            val addressChanged = normalized != order.normalizedAddress
+            require(normalized.isNotBlank()) { "Проверь адрес" }
+            val addressChanged = normalized != order.normalizedAddress ||
+                cz.courierledger.addresses.AddressHints.canonical(order.rawAddress) !=
+                    cz.courierledger.addresses.AddressHints.canonical(address)
             val oldGroupId = order.mergeGroupId
 
             if (addressChanged && oldGroupId != null) {
@@ -309,6 +320,8 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
                     packages = packages,
                     tipHellers = tipHellers,
                     mergeGroupId = if (addressChanged) null else order.mergeGroupId,
+                    latitude = if (addressChanged) null else order.latitude,
+                    longitude = if (addressChanged) null else order.longitude,
                     source = DataSource.USER_CORRECTION
                 )
             )
@@ -323,6 +336,16 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
                     source = DataSource.USER_CORRECTION
                 )
             )
+            // Run after all SQL checks, so a failed copy can still abort the order edit.
+            val oldAddress = customer.displayAddress
+            if (oldAddress.isNotBlank() && oldAddress != address.trim() &&
+                (moveMarks || cz.courierledger.addresses.AddressHints.id(oldAddress) ==
+                    cz.courierledger.addresses.AddressHints.id(address.trim()))) {
+                check(route.accountUid.isNullOrBlank() || route.accountUid == editorUid) {
+                    "Заказ записан в другом аккаунте. Открой его для переноса меток."
+                }
+                cz.courierledger.addresses.AddressStore.get(context, editorUid).correctAddress(oldAddress, address.trim())
+            }
         }
         touchData()
     }

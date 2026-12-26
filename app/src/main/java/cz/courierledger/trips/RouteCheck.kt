@@ -15,7 +15,8 @@ data class Stop(
     val cancelled: Boolean = false,
     val cargo: String = "",
     val firstName: String = "",
-    val lastName: String = "", val window: String = "", val floor: String = "", val suggestedTip: Long? = null
+    val lastName: String = "", val window: String = "", val floor: String = "", val suggestedTip: Long? = null,
+    val addressEdited: Boolean = false
 ) {
     val key = AddressHints.canonical(address)
     val fullName get() = "$firstName $lastName".trim()
@@ -248,9 +249,8 @@ object RouteCheck {
                 if (names != null && prior.fullName.isNotBlank() &&
                     (next.fullName.isBlank() || !names.visible(next))) return@forEachIndexed
                 val filled = fill(prior, next)
-                // Only enrich the pre-departure list. A live draft keeps its original
-                // address key through history reconciliation and finalisation.
-                result[existing] = if (same.size == 1 && prior.key.length < next.key.length &&
+                // A manual correction wins over an apparently more complete OCR reading.
+                result[existing] = if (!prior.addressEdited && same.size == 1 && prior.key.length < next.key.length &&
                     (prior.key == next.streetKey || prior.key == next.withoutPostal))
                     filled.copy(address = next.address) else filled
                 cursor = existing + 1
