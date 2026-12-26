@@ -34,8 +34,9 @@ internal class TripInputs {
         val scan = last?.takeIf { it.active == null }?.input
         // An external change can invalidate a pending edit. Keep a distinct unsaved
         // list available without writing over the trip currently on the phone.
-        if (row != null && scan != null && scan.rows.isNotEmpty() &&
-            row.token != scan.planToken && TripStore.decode(row) != scan.rows) interrupted = scan
+        if (row != null && scan != null && scan.hasPlan && row.token != scan.planToken &&
+            (TripStore.decode(row) != scan.rows || TripStore.remainingKm(row) != scan.remainingKm ||
+                row.expected != scan.snapshot(shiftId).expected)) interrupted = scan
         val active = row?.takeUnless { it.preparing }
         val input = when {
             active != null -> last?.takeIf { it.active?.token == active.token &&
@@ -49,12 +50,13 @@ internal class TripInputs {
     fun resolveInterruption(restore: Boolean) {
         val other = interrupted ?: return
         val shown = visible ?: return
-        if (shown.active != null || shown.input.rows.isNotEmpty()) return
+        if (shown.active != null || shown.input.hasPlan) return
         if (restore) with(shown.input) {
             warehouse = other.warehouse
             type = other.type
             count = other.count
             remainingKm = other.remainingKm
+            mileageEdited = other.mileageEdited
             rows = other.rows
             inList = other.inList
         }
@@ -67,6 +69,8 @@ private data class LoadedDraft(val row: TripDraft?)
 /** One binding for home, scanner and route. Never turn a pending read into an empty scan. */
 @Composable
 internal fun rememberTripBinding(store: TripStore, inputs: TripInputs, shiftId: Long, warehouse: Warehouse): BoundTrip? {
+    // Retry an interrupted mileage write even when the previous shift was already closed.
+    LaunchedEffect(store) { store.syncMileage() }
     if (shiftId < 0L) return remember(warehouse) { BoundTrip(TripInput(warehouse, null), null) }
     var loaded by remember(store, shiftId) { mutableStateOf<LoadedDraft?>(null) }
     var readFailed by remember(store, shiftId) { mutableStateOf(false) }
@@ -116,17 +120,21 @@ internal fun rememberTripBinding(store: TripStore, inputs: TripInputs, shiftId: 
     }
 
     inputs.interrupted?.let { other ->
-        val canRestore = row == null && input.rows.isEmpty()
+        val canRestore = row == null && !input.hasPlan
         var acknowledged by remember(input, other, canRestore) { mutableStateOf(false) }
         if (!acknowledged && !canRestore) AlertDialog(
             onDismissRequest = { acknowledged = true },
             title = { Text("Открыта сохранённая трасса") },
-            text = { Text("В смене уже есть список из ${input.rows.size} заказов. Другой список из ${other.rows.size} заказов остался в памяти. После закрытия или удаления текущей трассы его можно вернуть. Пока не закрывай приложение.") },
+            text = { Text("В смене уже есть трасса. Другой план остался в памяти. После закрытия или удаления текущей трассы его можно вернуть. Пока не закрывай приложение.") },
             confirmButton = { TextButton(onClick = { acknowledged = true }) { Text("Посмотреть") } })
         if (!acknowledged && canRestore) AlertDialog(
             onDismissRequest = {},
-            title = { Text("Вернуть второй список?") },
-            text = { Text("Заказов в памяти · ${other.rows.size}\nПервый адрес — ${other.rows.firstOrNull()?.address.orEmpty()}") },
+            title = { Text("Вернуть второй план?") },
+            text = { Text(buildString {
+                append("Заказы · ${other.rows.size} / ${other.count.ifEmpty { "—" }}")
+                other.remainingKm?.let { append("\nКилометраж · ${formatRouteKm(it)} км") }
+                other.rows.firstOrNull()?.let { append("\nПервый адрес — ${it.address}") }
+            }) },
             confirmButton = { TextButton(onClick = { inputs.resolveInterruption(true); acknowledged = true }) { Text("Вернуть") } },
             dismissButton = { TextButton(onClick = { inputs.resolveInterruption(false); acknowledged = true }) { Text("Удалить список") } })
     }

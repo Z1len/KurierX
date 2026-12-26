@@ -18,7 +18,7 @@ import java.time.YearMonth
 class CourierRepository(private val db: AppDatabase, private val context: Context) {
     private val settings = AppSettings(context)
     val dao = db.courierDao()
-    val trips = cz.courierledger.trips.TripStore(db)
+    val trips = cz.courierledger.trips.TripStore(db, KurierXFeatureStore(context))
     val activeShift: Flow<ShiftEntity?> = dao.observeActiveShift()
     val calendar: Flow<List<CalendarEntryEntity>> = dao.observeCalendar()
     val notifications: Flow<List<AppNotificationEntity>> = dao.observeNotifications()

@@ -34,6 +34,7 @@ import cz.courierledger.db.RouteType
 import cz.courierledger.db.ShiftEntity
 import cz.courierledger.db.ShiftStatus
 import cz.courierledger.db.TripDraft
+import cz.courierledger.domain.KurierXFeatureStore
 import cz.courierledger.domain.ReportSnapshot
 import cz.courierledger.domain.buildHistory
 import cz.courierledger.portal.PortalPlan
@@ -121,6 +122,8 @@ class RouteGallery : ComponentActivity() {
         val jitter = try { jitterFixture(b) } finally { b.recycle() }
         return buildString {
             appendLine(jitter)
+            appendLine("KX ML Kit dashboard distance=${RouteCheck.remainingKm(ocr)} km")
+            appendLine("KX mileage preserved through draft, start, edit, review and finish, manual correction retained")
             appendLine(reacquireFixture())
             appendLine("KX synthetic dashboard counter=${RouteCheck.expected(ocr)} cards=${cards.size} named=${cards.count{it.fullName.isNotBlank()}} bags=${cards.map{it.bags}}")
             appendLine("Names: ${cards.map { it.fullName }}")
@@ -209,19 +212,21 @@ class RouteGallery : ComponentActivity() {
         val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
         try {
             val dao = db.courierDao()
-            val store = TripStore(db)
+            val store = TripStore(db, KurierXFeatureStore(applicationContext))
             val date = "2026-01-08"
             val shift = dao.insertShift(ShiftEntity(date=date, plannedRings=3, status=ShiftStatus.ACTIVE))
+            val km = KurierXFeatureStore(applicationContext)
+            km.developerRemoveRouteKm(1L)
             val fresh = TripInput(Warehouse.LIBOC,null).apply {
                 count = stops.size.toString()
                 rows = stops.take(3)
-                remainingKm = 44
+                remainingKm = 44.5
             }
             fresh.persist(store, fresh.snapshot(shift))
             val saved = checkNotNull(dao.draft(shift))
             check(saved.preparing && saved.expected == stops.size)
             val resumed = TripInput(Warehouse.CHRASTANY,saved)
-            check(resumed.rows == stops.take(3) && resumed.remainingKm == 44 && resumed.warehouse == Warehouse.LIBOC)
+            check(resumed.rows == stops.take(3) && resumed.remainingKm == 44.5 && resumed.warehouse == Warehouse.LIBOC)
             check(dao.dayOrders(date).isEmpty())
             val repo = cz.courierledger.domain.CourierRepository(db,applicationContext)
             check(runCatching { repo.deleteShift(shift) }.isFailure)
@@ -244,7 +249,7 @@ class RouteGallery : ComponentActivity() {
             store.start(shift, fresh.type, fresh.warehouse, stops.size, stops, fresh.planToken)
             fresh.persist(store,replacement)
             val active = checkNotNull(dao.draft(shift))
-            check(!active.preparing && TripStore.decode(active) == stops)
+            check(!active.preparing && TripStore.decode(active) == stops && TripStore.remainingKm(active) == 44.5)
             check(dao.dayOrders(date).isEmpty())
             check(runCatching { store.rememberReview(active,stops.reversed(),0,false) }.isFailure)
             check(TripStore.decode(checkNotNull(dao.draft(shift))) == stops)
@@ -274,8 +279,17 @@ class RouteGallery : ComponentActivity() {
             check(runCatching { store.rememberReview(active, stops, 0, true) }.isFailure)
             check(runCatching { store.finish(active, stops.map { it.copy(tip = 2000L) }) }.isFailure)
             store.rememberReview(active,updated,0,true)
+            check(TripStore.remainingKm(checkNotNull(dao.draft(shift))) == 44.5)
             val checked = updated.map { it.copy(tip = 2000L) }
-            val savedId = TripStore(db).finish(active,checked)
+            val savedId = TripStore(db, KurierXFeatureStore(applicationContext)).finish(active,checked)
+            check(km.routeKm(savedId) == 44.5)
+            check(runCatching { store.finish(active,checked) }.isFailure)
+            km.setRouteKm(savedId, 45.25)
+            dao.audit(cz.courierledger.db.AuditLogEntity(action="ROUTE_KM_PENDING", entityType="Route",
+                entityId=savedId.toString(), oldValue=null, newValue="44.5", source=DataSource.OCR))
+            store.syncMileage()
+            check(km.routeKm(savedId) == 45.25)
+            km.developerRemoveRouteKm(savedId)
             val delivery = dao.ordersForRoute(savedId).first { it.rawAddress == stops.first().address }
             check(delivery.latitude == 50.01 && delivery.longitude == 14.01)
             val changed = dao.ordersForRoute(savedId).single { it.rawAddress == target }
@@ -309,7 +323,7 @@ class RouteGallery : ComponentActivity() {
             val db = Room.databaseBuilder(applicationContext, AppDatabase::class.java, name)
                 .addMigrations(AppDatabase.MIGRATION_4_5)
                 .openHelperFactory(SupportOpenHelperFactory(key.copyOf())).build()
-            return try { test(db, TripStore(db)) } finally { db.close() }
+            return try { test(db, TripStore(db, KurierXFeatureStore(applicationContext))) } finally { db.close() }
         }
         val date = "2026-01-08"
         try {
@@ -344,7 +358,7 @@ class RouteGallery : ComponentActivity() {
                 check(db.courierDao().sharedRoutes("unrelated-user").first().isEmpty())
                 check(saved == original && saved.preparing)
                 val resumed = TripInput(Warehouse.CHRASTANY, saved)
-                check(resumed.count == "8" && resumed.remainingKm == 44 && resumed.planToken == saved.token)
+                check(resumed.count == "8" && resumed.remainingKm == 44.0 && resumed.planToken == saved.token)
                 check(resumed.rows == listOf(Stop("Test 2", bags=3, firstName="Test")))
                 val queued = resumed.snapshot(shift)
                 resumed.discardPlan(store, shift)
@@ -506,8 +520,82 @@ class RouteGallery : ComponentActivity() {
         }
     }
 
+    // The production UI, repository and trip lifecycle with an isolated set of demo deliveries.
+    private fun closedRoutesScreen() {
+        val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+        val repo = cz.courierledger.domain.CourierRepository(db, applicationContext)
+        val manager = cz.courierledger.security.LicenseManager(applicationContext)
+        val distances = KurierXFeatureStore(applicationContext)
+        setContent {
+            val model: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
+            val state by model.state.collectAsState()
+            var tab by remember { mutableStateOf(Tab.HOME) }
+            val menu = androidx.compose.foundation.lazy.rememberLazyListState()
+            val empty = remember { TripInput(Warehouse.LIBOC, null) }
+            val scanned = remember {
+                TripInput(Warehouse.LIBOC, null).apply {
+                    count = "18"
+                    type = RouteType.REGION
+                    remainingKm = 44.5
+                }
+            }
+            LaunchedEffect(Unit) {
+                withContext(Dispatchers.IO) {
+                    val today = LocalDate.now()
+                    val yesterday = today.minusDays(1).toString()
+                    val dao = repo.dao
+                    val now = System.currentTimeMillis()
+                    val previous = dao.insertShift(ShiftEntity(date = yesterday, plannedRings = 1,
+                        startedAt = now - 86_400_000, endedAt = now - 82_800_000, status = ShiftStatus.COMPLETE))
+                    val oldId = dao.insertRoute(RouteEntity(shiftId = previous, routeDate = yesterday,
+                        routeType = RouteType.EXPRESS, warehouse = Warehouse.LIBOC, confirmed = true, finishedAt = now - 82_800_000))
+                    distances.setRouteKm(oldId, 17.0)
+                    val shift = dao.insertShift(ShiftEntity(date = today.toString(), plannedRings = 4,
+                        startedAt = today.atTime(7, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                        status = ShiftStatus.ACTIVE))
+                    val deleted = dao.insertRoute(RouteEntity(shiftId = shift, routeDate = today.toString(),
+                        routeType = RouteType.OT, warehouse = Warehouse.LIBOC, confirmed = true, finishedAt = now, deletedAt = now))
+                    distances.setRouteKm(deleted, 87.0)
+                    suspend fun close(type: RouteType, size: Int, km: Double) {
+                        val input = TripInput(Warehouse.LIBOC, null)
+                        input.count = size.toString()
+                        input.type = type
+                        input.remainingKm = km
+                        check(input.persist(repo.trips, input.snapshot(shift)))
+                        val afterScan = TripInput(Warehouse.LIBOC, checkNotNull(dao.draft(shift)))
+                        check(afterScan.remainingKm == km && afterScan.rows.isEmpty())
+                        afterScan.rows = List(size) { i -> Stop("Testovací ${i+1}", 3, firstName = "Eva", lastName = "Vzorová") }
+                        afterScan.depart(repo.trips, shift)
+                        val draft = checkNotNull(dao.draft(shift))
+                        check(TripStore.remainingKm(draft) == km)
+                        val id = repo.trips.finish(draft, afterScan.rows.map { it.copy(tip = 2000L) })
+                        check(distances.routeKm(id) == km)
+                    }
+                    close(RouteType.OT, 7, 22.0)
+                    close(RouteType.REGION, 12, 44.5)
+                }
+            }
+            MaterialTheme(colorScheme = AppDarkColors) {
+                Scaffold(bottomBar = { KurierNavigation(tab) { tab = it } }) { padding ->
+                    Box(Modifier.fillMaxSize().padding(padding)) {
+                        when (tab) {
+                            Tab.MORE -> MoreScreen(repo, 0, false, manager, cz.courierledger.security.LicenseState.Loading,
+                                onDeveloperUnlocked = {}, onStartTutorial = {}, menuList = menu)
+                            Tab.TRIP -> TripScreen(repo, state.activeShift, null, scanned, {}, { tab = Tab.HOME }, 3)
+                            else -> HomeScreen(repo, state, model, false, {}, { tab = Tab.TRIP }, {}, {}, {}, empty, null)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("closedRoutes", false)) {
+            closedRoutesScreen()
+            return
+        }
         val lesson = intent.getStringExtra("portalLesson")
         if (lesson != null) {
             // Only synthetic records on the disposable emulator, rendered by production composables.

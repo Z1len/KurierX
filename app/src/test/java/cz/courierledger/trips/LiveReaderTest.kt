@@ -19,12 +19,78 @@ class LiveReaderTest {
         val frame = OcrText(lines.joinToString("\n") { it.text },.87,lines)
         assertEquals(18,RouteCheck.expected(frame))
         assertEquals(Warehouse.LIBOC,RouteCheck.warehouse(frame.text))
-        assertEquals(44,RouteCheck.remainingKm(frame.text))
+        assertEquals(44.0,RouteCheck.remainingKm(frame.text)!!,0.0)
+        assertEquals(44.0,RouteCheck.remainingKm(frame)!!,0.0)
         assertNull(RouteCheck.expected(frame.copy(lines = lines.filterNot { it.text == "I8" })))
         val votes = ScanVotes()
         assertNull(votes.counter(18))
         assertNull(votes.counter(null))
         assertEquals(18,votes.counter(18))
+    }
+
+    @Test fun mileageSupportsCzechDecimalsAndRejectsOtherDashboardFields() {
+        for (text in listOf(
+            "Zbývající trasa: 44,5 km", "Zbyv. trasa\n44.5km", "Zbýv. vzdál. 44, 5\u00a0KM",
+            "Zbýv. zakázek 18 · 44,5 km", "Zbýv. zakázek\n18\n44,5 km",
+            "K další 2 km\nZbývající\ntrasa\n44,5 km\nNa sklad 18 km"
+        )) assertEquals(text,44.5,RouteCheck.remainingKm(text)!!,0.0)
+        assertEquals(18,RouteCheck.expected("Zbýv. zakázek 18 · 44,5 km"))
+        for (text in listOf(
+            "Zbývající čas 00:28\n3 km", "Zbýv. zakázek 18\nK další 2 km",
+            "Zbýv. trasa 32 km/h", "Zbýv. trasa 44,5", "Zbýv. trasa -5 km",
+            "Zbýv. trasa 44 km\nZbýv. trasa 45 km", "Zbýv. trasa 5500 km",
+            "Trasa 8\n44 km", "Zbýv. trasa\nNa sklad 18 km"
+        )) assertNull(text,RouteCheck.remainingKm(text))
+    }
+
+    @Test fun mileageBindsToItsOwnCellEvenWithSplitWordsAndOtherKilometres() {
+        fun read(lines: List<OcrLine>) = RouteCheck.remainingKm(OcrText("",.9,lines.reversed()))
+        val dashboard = listOf(line("Zbýv.",420,210,50),line("trasa",478,211,55),
+            line("K další",600,212,90),line("3 km",603,248,69),line("209 km",425,810,82))
+        val distance = listOf(line("44,5",436,246,39),line("km",478,247,30))
+        assertEquals(44.5,read(dashboard + distance)!!,0.0)
+        assertNull(read(dashboard))
+        assertNull(read(dashboard + line("Na sklad 18 km",395,247,134)))
+        assertNull(read(dashboard + distance + line("27 km",431,255,75)))
+        val count = listOf(line("Zbýv. zakázek",65,300,160),line("18",125,335,24))
+        assertEquals(44.5,read(count + line("44.5km",158,335,72))!!,0.0)
+        assertNull(read(count + line("44.5km",160,615,72)))
+        assertNull(read(count + line("44.5km",513,337,72)))
+        val words = count + line("44",158,335,20) + line("km",181,336,29)
+        assertEquals(18,RouteCheck.expected(OcrText("",.9,words)))
+        assertEquals(44.0,read(words)!!,0.0)
+        assertNull(RouteCheck.expected(OcrText("",.9,words.filterNot { it.text == "18" })))
+    }
+
+    @Test fun countAndKilometresMayBeConfirmedInEitherOrder() {
+        val scan = RouteCheck.DashboardScan()
+        scan.observe(18,null,0L)
+        scan.observe(18,null,200L)
+        assertEquals(18,scan.orders)
+        assertFalse(scan.ready(200L))
+        scan.observe(null,44.5,400L)
+        assertFalse(scan.ready(400L))
+        scan.observe(null,44.5,600L)
+        assertTrue(scan.ready(600L))
+        assertEquals(44.5,scan.distance!!,0.0)
+        val reverse = RouteCheck.DashboardScan()
+        reverse.observe(null,44.5,0L)
+        reverse.observe(18,44.5,200L)
+        assertFalse(reverse.ready(200L))
+        reverse.observe(18,null,400L)
+        assertTrue(reverse.ready(400L))
+        assertEquals(44.5,reverse.distance!!,0.0)
+    }
+
+    @Test fun conflictingMileageDoesNotBlockCountOrSupplyAGuess() {
+        val scan = RouteCheck.DashboardScan()
+        scan.observe(18,4.5,100L)
+        scan.observe(18,44.5,200L)
+        scan.observe(null,44.5,300L)
+        assertFalse(scan.ready(300L))
+        assertTrue(scan.ready(2700L))
+        assertEquals(18,scan.orders)
+        assertNull(scan.distance)
     }
 
     @Test fun noisyMergedGridStillUsesFirstCell() {

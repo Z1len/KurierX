@@ -1,8 +1,13 @@
 package cz.courierledger.trips
 
 import androidx.room.withTransaction
+import cz.courierledger.domain.KurierXFeatureStore
 import cz.courierledger.fuel.Geo
 import cz.courierledger.fuel.Finder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -17,11 +22,13 @@ internal val TripDraft.preparing: Boolean get() = startedAt == 0L
 
 internal data class ScanPlan(
     val shiftId: Long, val token: String, val type: RouteType, val warehouse: Warehouse,
-    val count: Int, val rows: List<Stop>, val remainingKm: Int?, val correctionRevision: Long = 0L
+    val count: Int, val rows: List<Stop>, val remainingKm: Double?, val correctionRevision: Long = 0L,
+    val mileageEdited: Boolean = false
 ) {
     // Zero means "ask for the count again". Never promote a partial scan to a
     // complete trip merely because the user cleared the counter during editing.
     val expected get() = count.takeIf { it in 1..999 && it >= rows.size } ?: 0
+    val hasPlan get() = rows.isNotEmpty() || expected > 0 || remainingKm != null
     fun canSaveOver(stored: TripDraft?) = stored == null ||
         (stored.shiftId == shiftId && stored.preparing && stored.token == token)
 }
@@ -73,7 +80,7 @@ internal fun departure(shiftId: Long, token: String?, stored: TripDraft?): Depar
 }
 
 /** Drafts use the same encrypted Room database as shifts. They never enter payroll. */
-class TripStore(private val db: AppDatabase) {
+class TripStore(private val db: AppDatabase, private val features: KurierXFeatureStore) {
     private val dao = db.courierDao()
 
     // A write can complete before Room delivers its invalidation. On every lifecycle
@@ -92,13 +99,14 @@ class TripStore(private val db: AppDatabase) {
         val stored = dao.draft(plan.shiftId)
         // A delayed camera snapshot can never replace a started trip or another scan.
         if (!plan.canSaveOver(stored)) return@withTransaction false
-        if (plan.rows.isEmpty()) {
+        if (!plan.hasPlan) {
             if (stored != null) check(dao.clearDraft(plan.shiftId, plan.token) == 1)
             return@withTransaction true
         }
         check(dao.activeShift()?.id == plan.shiftId) { "Смена изменилась" }
         val record = TripDraft(plan.shiftId, plan.token, plan.type, plan.warehouse,
-            plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm, points = positions(stored)))
+            plan.expected, 0L, encode(plan.rows, remainingKm = plan.remainingKm, mileageEdited = plan.mileageEdited,
+                points = positions(stored)))
         if (stored == null) dao.insertDraft(record)
         else if (stored != record) check(dao.updateDraft(record) == 1)
         // Check the token and stage the write before moving marks. Any transfer error
@@ -114,7 +122,7 @@ class TripStore(private val db: AppDatabase) {
     }
 
     suspend fun start(shiftId: Long, type: RouteType, warehouse: Warehouse, expected: Int, stops: List<Stop>,
-                      planToken: String? = null): Unit =
+                      planToken: String? = null, remainingKm: Double? = null, mileageEdited: Boolean? = null): Unit =
         change {
             require(dao.activeShift()?.id == shiftId) { "Смена изменилась" }
             val stored = dao.draft(shiftId)
@@ -124,8 +132,14 @@ class TripStore(private val db: AppDatabase) {
             RouteCheck.validate(stops, expected, false)
             // Preserve identity as a saved plan becomes a trip. A delayed save or
             // discard still has to pass the preparing check inside its transaction.
+            // A caller promoting by token alone inherits the saved reading. An explicit
+            // UI snapshot (including a cleared value) wins over any earlier autosave.
+            val prior = stored?.takeIf { remainingKm == null && mileageEdited == null }
             val record = TripDraft(shiftId, planToken ?: UUID.randomUUID().toString(), type, warehouse,
-                expected, System.currentTimeMillis(), encode(stops, points = positions(stored)))
+                expected, System.currentTimeMillis(), encode(stops,
+                    remainingKm = remainingKm ?: prior?.let(TripStore::remainingKm),
+                    mileageEdited = mileageEdited ?: prior?.let(TripStore::mileageEdited) ?: false,
+                    points = positions(stored)))
             if (action == Departure.CREATE) dao.insertDraft(record)
             else check(dao.updateDraft(record) == 1)
         }
@@ -135,7 +149,7 @@ class TripStore(private val db: AppDatabase) {
     internal suspend fun rememberPoints(shiftId: Long, token: String, points: Map<String, Geo>) = db.withTransaction {
         val current = dao.draft(shiftId) ?: return@withTransaction
         if (current.token != token) return@withTransaction
-        val rows = JSONArray(current.stopsJson)
+        val rows = stopArray(current)
         var changed = false
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
@@ -154,7 +168,7 @@ class TripStore(private val db: AppDatabase) {
             refresh()
             return@withTransaction
         }
-        val data = encode(rows, selected, reviewing, points = positions(current))
+        val data = encode(rows, selected, reviewing, remainingKm(current), mileageEdited(current), positions(current))
         if (current.stopsJson == data) return@withTransaction
         // The current addresses include any explicit corrections made by the courier.
         rows.requireOriginalAddresses(decode(current))
@@ -171,7 +185,7 @@ class TripStore(private val db: AppDatabase) {
         val updated = before.correctedStop(index, edited)
         RouteCheck.validate(updated, current.expected, false)
         // Coordinates are keyed by the exact address, never by position.
-        val data = encode(updated, selected, reviewing, points = positions(current))
+        val data = encode(updated, selected, reviewing, remainingKm(current), mileageEdited(current), positions(current))
         if (dao.saveReview(current.shiftId, current.token, data) != 1) throw DraftChanged()
         afterWrite()
         updated
@@ -183,11 +197,18 @@ class TripStore(private val db: AppDatabase) {
         check(dao.clearDraft(draft.shiftId, draft.token) == 1)
     }
 
-    suspend fun finish(draft: TripDraft, checked: List<Stop>): Long = change {
+    suspend fun finish(draft: TripDraft, checked: List<Stop>): Long = withContext(NonCancellable) {
+        val id = complete(draft, checked)
+        syncMileage()
+        id
+    }
+
+    private suspend fun complete(draft: TripDraft, checked: List<Stop>): Long = change {
         val shift = dao.activeShift()
         check(shift != null && shift.id == draft.shiftId) { "Смена изменилась" }
         val current = dao.draft(shift.id)
-        check(current != null && !current.preparing && current.token == draft.token) { "Трасса уже закрыта или изменена" }
+        check(current != null && !current.preparing && current.token == draft.token &&
+            current.startedAt == draft.startedAt) { "Трасса уже закрыта или изменена" }
         RouteCheck.validate(checked, draft.expected, true)
         val previous = dao.dayOrders(shift.date).mapNotNull { it.cargo?.let(RouteCheck::cargoKey) }.toSet()
         RouteCheck.checkCargo(checked, previous)
@@ -206,16 +227,48 @@ class TripStore(private val db: AppDatabase) {
             dao.insertOrder(row.toSavedOrder(id, customer, normalized).copy(latitude=point?.lat,longitude=point?.lon))
         }
         check(dao.clearDraft(shift.id, draft.token) == 1)
+        // The mileage and the route are committed together. Never publish preference
+        // data for a rolled-back insert whose route ID could be reused on retry.
+        remainingKm(current)?.let { km ->
+            dao.audit(AuditLogEntity(action = "ROUTE_KM_PENDING", entityType = "Route", entityId = id.toString(),
+                oldValue = null, newValue = km.toString(),
+                source = if (mileageEdited(current)) DataSource.USER_CORRECTION else DataSource.OCR))
+        }
         dao.audit(AuditLogEntity(action = "TRIP_COMPLETE", entityType = "Route", entityId = id.toString(),
             oldValue = "plan=${draft.expected}", newValue = "delivered=${delivered.size}, cancelled=${checked.count { it.cancelled }}",
             source = DataSource.USER_CORRECTION))
         id
     }
 
+    // A kill between the Room commit and the preferences commit leaves a retryable
+    // record. The idempotent write also protects any mileage edited in the meantime.
+    internal suspend fun syncMileage() = withContext(Dispatchers.IO) {
+        try {
+            for (record in dao.pendingRouteMileage()) {
+                val routeId = record.entityId.toLongOrNull() ?: continue
+                val km = record.newValue?.toDoubleOrNull()?.takeIf { it in 0.0..KurierXFeatureStore.MAX_REASONABLE_KM }
+                    ?: continue
+                if (features.saveRouteKmIfMissing(routeId, km)) dao.markMileageSaved(record.id)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) {
+            // The route is already closed. Retrying finish would be incorrect.
+            android.util.Log.w("TripStore", "Route mileage sync deferred until next launch")
+        }
+    }
+
     companion object {
+        // Preserve the deployed array representation for every list of customers.
+        // A counter-only draft holds a metadata object, never a placeholder delivery.
+        private fun stopArray(draft: TripDraft) = if (draft.stopsJson.startsWith('{')) JSONArray()
+            else JSONArray(draft.stopsJson)
+
+        private fun metadata(draft: TripDraft): JSONObject? = if (draft.stopsJson.startsWith('{'))
+            JSONObject(draft.stopsJson) else JSONArray(draft.stopsJson).optJSONObject(0)
+
         private fun positions(draft: TripDraft?): Map<String,Geo> = buildMap {
             if (draft != null) {
-                val rows = JSONArray(draft.stopsJson)
+                val rows = stopArray(draft)
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
                     val lat = row.optDouble("lat")
@@ -226,10 +279,24 @@ class TripStore(private val db: AppDatabase) {
             }
         }
 
-        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false, remainingKm: Int? = null,
-                           points: Map<String,Geo> = emptyMap()) = JSONArray().apply {
+        private fun encode(rows: List<Stop>, selected: Int = 0, reviewing: Boolean = false, remainingKm: Double? = null,
+                           mileageEdited: Boolean = false, points: Map<String,Geo> = emptyMap()): String {
+            require(remainingKm == null || remainingKm in 0.0..KurierXFeatureStore.MAX_REASONABLE_KM) {
+                "Проверь километраж трассы"
+            }
+            val head = JSONObject().apply {
+                put("selected", selected)
+                put("review", reviewing)
+                if (remainingKm != null) {
+                    put("remainingKm", remainingKm)
+                    if (mileageEdited) put("mileageEdited", true)
+                }
+            }
+            if (rows.isEmpty()) return head.toString()
+            val data = JSONArray()
             rows.forEachIndexed { index, row ->
-                put(JSONObject().apply {
+                val obj = if (index == 0) head else JSONObject()
+                data.put(obj.apply {
                     put("address", row.address.trim())
                     if (row.addressEdited) put("addressEdited", true)
                     (points[row.address.trim()] ?: Finder.cachedAddress(row.address))?.let {
@@ -242,26 +309,27 @@ class TripStore(private val db: AppDatabase) {
                     if (row.window.isNotBlank()) put("window", row.window)
                     if (row.firstName.isNotBlank()) put("firstName", row.firstName.trim())
                     if (row.lastName.isNotBlank()) put("lastName", row.lastName.trim())
-                    if (index == 0) { put("selected", selected); put("review", reviewing) }
-                    if (index == 0 && remainingKm != null) put("remainingKm", remainingKm)
                     row.tip?.let { put("tip", it) }
                     if (row.cancelled) put("cancelled", true)
                     if (row.cargo.isNotBlank()) put("cargo", row.cargo)
                 })
             }
-        }.toString()
+            return data.toString()
+        }
 
-        fun remainingKm(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
-            ?.optInt("remainingKm", -1)?.takeIf { it >= 0 }
+        fun remainingKm(draft: TripDraft): Double? = metadata(draft)?.optDouble("remainingKm")
+            ?.takeIf { it in 0.0..KurierXFeatureStore.MAX_REASONABLE_KM }
 
-        fun selected(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
+        internal fun mileageEdited(draft: TripDraft) = metadata(draft)?.optBoolean("mileageEdited", false) ?: false
+
+        fun selected(draft: TripDraft) = metadata(draft)
             ?.optInt("selected", 0)?.coerceIn(0, (draft.expected - 1).coerceAtLeast(0)) ?: 0
 
-        fun reviewing(draft: TripDraft) = JSONArray(draft.stopsJson).optJSONObject(0)
+        fun reviewing(draft: TripDraft) = metadata(draft)
             ?.optBoolean("review", false) ?: false
 
         fun decode(draft: TripDraft): List<Stop> {
-            val a = JSONArray(draft.stopsJson)
+            val a = stopArray(draft)
             return List(a.length()) { i ->
                 val row = a.getJSONObject(i)
                 Stop(row.getString("address"), row.optInt("bags", UNKNOWN_BAGS),

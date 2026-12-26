@@ -42,6 +42,9 @@ import java.math.BigDecimal
 
 private class MarkTransferFailure(cause: Throwable) : Exception(cause)
 
+internal fun formatRouteKm(km: Double): String =
+    BigDecimal.valueOf(km).stripTrailingZeros().toPlainString().replace('.', ',')
+
 internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDraft?) {
     val token = draft?.token
     private val departed = draft != null && !draft.preparing
@@ -52,17 +55,19 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     private var correctionRevision = 0L
     var editClients by mutableStateOf(false)
     var remainingKm by mutableStateOf(draft?.let(TripStore::remainingKm))
+    var mileageEdited by mutableStateOf(draft?.let(TripStore::mileageEdited) ?: false)
     var count by mutableStateOf(draft?.expected?.takeIf { it > 0 }?.toString().orEmpty())
     var type by mutableStateOf(draft?.routeType ?: RouteType.OT)
     var warehouse by mutableStateOf(draft?.warehouse ?: defaultWarehouse)
     var rows by mutableStateOf(draft?.let(TripStore::decode).orEmpty())
     var history by mutableStateOf(draft?.let(TripStore::reviewing) ?: false)
     var persistenceError by mutableStateOf(false)
-    var inList by mutableStateOf(draft != null && draft.expected > 0)
+    var inList by mutableStateOf(draft != null && draft.expected > 0 && rows.isNotEmpty())
     var selected by mutableIntStateOf(draft?.let(TripStore::selected) ?: 0)
+    val hasPlan get() = rows.isNotEmpty() || (count.toIntOrNull() ?: 0) in 1..999 || remainingKm != null
 
     fun snapshot(shiftId: Long) = ScanPlan(shiftId, planToken, type, warehouse,
-        count.toIntOrNull() ?: 0, rows, remainingKm, correctionRevision)
+        count.toIntOrNull() ?: 0, rows, remainingKm, correctionRevision, mileageEdited)
 
     suspend fun persist(store: TripStore, plan: ScanPlan): Boolean = writes.withLock {
         if (promoted || plan.token != planToken || plan.correctionRevision != correctionRevision) true
@@ -98,7 +103,8 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
         check(!departed)
         val current = snapshot(shiftId)
         withContext(NonCancellable) {
-            store.start(shiftId, current.type, current.warehouse, current.expected, current.rows, current.token)
+            store.start(shiftId, current.type, current.warehouse, current.expected, current.rows, current.token,
+                current.remainingKm, current.mileageEdited)
             promoted = true
         }
     }
@@ -113,6 +119,7 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
             rows = emptyList()
             count = ""
             remainingKm = null
+            mileageEdited = false
             type = RouteType.OT
             warehouse = defaultWarehouse
             inList = false
@@ -126,6 +133,41 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
     fun moveStop(from: Int, to: Int) {
         if (history || departed) return
         rows = rows.moveOrder(from, to)
+    }
+}
+
+@Composable
+private fun PlannedMileage(input: TripInput) {
+    val km = input.remainingKm
+    var edit by remember(input) { mutableStateOf<String?>(null) }
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(when {
+                km == null -> "Километраж трассы"
+                input.mileageEdited -> "Введено вручную"
+                else -> "Остаток по Rohlík"
+            }, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            if (km != null) Text("${formatRouteKm(km)} км", color = Color(0xff5fe0b0),
+                fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            else Text("Можно пропустить", style = MaterialTheme.typography.bodySmall)
+        }
+        OutlinedButton(onClick = { edit = km?.let(::formatRouteKm).orEmpty() }) {
+            Text(if (km == null) "Добавить км" else "Изменить")
+        }
+    }
+    edit?.let { value ->
+        MileageInputDialog(title = "Километраж до выезда", value = value, onValue = { edit = it },
+            onDismiss = { edit = null },
+            onSave = {
+                input.remainingKm = it
+                input.mileageEdited = true
+                edit = null
+            },
+            onClear = if (km == null) null else ({
+                input.remainingKm = null
+                input.mileageEdited = false
+                edit = null
+            }))
     }
 }
 
@@ -236,7 +278,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                 item {
                     Text("ПОСЛЕ ЗАГРУЗКИ    01 / 02", color = MaterialTheme.colorScheme.primary,
                         fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text("До первой доставки считай Zbýv. zakázek в главном меню рабочего телефона.")
+                    Text("До первой доставки покажи в одном кадре Zbýv. zakázek и оставшиеся километры в меню Rohlík.")
                 }
             } else {
                 item {
@@ -249,6 +291,10 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                     }
                     LinearProgressIndicator(progress = { (progress.toFloat() / expected.coerceAtLeast(1)).coerceIn(0f,1f) },
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+                    input.remainingKm?.let { km ->
+                        Text("План трассы  ·  ${formatRouteKm(km)} км", modifier = Modifier.padding(top = 6.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                     val missing = rows.indexOfFirst { !it.cancelled && it.bags < 0 }
                     if (missing >= 0 && !scanning) {
                         TextButton(onClick = { editing = missing }, enabled = !saving) {
@@ -260,12 +306,12 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
             if (!inList) {
                 item {
                     if (!scanning) Button(onClick = { scanning = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Считать счётчик")
+                        Text("Считать заказы и километры")
                     }
                     OutlinedTextField(input.count, { input.count = it.filter(Char::isDigit).take(3) },
                         label = { Text("Заказов на трассе") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                    input.remainingKm?.let { Text("Остаток по Rohlík · $it км", color = Color(0xff5fe0b0)) }
+                    if (!scanning) PlannedMileage(input)
                     Text("Тип трассы", modifier = Modifier.padding(top = 16.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         RouteType.entries.forEach { t ->
@@ -322,6 +368,7 @@ internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: Tri
                             Text(bill.gross.czkText(), fontWeight = FontWeight.Black, fontSize = 30.sp)
                             Text("Заказы  ${paid.size} / $expected    ·    ${bill.base.czkText()}")
                             Text("Пакеты  ${bagTotal(paid)}")
+                            input.remainingKm?.let { Text("Километраж трассы  ${formatRouteKm(it)} км") }
                             if (bill.regionBonus.hellers > 0) Text("Region    + ${bill.regionBonus.czkText()}")
                             Text("Чаевые    + ${bill.tips.czkText()}")
                             if (paid.size < expected) Text("Отменено    ${expected - paid.size}")

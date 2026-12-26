@@ -51,7 +51,7 @@ internal object MinuteCheck {
 internal data class ScreenRead(
     val text:OcrText, val cards:List<LocatedCard>, val count:Int?,
     val countBox:OcrLine?, val glare:List<Patch>, val surface:Surface,
-    val retries:Int
+    val retries:Int, val remainingKm:Double?
 )
 
 /** Runs on the single camera worker, never on the main thread. All images stay in memory. */
@@ -261,9 +261,10 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             val base=recognize(bitmap,source,sheet)
             val raw=if(wantList) verifySpelling(bitmap,base) else base
             var counter=if(wantCounter) RouteCheck.expected(raw) else null
+            var remainingKm=if(wantCounter) RouteCheck.remainingKm(raw) else null
             var countFrame=raw
             var retries=0
-            if(wantCounter && counter==null) {
+            if(wantCounter && (counter==null || remainingKm==null)) {
                 val header=raw.lines.filter{dashboard.containsMatchIn(it.text)}
                 if(header.size>=2) {
                     val top=header.minOf{it.top-it.height*2}
@@ -271,8 +272,11 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     val retry=region(bitmap,top,bottom)
                     retries++
                     if(retry!=null) {
-                        counter=RouteCheck.expected(retry)
-                        if(counter!=null) countFrame=retry
+                        if(counter==null) {
+                            counter=RouteCheck.expected(retry)
+                            if(counter!=null) countFrame=retry
+                        }
+                        if(remainingKm==null) remainingKm=RouteCheck.remainingKm(retry)
                     }
                 }
             }
@@ -321,7 +325,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             val cards=found.sortedBy{it.box.centerY}.map{it.copy(box=sheet.overlay(it.box))}
             val box=if(counter==null) null else countFrame.elements.filter{it.text.trim()==counter.toString()}
                 .minByOrNull{it.left}?.let(sheet::overlay)
-            return ScreenRead(raw,cards,counter,box,geometry.glare.map{patch(it,geometry,source)},geometry,retries)
+            return ScreenRead(raw,cards,counter,box,geometry.glare.map{patch(it,geometry,source)},geometry,retries,remainingKm)
         } finally { if(sheet.bitmap!==source) sheet.bitmap.recycle() }
     }
 }

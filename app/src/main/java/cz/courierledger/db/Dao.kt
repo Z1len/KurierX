@@ -230,6 +230,11 @@ interface CourierDao {
     @Query("SELECT * FROM statistics_snapshots ORDER BY capturedAt DESC") fun observeSnapshots(): Flow<List<StatisticsSnapshotEntity>>
 
     @Insert suspend fun audit(v: AuditLogEntity): Long
+    @Query("""SELECT a.* FROM audit_log a JOIN routes r ON r.id=CAST(a.entityId AS INTEGER)
+        WHERE a.action='ROUTE_KM_PENDING' AND a.entityType='Route' ORDER BY a.id""")
+    suspend fun pendingRouteMileage(): List<AuditLogEntity>
+    @Query("UPDATE audit_log SET action='ROUTE_KM' WHERE id=:id AND action='ROUTE_KM_PENDING'")
+    suspend fun markMileageSaved(id: Long)
     @Query("SELECT * FROM audit_log ORDER BY createdAt DESC LIMIT :limit OFFSET :offset") suspend fun auditPage(limit: Int, offset: Int): List<AuditLogEntity>
     @Query("SELECT * FROM audit_log ORDER BY createdAt DESC LIMIT 500") fun observeAudit(): Flow<List<AuditLogEntity>>
     @Insert suspend fun insertNotification(v: AppNotificationEntity): Long

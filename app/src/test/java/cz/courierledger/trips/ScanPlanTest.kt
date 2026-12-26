@@ -12,7 +12,23 @@ class ScanPlanTest {
     private val two = one.copy(firstName = "Eva", bags = UNKNOWN_BAGS, floor = "7", suggestedTip = 0L)
     private val three = Stop("Pokusná 11", 0)
     private val orders = listOf(one, two, three)
-    private val plan = ScanPlan(42L, "ongoing", RouteType.REGION, Warehouse.LIBOC, 18, orders, 44)
+    private val plan = ScanPlan(42L, "ongoing", RouteType.REGION, Warehouse.LIBOC, 18, orders, 44.25)
+
+    @Test fun saveCounterAndMileageBeforeTheFirstCustomerWithoutInventingAStop() {
+        val blank = plan.copy(rows = emptyList(), count = 0, remainingKm = null)
+        assertFalse(blank.hasPlan)
+        assertTrue(blank.copy(count = 18).hasPlan)
+        assertTrue(blank.copy(remainingKm = 0.0).hasPlan)
+        val counter = plan.copy(rows = emptyList())
+        assertTrue(counter.hasPlan)
+        assertEquals(18, counter.expected)
+        assertTrue(counter.rows.isEmpty())
+        assertEquals(44.25, counter.remainingKm!!, 0.0)
+        val corrected = counter.copy(remainingKm = 42.8, mileageEdited = true)
+        val withClients = corrected.copy(rows = orders.moveOrder(1, 0))
+        assertEquals(42.8, withClients.remainingKm!!, 0.0)
+        assertTrue(withClients.mileageEdited)
+    }
 
     @Test fun moveWholeOrdersEvenWhenTheirAddressMatches() {
         val result = orders.moveOrder(1, 0)

@@ -416,8 +416,14 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                             FilledTonalButton(enabled=current<rows.lastIndex,onClick={input.selected=current+1}) { Text("Далее  →") }
                         }
                     } else {
-                        val distance = input.remainingKm?.let { "$it км" } ?: road?.let { String.format(Locale("ru"),"%.1f км",it.meters/1000) } ?: "—"
-                        Metrics(rows.size.toString() to "Заказов",sum to "Пакетов",distance to if(input.remainingKm!=null)"Rohlík" else "По дорогам")
+                        val distance = input.remainingKm?.let { "${formatRouteKm(it)} км" }
+                            ?: road?.let { String.format(Locale("ru"),"%.1f км",it.meters/1000) } ?: "—"
+                        val source = when {
+                            input.remainingKm == null -> "По дорогам"
+                            input.mileageEdited -> "План"
+                            else -> "Rohlík"
+                        }
+                        Metrics(rows.size.toString() to "Заказов",sum to "Пакетов",distance to source)
                     }
                     Column(Modifier.fillMaxWidth().clip(edge).background(panelColor).border(1.dp,lineColor,edge)) {
                         if (missingBags >= 0) {

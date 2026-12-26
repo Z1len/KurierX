@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.LocalGasStation
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Redeem
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -65,6 +66,7 @@ fun MoreMenuPanel(
     onClients: () -> Unit,
     onAddressBook: () -> Unit,
     onShifts: () -> Unit,
+    onClosedRoutes: () -> Unit,
     onBonuses: () -> Unit,
     onPenalties: () -> Unit,
     onDaily: () -> Unit,
@@ -121,6 +123,7 @@ fun MoreMenuPanel(
 
         item { MoreSectionDivider() }
 
+        item { MoreMenuRow(Icons.Rounded.Route, "Закрытые трассы", "Заказы, начисления и километраж", onClosedRoutes) }
         item { MoreMenuRow(Icons.Rounded.WarningAmber, "Метки адресов", "Личные заметки и предупреждения курьеров", onAddressBook) }
         item { MoreMenuRow(Icons.Rounded.PersonOutline, "Клиенты", "Все клиенты и история", onClients) }
         item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Смены", "Все смены и их параметры", onShifts) }

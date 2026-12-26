@@ -65,7 +65,7 @@ private val panel = Color(0xFF21252B)
 
 private data class Capture(val frame: OcrText, val width: Int, val height: Int, val glare: List<Patch>,
                            val counterBox:OcrLine?,
-                           val cards: List<LocatedCard>, val count: Int?)
+                           val cards: List<LocatedCard>, val count: Int?, val remainingKm: Double?)
 private data class Feedback(val hint: String, val current: String, val done: Set<Int> = emptySet(),
                             val hidden: Set<Int> = emptySet(), val uncertain: Boolean = false,
                             val facts: AnnotatedString? = null, val address: String = "")
@@ -77,16 +77,17 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
     val counter = !input.inList
     val votes = remember(input, history, counter) { ScanVotes() }
     val listCapture = remember(input, history, counter) { ListCapture() }
+    val dashboard = remember(input, history, counter) { RouteCheck.DashboardScan() }
     val expected = input.count.toIntOrNull() ?: 0
     val progress = if (history) input.rows.count { it.tip != null || it.cancelled } else input.rows.size
     val hint = when {
         history -> "Веди от новых к старым. Покажи адрес и Dýško вместе."
-        counter -> "Покажи левую ячейку Zbýv. zakázek и число под ней."
+        counter -> "Покажи Zbýv. zakázek и Zbývající trasa вместе с числами."
         else -> "Листай плавно. Оставляй одну карточку с прошлого кадра."
     }
     var finished by remember { mutableStateOf(false) }
     var noChange by remember { mutableIntStateOf(0) }
-    val title = when { history -> "История заказов"; counter -> "Сколько заказов?"; else -> "Список клиентов" }
+    val title = when { history -> "История заказов"; counter -> "Заказы и километры"; else -> "Список клиентов" }
     val status = when {
         counter -> "01 / 02"
         else -> "$progress / $expected"
@@ -95,15 +96,27 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
         val frame = shot.frame
         if (finished) return@Scanner Feedback("Готово", "")
         if (counter) {
-            votes.counter(shot.count)?.let { count ->
-                input.count = count.toString()
-                input.remainingKm = RouteCheck.remainingKm(frame.text)
+            val now = android.os.SystemClock.elapsedRealtime()
+            dashboard.observe(shot.count, shot.remainingKm, now)
+            val orders = dashboard.orders
+            if (orders != null) {
+                input.count = orders.toString()
                 RouteCheck.warehouse(frame.text)?.let { input.warehouse = it }
-                finished = true
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onStop()
+                if (!input.mileageEdited) dashboard.distance?.let { input.remainingKm = it }
+                if (input.mileageEdited || dashboard.ready(now)) {
+                    finished = true
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onStop()
+                }
             }
-            Feedback(hint, shot.count?.let { "Zbýv. zakázek  ·  $it" } ?: "Ищу счётчик")
+            val message = when {
+                orders != null -> "Покажи Zbývající trasa. Километры можно ввести вручную."
+                dashboard.distance != null -> "Покажи Zbýv. zakázek и число под ним."
+                else -> hint
+            }
+            val count = (orders ?: shot.count)?.let { "Заказов · $it" } ?: "Ищу счётчик"
+            val distance = (dashboard.distance ?: shot.remainingKm)?.let { "  ·  ${formatRouteKm(it)} км" }.orEmpty()
+            Feedback(message, count + distance)
         } else {
             val cards = shot.cards.map { it.card }
             val before = input.rows
@@ -254,7 +267,7 @@ private fun Scanner(title: String, status: String, hint: String, list: Boolean, 
                             upright = image
                             val result = reader.read(image, list, history, startedAt, !list && !cargo)
                             val shot = Capture(result.text, image.width, image.height, result.glare,
-                                result.countBox, result.cards, result.count)
+                                result.countBox, result.cards, result.count, result.remainingKm)
                             main.execute {
                                 if (open.get() && !paused) try {
                                     last = shot

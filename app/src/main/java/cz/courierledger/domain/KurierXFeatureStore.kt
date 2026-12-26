@@ -3,6 +3,9 @@ package cz.courierledger.domain
 import android.content.Context
 import android.content.SharedPreferences
 import cz.courierledger.db.FinancialType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -71,20 +74,38 @@ class KurierXFeatureStore(context: Context) {
 
     fun routeKm(routeId: Long): Double? = readDoubleMap(KEY_ROUTE_KM)[routeId.toString()]
 
-    fun setRouteKm(routeId: Long, km: Double) {
+    fun setRouteKm(routeId: Long, km: Double) = synchronized(mileageLock) {
         require(routeId > 0) { "Некорректный ID трассы" }
-        require(km >= 0.0 && km <= MAX_REASONABLE_KM) { "Некорректный километраж трассы" }
-        val map = readDoubleMap(KEY_ROUTE_KM).toMutableMap()
-        map[routeId.toString()] = km
-        writeDoubleMap(KEY_ROUTE_KM, map)
+        require(km in 0.0..MAX_REASONABLE_KM) { "Некорректный километраж трассы" }
+        val map = mileageForUpdate().put(routeId.toString(), km)
+        prefs.edit().putString(KEY_ROUTE_KM, map.toString()).apply()
+        mileageVersion.update { it + 1 }
+    }
+
+    // Called off the main thread. A retry of a completed trip must never undo a manual edit.
+    // Wait for the write to reach disk before acknowledging the pending Room record.
+    internal fun saveRouteKmIfMissing(routeId: Long, km: Double): Boolean = synchronized(mileageLock) {
+        require(routeId > 0 && km in 0.0..MAX_REASONABLE_KM)
+        val map = mileageForUpdate()
+        val key = routeId.toString()
+        val missing = !map.has(key)
+        if (missing) map.put(key, km)
+        // Even an existing value may be waiting on an earlier apply() or failed commit().
+        val saved = prefs.edit().putString(KEY_ROUTE_KM, map.toString()).commit()
+        if (missing) mileageVersion.update { it + 1 }
+        saved
     }
 
     /** Developer Mode only. */
-    fun developerRemoveRouteKm(routeId: Long) {
-        val map = readDoubleMap(KEY_ROUTE_KM).toMutableMap()
+    fun developerRemoveRouteKm(routeId: Long) = synchronized(mileageLock) {
+        val map = mileageForUpdate()
         map.remove(routeId.toString())
-        writeDoubleMap(KEY_ROUTE_KM, map)
+        prefs.edit().putString(KEY_ROUTE_KM, map.toString()).apply()
+        mileageVersion.update { it + 1 }
     }
+
+    // Fail closed on a malformed preferences entry instead of erasing previous mileage.
+    private fun mileageForUpdate() = JSONObject(prefs.getString(KEY_ROUTE_KM, null) ?: "{}")
 
     fun routeMileageSnapshot(): Map<Long, Double> = readDoubleMap(KEY_ROUTE_KM)
         .mapNotNull { (key, value) -> key.toLongOrNull()?.let { it to value } }
@@ -356,17 +377,17 @@ class KurierXFeatureStore(context: Context) {
         val raw = prefs.getString(key, null) ?: return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
-            obj.keys().asSequence().associateWith { obj.getDouble(it) }
+            obj.keys().asSequence().mapNotNull { id ->
+                obj.optDouble(id).takeIf { it in 0.0..MAX_REASONABLE_KM }?.let { id to it }
+            }.toMap()
         }.getOrDefault(emptyMap())
     }
 
-    private fun writeDoubleMap(key: String, values: Map<String, Double>) {
-        val obj = JSONObject()
-        values.forEach { (id, value) -> obj.put(id, value) }
-        prefs.edit().putString(key, obj.toString()).apply()
-    }
-
     companion object {
+        // The home screen, route detail and trip writer use distinct store instances.
+        private val mileageLock = Any()
+        private val mileageVersion = MutableStateFlow(0L)
+        internal val mileageRevision = mileageVersion.asStateFlow()
         private const val PREFS_NAME = "kurierx_v24_features"
         private const val KEY_ORDER_BASELINE = "order_baseline"
         private const val KEY_ROUTE_KM = "route_km"
@@ -378,7 +399,7 @@ class KurierXFeatureStore(context: Context) {
         private const val KEY_TUTORIAL_COMPLETED = "tutorial_completed"
         private const val KEY_GITHUB_RELEASE_API = "github_release_api"
         private const val DEFAULT_GITHUB_RELEASE_API = "https://api.github.com/repos/Z1len/KurierX/releases/latest"
-        private const val MAX_REASONABLE_KM = 5_000.0
+        internal const val MAX_REASONABLE_KM = 5_000.0
         private const val MAX_ODOMETER_KM = 9_999_999.0
     }
 }

@@ -35,7 +35,7 @@ data class Card(val address: String, val bags: Int, val tip: Long? = null, val t
 
 object RouteCheck {
     // A clipped final v and y read as j are common in this narrow cell.
-    private const val LEFT = """z\s*[b6]\s*[yvij](?:\s*[vw](?:a|ajicich)?)?"""
+    private const val LEFT = """z\s*[b6]\s*[yvij](?:\s*[vw](?:a(?:[jli][il]c[il](?:ch)?)?)?)?"""
     private const val RIGHT = """z[a4]k[ae4]ze[kx]"""
     private val label = Regex("""(?<![a-z])$LEFT[.,:·\s-]*$RIGHT(?![a-z])""")
     private val firstWord = Regex("""$LEFT[.,:·-]?""")
@@ -44,18 +44,32 @@ object RouteCheck {
     private val warehouseLabel = Regex("""\bsklad\b""")
     private val temperatureLabel = Regex("""\btep[l1i]ota\b""")
     private val digits = Regex("""[.:–—=|,\s-]*([0-9ilo]{1,3})(?![a-z0-9]|[.,:]\d)""")
+    private const val KM_NUMBER = """\d{1,4}(?:[ \t]*[.,][ \t]*\d{1,2})?"""
+    private const val KM = """(?<![\da-z.,+/–−-])(?<!\d:)($KM_NUMBER)\s*km\b(?!\s*[/²])"""
+    private const val ROUTE = """(?:tras[ay]|tr(?:as)?\.|vzd(?:al(?:enost)?)?\.?|km)"""
+    private val routeLabel = Regex("""(?<![a-z])(?:$LEFT|zb\.)[.,:·\s-]*$ROUTE(?![a-z])""")
+    private val routeWord = Regex("""$ROUTE[:.]?""")
+    private val km = Regex(KM)
+    private val kmNumber = Regex(KM_NUMBER)
+    private val separator = Regex("""[\s:=|·•]*""")
+    private val countAndKm = Regex("""([.:=|\s]*[0-9ilo]{1,3})[\s|·•]+$KM""")
     private fun plain(value: String) = Normalizer.normalize(value.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        .replace(Regex("""\p{Mn}+"""), "").replace('\u00a0',' ')
+        .replace(Regex("""\p{Mn}+"""), "").replace('\u00a0',' ').replace('\u202f',' ')
     private fun count(value: String): Int? {
         val token = digits.find(value)?.takeIf { it.range.first == 0 }?.groupValues?.get(1) ?: return null
         return token.replace('i','1').replace('l','1').replace('o','0').toIntOrNull()?.takeIf { it in 1..999 }
+    }
+
+    private fun countCell(value: String): Int? = when {
+        digits.matches(value) -> count(value)
+        else -> countAndKm.matchEntire(value)?.let { count(it.groupValues[1]) }
     }
 
     fun expected(text: String): Int? {
         val input = plain(text)
         val hits = label.findAll(input).mapNotNull {
             val tail = input.substring(it.range.last + 1).trimStart().substringBefore('\n')
-            if (digits.matches(tail.trimEnd())) count(tail) else null
+            countCell(tail.trimEnd())
         }.toList()
         if (hits.isNotEmpty()) return hits.distinct().singleOrNull()
         return input.lines().zipWithNext().mapNotNull { (above, below) ->
@@ -71,13 +85,27 @@ object RouteCheck {
             right = box.left + width * (match.range.last + 1) / text.length)
     }
 
+    private fun adjacent(left: OcrLine, right: OcrLine): Boolean {
+        val h = maxOf(left.height,right.height)
+        return right.left - left.right in -h/4..2*h && abs(right.centerY-left.centerY) <= h*.7
+    }
+
     /** Never use the next OCR line as the count when coordinates are available.
      * ML Kit may list the number first and the adjacent column many lines later. */
     fun expected(frame: OcrText): Int? {
         if (frame.lines.isEmpty() && frame.elements.isEmpty()) return expected(frame.text)
         val boxes = frame.elements.ifEmpty { frame.lines }.map { it to plain(it.text.trim()) }
+        // An integer immediately before the unit belongs to the distance,
+        // even if ML Kit splits it into a separate word next to the count.
+        val distances = boxes.filter { it.second == "km" }.mapNotNull { (unit,_) ->
+            boxes.filter { (n,s) -> kmNumber.matches(s) && adjacent(n,unit) }
+                .maxByOrNull { it.first.right }?.first
+        }.toSet()
         val candidates = boxes.mapNotNull { (box,t) ->
-            if (!digits.matches(t) || t.none(Char::isDigit)) null else count(t)?.let { box to it }
+            if (box in distances) return@mapNotNull null
+            val n = countCell(t) ?: return@mapNotNull null
+            val hit = digits.find(t) ?: return@mapNotNull null
+            if (hit.value.none(Char::isDigit)) null else part(box,t,hit) to n
         }
         val lines = frame.lines.ifEmpty { frame.elements }.map { it to plain(it.text.trim()) }
         val values = mutableSetOf<Int>()
@@ -98,7 +126,8 @@ object RouteCheck {
         for ((box,t) in lines) {
             val hit = label.find(t) ?: continue
             val rest = t.substring(hit.range.last+1)
-            if (digits.matches(rest) && rest.any(Char::isDigit)) count(rest)?.let { values += it }
+            val inline = countCell(rest)
+            if (inline != null && rest.any(Char::isDigit)) values += inline
             else lineAnchors += part(box,t,hit)
         }
         for (box in anchors.ifEmpty { lineAnchors }) {
@@ -142,11 +171,134 @@ object RouteCheck {
         return values.singleOrNull()
     }
 
-    fun remainingKm(text: String): Int? {
+    private fun kilometers(s: String) = s.filterNot(Char::isWhitespace).replace(',', '.')
+        .toDoubleOrNull()?.takeIf { it in 0.0..5000.0 }
+
+    /** Text-only OCR may list the value before the caption. Only use an adjacent
+     * value, never the first kilometre amount somewhere on the screen. */
+    fun remainingKm(text: String): Double? {
         val t = plain(text)
-        if (!Regex("""zb[yj]va[jli][il]c[il]|zb[yvj]v[.]?\s*trasa""").containsMatchIn(t)) return null
-        return Regex("""(?<![\d.,])(\d{1,4})\s*km\b""").findAll(t)
-            .map { it.groupValues[1].toInt() }.distinct().singleOrNull()
+        val amounts = km.findAll(t).toList()
+        val captions = routeLabel.findAll(t).toList()
+        if (captions.isNotEmpty()) {
+            if (amounts.zipWithNext().any { (a,b) ->
+                separator.matches(t.substring(a.range.last + 1,b.range.first))
+            }) return null
+            return amounts.filter { amount ->
+                captions.any { caption ->
+                    if (amount.range.first > caption.range.last)
+                        separator.matches(t.substring(caption.range.last + 1, amount.range.first))
+                    else amount.range.last < caption.range.first &&
+                        t.substring(0, amount.range.first).substringAfterLast('\n').isBlank() &&
+                        separator.matches(t.substring(amount.range.last + 1, caption.range.first))
+                }
+            }.mapNotNull { kilometers(it.groupValues[1]) }.distinct().singleOrNull()
+        }
+        // Some versions place both values in the orders tile.
+        if (amounts.size != 1) return null
+        return label.findAll(t).mapNotNull {
+            val pair = countAndKm.find(t.substring(it.range.last + 1)) ?: return@mapNotNull null
+            if (pair.range.first == 0 && count(pair.groupValues[1]) != null)
+                kilometers(pair.groupValues[2]) else null
+        }.singleOrNull()
+    }
+
+    /** ML Kit returns dashboard columns in arbitrary order. Use the same cell
+     * as the route heading, even when it wraps or the unit has its own box. */
+    fun remainingKm(frame: OcrText): Double? {
+        if (frame.lines.isEmpty() && frame.elements.isEmpty()) return remainingKm(frame.text)
+        val lines = frame.lines.ifEmpty { frame.elements }.map { it to plain(it.text.trim()) }
+        val words = frame.elements.ifEmpty { frame.lines }.map { it to plain(it.text.trim()) }
+        val anchors = lines.flatMap { (box,t) -> routeLabel.findAll(t).map { part(box,t,it) } }.toMutableList()
+        for ((box,t) in words) {
+            if (!firstWord.matches(t)) continue
+            for ((word,token) in words) {
+                if (!routeWord.matches(token)) continue
+                val h = maxOf(box.height,word.height)
+                if (adjacent(box,word)) anchors += box.copy(right = word.right)
+                else if (abs(box.centerX-word.centerX) <= (box.right-box.left)*.5 &&
+                    word.centerY-box.centerY in 1..2*h) anchors += word
+            }
+        }
+        val values = lines.flatMap { (box,t) ->
+            km.findAll(t).mapNotNull { hit ->
+                // A different caption on the same line wins over a nearby
+                // route heading. Allow a merged temperature/distance row.
+                val prefix = t.substring(0,hit.range.first).trimEnd(' ',':','=','|','·','•')
+                if (prefix.lastOrNull()?.isLetter() == true && !prefix.endsWith("°c") &&
+                    !prefix.endsWith("km") && routeLabel.findAll(prefix).lastOrNull()?.range?.last != prefix.lastIndex)
+                    return@mapNotNull null
+                kilometers(hit.groupValues[1])?.let { part(box,t,hit) to it }
+            }
+        }.toMutableList()
+        // The number and km can end up in separate ML Kit lines.
+        for ((unit,t) in lines) {
+            if (t != "km") continue
+            val number = lines.singleOrNull { (box,s) -> kmNumber.matches(s) && adjacent(box,unit) } ?: continue
+            kilometers(number.second)?.let { values += number.first.copy(right = unit.right) to it }
+        }
+        if (anchors.isNotEmpty()) {
+            return values.filter { (value,_) ->
+                anchors.any { heading ->
+                    val h = maxOf(value.height,heading.height)
+                    val w = heading.right-heading.left
+                    val dy = value.centerY-heading.centerY
+                    adjacent(heading,value) || dy >= .4*h && dy <= 3.25*h &&
+                        abs(value.centerX-heading.centerX) <= w*.45 + h
+                }
+            }.map { it.second }.distinct().singleOrNull()
+        }
+        // Without its own caption the distance has to share the orders cell.
+        val amount = values.singleOrNull() ?: return null
+        val (orders,title) = lines.singleOrNull { label.containsMatchIn(it.second) } ?: return null
+        if (km.containsMatchIn(title)) return remainingKm(title)
+        val value = amount.first
+        val text = plain(value.text.trim())
+        if (!km.matches(text) && !kmNumber.matches(text) && !countAndKm.matches(text)) return null
+        if (expected(title) != null && adjacent(orders,value)) return amount.second
+        return amount.second.takeIf {
+            lines.any { (box,t) ->
+                val h = maxOf(orders.height,box.height)
+                countCell(t) != null && box.centerY-orders.centerY in 1..3*h &&
+                    abs(box.left-orders.centerX) <= (orders.right-orders.left)*.5 + h &&
+                    (countAndKm.matches(t) && box.centerY == value.centerY || adjacent(box,value) ||
+                        value.centerY-box.centerY in 1..2*h && abs(value.centerX-box.centerX) <= h)
+            }
+        }
+    }
+
+    /** The count and distance can become legible in different frames. A crop
+     * is part of the original frame and must never count as a second vote. */
+    internal class DashboardScan {
+        private val votes = ScanVotes()
+        private val distances = ArrayDeque<Double?>()
+        private var previous: Int? = null
+        private var countAt = 0L
+        var orders: Int? = null
+            private set
+        var distance: Double? = null
+            private set
+
+        fun observe(count: Int?, km: Double?, now: Long) {
+            if (count != null && previous != null && count != previous) {
+                distances.clear()
+                orders = null
+                distance = null
+            }
+            if (count != null) previous = count
+            votes.counter(count)?.let {
+                if (orders != it) countAt = now
+                orders = it
+            }
+            distances.addLast(km)
+            if (distances.size > 4) distances.removeFirst()
+            if (km != null || distance !in distances) {
+                distance = km?.takeIf { distances.count { it == km } >= 2 &&
+                    distances.none { it != null && it != km } }
+            }
+        }
+
+        fun ready(now: Long) = orders != null && (distance != null || now - countAt >= 2500L)
     }
 
     fun warehouse(text: String): cz.courierledger.db.Warehouse? {

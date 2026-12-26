@@ -30,7 +30,7 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
     val expected = input.count.toIntOrNull() ?: 0
     val count = input.rows.size
     fun open(edit: Boolean) {
-        input.inList = expected >= count && expected > 0
+        input.inList = expected >= count && expected > 0 && (count > 0 || edit)
         if (edit) input.history = false
         input.editClients = edit && expected == count
         onOpen()
@@ -41,6 +41,7 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
                 Text(when {
                     input.history -> "Сверка заказов"
                     active != null -> "Трасса в пути"
+                    count == 0 -> "План трассы"
                     count == expected -> "Можно выезжать"
                     else -> "Список клиентов"
                 }, Modifier.weight(1f), fontWeight = FontWeight.Bold)
@@ -48,6 +49,9 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
                     else if (active != null) input.selected + 1 else count
                 Text("$progress / ${expected.takeIf { it > 0 } ?: "—"}", color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold)
+            }
+            input.remainingKm?.let {
+                Text("План трассы  ·  ${formatRouteKm(it)} км", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (input.persistenceError) Text("Не удалось сохранить изменения. Не закрывай приложение.",
                 color = MaterialTheme.colorScheme.error)
@@ -58,9 +62,9 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
                     else "Вернуться к незаконченной трассе")
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { open(true) }, enabled = !deleting, modifier = Modifier.weight(1.25f),
+                if (count > 0 || expected > 0) OutlinedButton(onClick = { open(true) }, enabled = !deleting, modifier = Modifier.weight(1.25f),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
-                    Text("Изменить клиентов")
+                    Text(if (count > 0) "Изменить клиентов" else "К списку клиентов")
                 }
                 TextButton(onClick = { discard = true; error = null }, enabled = !deleting,
                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp)) {
@@ -74,8 +78,12 @@ internal fun UnfinishedTripCard(store: TripStore, shiftId: Long, active: TripDra
         title = { Text("Удалить незакрытую трассу?") },
         text = {
             val state = if (active == null) "До выезда" else "В пути"
-            val first = input.rows.firstOrNull()?.address.orEmpty()
-            Text(error ?: "$state · $count заказов\nПервый адрес — $first\n\nЗакрытые трассы и начисления сохранятся.")
+            Text(error ?: buildString {
+                append("$state · $count заказов")
+                input.remainingKm?.let { append("\nКилометраж · ${formatRouteKm(it)} км") }
+                input.rows.firstOrNull()?.let { append("\nПервый адрес — ${it.address}") }
+                append("\n\nЗакрытые трассы и начисления сохранятся.")
+            })
         },
         dismissButton = { TextButton(onClick = { discard = false }, enabled = !deleting) { Text("Назад") } },
         confirmButton = {

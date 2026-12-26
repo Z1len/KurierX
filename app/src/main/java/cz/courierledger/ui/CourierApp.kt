@@ -147,7 +147,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             if (host?.isChangingConfigurations != true) PortalSession.bind(context, "")
         }
     }
-    val hasOrders by remember(input) { derivedStateOf { input.rows.isNotEmpty() } }
+    val hasOrders by remember(input) { derivedStateOf { input.hasPlan } }
     val homeList = key(shiftId, hasOrders) { rememberLazyListState() }
     val routeScroll = key(input.planToken, currentDraft?.startedAt) { rememberRouteScroll() }
     var showTutorial by remember { mutableStateOf(!featureStore.tutorialCompleted) }
@@ -250,7 +250,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
 @Composable
 internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainViewModel, developerUnlocked: Boolean, onBook: ()->Unit, onOpenScanner: () -> Unit, onDeveloperUnlocked: () -> Unit, onCalendar: () -> Unit, onFuel: () -> Unit, input: TripInput, activeTrip: TripDraft?,
                         homeList: LazyListState = rememberLazyListState()) {
-    val openTrip = activeTrip != null || input.rows.isNotEmpty()
+    val openTrip = activeTrip != null || input.hasPlan
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val featureStore = remember { KurierXFeatureStore(context) }
@@ -272,9 +272,22 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
         } else null
     }
 
-    val selectedSummary = selectedRouteId?.let { routeId -> state.routeSummaries.firstOrNull { it.route.id == routeId } }
-    if (selectedSummary != null) {
-        RouteDetailScreen(repo = repo, summary = selectedSummary, developerUnlocked = developerUnlocked, onBack = { selectedRouteId = null }, onDeveloperUnlocked = onDeveloperUnlocked)
+    val today = LocalDate.now()
+    val shownShift = shift ?: state.displayShift?.takeIf { it.date == today.toString() }
+    val closed = remember(shownShift?.id, state.routeSummaries) {
+        closedInShift(shownShift?.id, state.routeSummaries)
+    }
+    var showArchive by remember { mutableStateOf(false) }
+    if (showArchive) {
+        ClosedRoutesScreen(repo, vm, developerUnlocked, onDeveloperUnlocked) { showArchive = false }
+        return
+    }
+    val selected = closed.firstOrNull { it.route.id == selectedRouteId }
+    if (selected != null) {
+        RouteDetailScreen(repo, selected, developerUnlocked, { selectedRouteId = null }, onDeveloperUnlocked,
+            routePicker = if (closed.size < 2) null else ({
+                ClosedRoutePicker(closed, selected.route.id) { selectedRouteId = it }
+            }))
         return
     }
 
@@ -378,34 +391,11 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
             }
         }
 
-        item {
-            ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val current = state.displayShift?.date == LocalDate.now().toString() || shift != null
-                    val rings = if (current) state.completedRings else 0
-                    val planned = if (current) (shift ?: state.displayShift)?.plannedRings ?: 0 else
-                        state.calendar.filter { it.date == LocalDate.now().toString() }.sumOf { it.plannedRings }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Кольца за смену", fontWeight = FontWeight.SemiBold)
-                        Text("$rings / ${planned.takeIf { it > 0 } ?: "—"}", fontWeight = FontWeight.Bold)
-                    }
-                    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        repeat(planned.coerceIn(1,20)) { i ->
-                            Box(Modifier.weight(1f).height(7.dp).background(
-                                if (i < rings) MaterialTheme.colorScheme.primary else Color(0xFF343940), RoundedCornerShape(3.dp)))
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        listOf("Начислено" to formatKc(if (current) state.routeGrossHellers else 0L),
-                            "Заказов" to (if (current) state.factualOrders else 0).toString(),
-                            "Чаевые" to formatKc(if (current) state.tipsHellers else 0L)).forEach { (name, value) ->
-                            Column {
-                                Text(value, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                                Text(name, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
+        item(key = "shift-rings") {
+            val planned = shownShift?.plannedRings ?: state.calendar.filter { it.date == today.toString() }.sumOf { it.plannedRings }
+            ShiftRingsCard(closed, planned) {
+                val last = closed.lastOrNull()
+                if (last == null) showArchive = true else selectedRouteId = last.route.id
             }
         }
         item {
@@ -466,11 +456,6 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
                     }
                 }
             }
-        }
-
-        if (state.activeRoutes.isNotEmpty() && (shift != null || state.displayShift?.date == LocalDate.now().toString())) {
-            item { Text("Закрытые трассы", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-            items(state.routeSummaries, key = { it.route.id }) { summary -> RouteCard(summary, onClick = { selectedRouteId = summary.route.id }) }
         }
 
         items(state.notifications, key = { it.id }) { n ->
@@ -601,308 +586,7 @@ private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openT
 }
 
 @Composable
-private fun RouteCard(summary: RouteUiSummary, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val featureStore = remember { KurierXFeatureStore(context) }
-    val route = summary.route
-    val routeKm = featureStore.routeKm(route.id)
-    val rings = EarningsCalculator.rings(route.routeType)
-    val type = when (route.routeType) { RouteType.OT -> "OT"; RouteType.REGION -> "Region"; RouteType.EXPRESS -> "Express" }
-    Card(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("✓ $type · ${warehouseLabel(route.warehouse)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("$rings колеч${if (rings == 1) "ко" else "ка"} · трасса #${route.id}${routeKm?.let { " · %.1f км".format(it) } ?: ""}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (summary.clients > 0) Text(formatKc(summary.grossHellers), fontWeight = FontWeight.Bold)
-            }
-            if (summary.clients == 0) {
-                Text("Заказы ещё не обработаны · план ${route.reportedOrderCount ?: "?"} заказов", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                Text("${summary.clients} клиентов → ${summary.factualOrders} фактических заказов", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (summary.mergedGroups > 0) Text("🔗 Объединённых групп: ${summary.mergedGroups}", color = MaterialTheme.colorScheme.primary)
-                Text("За заказы ${formatKc(summary.baseHellers)} · Region ${formatSignedKc(summary.regionBonusHellers)} · чаевые ${formatSignedKc(summary.tipsHellers)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun RouteDetailScreen(repo: CourierRepository, summary: RouteUiSummary, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
-    BackHandler(onBack = onBack)
-    val context = LocalContext.current
-    val settings = remember { AppSettings(context) }
-    val featureStore = remember { KurierXFeatureStore(context) }
-    val scope = rememberCoroutineScope()
-    val customers by repo.dao.observeRouteCustomers(summary.route.id).collectAsState(initial = emptyList())
-    val activeGroups by repo.dao.observeActiveMergeGroups(summary.route.id).collectAsState(initial = emptyList())
-    var actionMessage by remember { mutableStateOf<String?>(null) }
-    var editingRow by remember { mutableStateOf<RouteCustomerRow?>(null) }
-    var deletingCustomerRow by remember { mutableStateOf<RouteCustomerRow?>(null) }
-    var showRouteEdit by remember { mutableStateOf(false) }
-    var showRouteDelete by remember { mutableStateOf(false) }
-    val authorize = rememberDeveloperAccess(developerUnlocked, onDeveloperUnlocked, summary.route.id)
-    var showMileageDialog by remember { mutableStateOf(false) }
-    var mileageInput by remember { mutableStateOf(featureStore.routeKm(summary.route.id)?.let { "%.1f".format(Locale.US, it) }.orEmpty()) }
-    var mileageRevision by remember { mutableIntStateOf(0) }
-
-    val repeated = customers.map { it.normalizedAddress }.filter { it.isNotBlank() }.groupingBy { it }.eachCount()
-    val mergedRows = customers.filter { it.mergeGroupId != null }.groupBy { it.mergeGroupId!! }
-    val standalone = customers.filter { it.mergeGroupId == null }
-
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        item {
-            AppBackHeader(
-                title = routeTypeLabel(summary.route.routeType),
-                subtitle = "Трасса #${summary.route.id} · ${warehouseLabel(summary.route.warehouse)}",
-                onBack = onBack
-            )
-        }
-
-        item {
-            ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Фактических заказов: ${summary.factualOrders}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text("Клиентов: ${summary.clients}")
-                    if (summary.mergedGroups > 0) Text("Архивных объединений  ·  ${summary.mergedGroups}")
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("Базовая оплата: ${formatKc(summary.baseHellers)}")
-                    if (summary.regionBonusHellers != 0L) Text("Region: ${formatSignedKc(summary.regionBonusHellers)}")
-                    Text("Чаевые: ${formatSignedKc(summary.tipsHellers)}")
-                    Text("Всего: ${formatKc(summary.grossHellers)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { showRouteEdit = true }, modifier = Modifier.weight(1f)) { Text("Изменить трассу") }
-                        OutlinedButton(onClick = { authorize("Удаление трассы") { showRouteDelete = true } }, modifier = Modifier.weight(1f), colors = if(developerUnlocked) ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.error) else ButtonDefaults.outlinedButtonColors(contentColor=MaterialTheme.colorScheme.onSurfaceVariant)) { Text("Удалить") }
-                    }
-                }
-            }
-        }
-
-        if (activeGroups.isNotEmpty()) {
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Объединения", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                    TextButton(onClick = {
-                        scope.launch {
-                            runCatching { repo.splitAllMergeGroups(summary.route.id) }
-                                .onSuccess { actionMessage = "Все объединения разделены. Сумма пересчитана." }
-                                .onFailure { actionMessage = it.message ?: "Не удалось разделить объединения" }
-                        }
-                    }) { Text("Разделить все") }
-                }
-            }
-        }
-
-        activeGroups.forEach { group ->
-            val members = mergedRows[group.id].orEmpty()
-            if (members.isNotEmpty()) {
-                item(key = "merge-${group.id}") {
-                    ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("🔗 ${members.size} клиента → 1 заказ", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                            Text(group.reason, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(members.first().displayAddress, fontWeight = FontWeight.Medium)
-                            members.forEach { row ->
-                                CustomerLine(
-                                    row,
-                                    onAddress = { MapLauncher.openAddress(context, row.displayAddress, settings.mapProvider) },
-                                    onEdit = { editingRow = row },
-                                    onDelete = { authorize("Удаление клиента") { deletingCustomerRow = row } },
-                                    deleteEnabled = developerUnlocked
-                                )
-                            }
-                            OutlinedButton(
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    scope.launch {
-                                        runCatching { repo.splitMergeGroup(group.id) }
-                                            .onSuccess { actionMessage = "Объединение разделено. Перерасчёт выполнен." }
-                                            .onFailure { actionMessage = it.message ?: "Не удалось разделить объединение" }
-                                    }
-                                }
-                            ) { Text("Разделить") }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (standalone.isNotEmpty()) {
-            item {
-            val km = remember(mileageRevision, summary.route.id) { featureStore.routeKm(summary.route.id) }
-            ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Километраж трассы", fontWeight = FontWeight.SemiBold)
-                    Text(km?.let { "%.1f км".format(it) } ?: "Не указан", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedButton(
-                        onClick = {
-                            val edit = {
-                                mileageInput = km?.let { "%.1f".format(Locale.US, it) }.orEmpty()
-                                showMileageDialog = true
-                            }
-                            if (km == null) edit() else authorize("Изменение километража", edit)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text(if (km == null) "Добавить км" else "Изменить км") }
-                }
-            }
-        }
-        item { Text("Клиенты", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-            items(standalone, key = { "order-${it.orderId}" }) { row ->
-                ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                    if ((repeated[row.normalizedAddress] ?: 0) > 1)
-                        Text("Один адрес · отдельная ставка", Modifier.padding(start = 14.dp, top = 10.dp), color = Color(0xFF92C2FF))
-                    CustomerLine(
-                        row,
-                        modifier = Modifier.padding(14.dp),
-                        onAddress = { MapLauncher.openAddress(context, row.displayAddress, settings.mapProvider) },
-                        onEdit = { editingRow = row },
-                        onDelete = { authorize("Удаление клиента") { deletingCustomerRow = row } },
-                        deleteEnabled = developerUnlocked
-                    )
-                }
-            }
-        }
-
-        actionMessage?.let { message ->
-            item {
-                Text(
-                    message,
-                    color = if (message.startsWith("Не")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-
-
-    editingRow?.let { row ->
-        EditCustomerDialog(
-            row = row,
-            onDismiss = { editingRow = null },
-            repo = repo,
-            onSaved = {
-                actionMessage = "✓ Изменения сохранены."
-                editingRow = null
-            }
-        )
-    }
-
-
-    deletingCustomerRow?.let { row ->
-        AlertDialog(
-            onDismissRequest = { deletingCustomerRow = null },
-            title = { Text("Удалить клиента?") },
-            text = { Text("Заказ клиента попадёт в корзину и перестанет влиять на трассу, статистику и расчёты до восстановления.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        scope.launch {
-                            runCatching { repo.deleteCustomerOrder(row.orderId) }
-                                .onSuccess {
-                                    deletingCustomerRow = null
-                                    actionMessage = "Клиент отправлен в корзину. Трасса пересчитана."
-                                }
-                                .onFailure { actionMessage = "Не удалось удалить клиента: ${it.message}" }
-                        }
-                    }
-                ) { Text("В корзину") }
-            },
-            dismissButton = { TextButton(onClick = { deletingCustomerRow = null }) { Text("Отмена") } }
-        )
-    }
-
-    if (showMileageDialog) {
-        MileageInputDialog(
-            title = "Километраж трассы #${summary.route.id}",
-            value = mileageInput,
-            onValue = { mileageInput = it },
-            onDismiss = { showMileageDialog = false },
-            onSave = { km ->
-                featureStore.setRouteKm(summary.route.id, km)
-                mileageRevision++
-                actionMessage = "✓ Километраж сохранён: %.1f км".format(km)
-                showMileageDialog = false
-            }
-        )
-    }
-
-    if (showRouteEdit) {
-        EditRouteDialog(
-            route = summary.route,
-            onDismiss = { showRouteEdit = false },
-            onSave = { type, wh, orders, externalId ->
-                scope.launch {
-                    runCatching { repo.updateRouteDetails(summary.route.id, type, wh, orders, externalId) }
-                        .onSuccess { actionMessage = "✓ Трасса изменена. Колечки и деньги пересчитаны."; showRouteEdit = false }
-                        .onFailure { actionMessage = "Не удалось изменить трассу: ${it.message}" }
-                }
-            }
-        )
-    }
-
-    if (showRouteDelete) {
-        AlertDialog(
-            onDismissRequest = { showRouteDelete = false },
-            title = { Text("Удалить трассу?") },
-            text = { Text("Трасса попадёт в корзину. Связанные данные не уничтожаются безвозвратно.") },
-            confirmButton = {
-                Button(
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        scope.launch {
-                            runCatching { repo.deleteRoute(summary.route.id) }
-                                .onSuccess { showRouteDelete = false; onBack() }
-                                .onFailure { actionMessage = "Не удалось удалить трассу: ${it.message}" }
-                        }
-                    }
-                ) { Text("В корзину") }
-            },
-            dismissButton = { TextButton(onClick = { showRouteDelete = false }) { Text("Отмена") } }
-        )
-    }
-}
-
-@Composable
-private fun CustomerLine(
-    row: RouteCustomerRow,
-    modifier: Modifier = Modifier,
-    onAddress: () -> Unit,
-    onEdit: (() -> Unit)? = null,
-    onDelete: (() -> Unit)? = null,
-    deleteEnabled: Boolean = true
-) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val name = listOf(row.firstName, row.lastName).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "Без имени" }
-            Text(name, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            if (onEdit != null) TextButton(onClick = onEdit) { Text("Изменить") }
-            if (onDelete != null) {
-                TextButton(
-                    onClick = onDelete,
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = if (deleteEnabled) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                ) { Text("Удалить") }
-            }
-        }
-        Text(
-            row.displayAddress,
-            modifier = Modifier.fillMaxWidth().clickable(onClick = onAddress),
-            color = MaterialTheme.colorScheme.primary
-        )
-        Text("Пакеты ${bagLabel(row.packages)} · чаевые ${formatKc(row.tipHellers)}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-@Composable
-private fun EditCustomerDialog(
+internal fun EditCustomerDialog(
     row: RouteCustomerRow,
     onDismiss: () -> Unit,
     repo: CourierRepository,
@@ -985,7 +669,7 @@ private fun EditCustomerDialog(
     )
 }
 
-private fun formatKc(hellers: Long): String = if (hellers % 100L == 0L) "${hellers / 100} Kč" else "%.2f Kč".format(hellers / 100.0)
+internal fun formatKc(hellers: Long): String = if (hellers % 100L == 0L) "${hellers / 100} Kč" else "%.2f Kč".format(hellers / 100.0)
 private fun formatSignedKc(hellers: Long): String = if (hellers == 0L) "0 Kč" else (if (hellers > 0) "+" else "") + formatKc(hellers)
 private fun hellersToInputKc(hellers: Long): String = if (hellers % 100L == 0L) (hellers / 100L).toString() else "%.2f".format(java.util.Locale.US, hellers / 100.0)
 private fun inputKcToHellers(value: String): Long = value.trim().replace(',', '.').toBigDecimalOrNull()?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.longValueExact() ?: 0L
@@ -1534,7 +1218,7 @@ internal fun MonthYearPickerDialog(initial: YearMonth, onDismiss: () -> Unit, on
     }, confirmButton = {}, dismissButton = { TextButton(onClick=onDismiss){Text("Закрыть")} })
 }
 
-private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
+private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLOSED_ROUTES, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
 internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit,
@@ -1559,6 +1243,8 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
             profile?.let { it.firstName+" "+it.lastName }.orEmpty(),licenseManager) { page=MorePage.MENU }
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> if (owner) OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
+        MorePage.CLOSED_ROUTES -> ClosedRoutesScreen(repo, viewModel(factory = MainViewModel.Factory(repo)),
+            developerUnlocked, { onDeveloperUnlocked(true) }) { page = MorePage.MENU }
         MorePage.SHIFTS -> ShiftsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
         MorePage.ADDRESSES -> cz.courierledger.addresses.AddressBookScreen { page = MorePage.MENU }
         MorePage.CLIENTS -> ClientsScreen(repo, developerUnlocked, onBack = { page = MorePage.MENU }, onDeveloperUnlocked = { onDeveloperUnlocked(true) })
@@ -1586,6 +1272,7 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
                 onClients = { page = MorePage.CLIENTS },
                 onAddressBook = { page = MorePage.ADDRESSES },
                 onShifts = { page = MorePage.SHIFTS },
+                onClosedRoutes = { page = MorePage.CLOSED_ROUTES },
                 onBonuses = { page = MorePage.BONUSES },
                 onPenalties = { page = MorePage.PENALTIES },
                 onDaily = { page = MorePage.DAILY },
@@ -2327,7 +2014,7 @@ private fun formatClock(value: Long?): String = value?.let { Instant.ofEpochMill
 private fun formatDate(value: String): String = runCatching { java.time.LocalDate.parse(value).format(DateTimeFormatter.ofPattern("dd.MM.yyyy")) }.getOrDefault(value)
 private fun shiftStatusLabel(status: ShiftStatus): String = when (status) { ShiftStatus.PLANNED -> "Запланирована"; ShiftStatus.ACTIVE -> "Активна"; ShiftStatus.COMPLETE -> "Выполнена"; ShiftStatus.PARTIAL -> "Частично выполнена" }
 @Composable private fun shiftStatusColor(status: ShiftStatus) = when (status) { ShiftStatus.COMPLETE -> MaterialTheme.colorScheme.primary; ShiftStatus.PARTIAL -> MaterialTheme.colorScheme.tertiary; ShiftStatus.ACTIVE -> MaterialTheme.colorScheme.secondary; ShiftStatus.PLANNED -> MaterialTheme.colorScheme.onSurfaceVariant }
-private fun routeTypeLabel(type: RouteType): String = when (type) { RouteType.OT -> "OT"; RouteType.REGION -> "Region"; RouteType.EXPRESS -> "Express" }
+internal fun routeTypeLabel(type: RouteType): String = when (type) { RouteType.OT -> "OT"; RouteType.REGION -> "Region"; RouteType.EXPRESS -> "Express" }
 
 @Composable
 private fun ClientsScreen(repo: CourierRepository, developerUnlocked: Boolean, onBack: () -> Unit, onDeveloperUnlocked: () -> Unit) {
@@ -2830,7 +2517,7 @@ private fun SettingsScreen(repo: CourierRepository, onBack: () -> Unit) {
 }
 
 @Composable
-private fun EditRouteDialog(
+internal fun EditRouteDialog(
     route: RouteEntity,
     onDismiss: () -> Unit,
     onSave: (RouteType, Warehouse, Int?, String?) -> Unit
@@ -2922,20 +2609,32 @@ private fun normalizeFinanceDate(raw: String?): String? {
 }
 
 @Composable
-private fun MileageInputDialog(
+internal fun MileageInputDialog(
     title: String,
     value: String,
     onValue: (String) -> Unit,
     onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
+    onSave: (Double) -> Unit,
+    onClear: (() -> Unit)? = null
 ) {
-    val parsed = value.replace(',', '.').toDoubleOrNull()
+    val parsed = value.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.0..KurierXFeatureStore.MAX_REASONABLE_KM }
+    val invalid = value.isNotBlank() && parsed == null
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
-        text = { OutlinedTextField(value, { onValue(it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }.take(8)) }, label = { Text("Километраж трассы") }, suffix = { Text("км") }, singleLine = true) },
-        confirmButton = { Button(enabled = parsed != null && parsed >= 0, onClick = { onSave(parsed!!) }) { Text("Сохранить") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+        text = {
+            OutlinedTextField(value, { onValue(it.filter { ch -> ch.isDigit() || ch == ',' || ch == '.' }.take(8)) },
+                label = { Text("Километраж трассы") }, suffix = { Text("км") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = invalid,
+                supportingText = { if (invalid) Text("Введи число от 0 до 5 000 км") })
+        },
+        confirmButton = { Button(enabled = parsed != null, onClick = { parsed?.let(onSave) }) { Text("Сохранить") } },
+        dismissButton = {
+            Row {
+                if (onClear != null) TextButton(onClick = onClear) { Text("Очистить") }
+                TextButton(onClick = onDismiss) { Text("Отмена") }
+            }
+        }
     )
 }
 
@@ -2947,7 +2646,7 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
     val routes by repo.dao.observeAllRoutes().collectAsState(initial = emptyList())
     var selected by remember { mutableStateOf<RouteEntity?>(null) }
     var input by remember { mutableStateOf("") }
-    var revision by remember { mutableIntStateOf(0) }
+    val revision by KurierXFeatureStore.mileageRevision.collectAsState()
 
     LazyColumn(
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
@@ -2962,14 +2661,14 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("${routeTypeLabel(route.routeType)} · #${route.id}", fontWeight = FontWeight.SemiBold)
-                        Text(km?.let { "%.1f км".format(it) } ?: "не указан", color = if (km == null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                        Text(km?.let { "${formatRouteKm(it)} км" } ?: "не указан", color = if (km == null) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
                     }
                     Text("${formatDate(route.routeDate)} · ${warehouseLabel(route.warehouse)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedButton(
                         onClick = {
                             val edit = {
                                 selected = route
-                                input = km?.let { "%.1f".format(Locale.US, it) }.orEmpty()
+                                input = km?.let { formatRouteKm(it) }.orEmpty()
                             }
                             if (km == null) edit() else authorize("Изменение километража", edit)
                         },
@@ -2986,7 +2685,7 @@ private fun MileageRoutesScreen(repo: CourierRepository, developerUnlocked: Bool
             value = input,
             onValue = { input = it },
             onDismiss = { selected = null },
-            onSave = { km -> store.setRouteKm(route.id, km); revision++; selected = null }
+            onSave = { km -> store.setRouteKm(route.id, km); selected = null }
         )
     }
 }
