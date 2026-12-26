@@ -7,7 +7,7 @@ import cz.courierledger.trips.LocatedCard
 internal object CardRecovery {
     internal data class Region(val top: Int, val bottom: Int, val index: Int)
     private val clock = Regex("""\b\d\d?:\d\d\s*[-–—]\s*\d\d?:\d\d\b""")
-    private val addressNumber = Regex("""\p{L}.*\s+\d{1,5}(?:/\d{1,5})?\p{L}?\s*,""")
+    val addressNumber = Regex("""\p{L}.*\s+\d{1,5}(?:/\d{1,5})?\p{L}?\s*,""")
     private val bags = Regex("""(?iu)ta[sš]k|[ACF]\s*\(""")
     private val tips = Regex("""(?iu)d[yý][sš]|\d[.,]\d\d\s*(?:K[cč]|CZK)""")
 

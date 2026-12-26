@@ -229,7 +229,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     }
 
     private fun verifySpelling(bitmap:Bitmap,raw:OcrText):OcrText {
-        val addresses=raw.lines.filter{addressNumber.containsMatchIn(it.text) && it.text.contains(',')}
+        val addresses=raw.lines.filter{CardRecovery.addressNumber.containsMatchIn(it.text)}
         val windows=raw.lines.map { it.text }.filter { clock.matches(it) }
         var budget=3
         val corrected=raw.lines.map { line ->
