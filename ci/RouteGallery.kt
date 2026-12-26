@@ -24,11 +24,21 @@ import java.io.File
 import androidx.room.Room
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cz.courierledger.db.AppDatabase
+import cz.courierledger.db.AdvanceEntity
+import cz.courierledger.db.DataSource
+import cz.courierledger.db.FinancialEntryEntity
+import cz.courierledger.db.FinancialType
+import cz.courierledger.db.RouteEntity
+import cz.courierledger.db.RouteTotals
 import cz.courierledger.db.RouteType
 import cz.courierledger.db.ShiftEntity
 import cz.courierledger.db.ShiftStatus
 import cz.courierledger.db.TripDraft
+import cz.courierledger.domain.ReportSnapshot
+import cz.courierledger.domain.buildHistory
 import cz.courierledger.security.PinManager
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -40,6 +50,42 @@ import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
  * This activity is copied into the debug source set only in the isolated gallery job.
  */
 class RouteGallery : ComponentActivity() {
+    // Reproduce the comparison mock-up through the shipping rate calculator.
+    // The last four November days should not count toward December's 26-day comparison.
+    private fun reportFixture(): ReportSnapshot {
+        val shifts = mutableListOf<ShiftEntity>()
+        val rows = mutableListOf<RouteTotals>()
+        fun month(month: Int, counts: List<Int>, tips: List<Int>, regions: Set<Int>, hours: List<Int>) {
+            counts.forEachIndexed { index, count ->
+                if (count == 0) return@forEachIndexed
+                val date = LocalDate.of(2026, month, index + 1)
+                val id = date.toEpochDay()
+                val start = date.atTime(7, 0).atZone(ZoneId.of("Europe/Prague")).toInstant().toEpochMilli()
+                val end = start + hours[index] * 3_600_000L
+                val region = index + 1 in regions
+                shifts += ShiftEntity(id, date.toString(), if (region) 2 else 1, start, end, ShiftStatus.COMPLETE)
+                val route = RouteEntity(id, id, date.toString(), if (region) RouteType.REGION else RouteType.OT,
+                    Warehouse.LIBOC, startedAt = start, finishedAt = end, confirmed = true)
+                rows += RouteTotals(route, count, count, 0, tips[index] * 100L)
+            }
+        }
+        val orders = listOf(32,29,0,33,38,34,27,36,0,32,29,35,39,31,34,0,36,33,42,37,29,33,0,0,38,40)
+        val tips = listOf(324,278,0,441,537,320,201,382,0,302,215,412,607,370,454,0,279,397,640,302,218,347,0,0,568,480)
+        val regions = setOf(1,5,6,8,12,13,14,17,19,22,25,26)
+        val hours = listOf(11,10,0,11,12,11,9,12,0,10,10,11,13,11,12,0,11,11,13,12,10,11,0,0,12,12)
+        month(12, orders, tips, regions, hours)
+        month(11, listOf(30,0,27,23,29,30,35,0,27,25,0,26,29,34,31,0,25,31,31,0,35,31,23,31,0,31,21,26,0,24),
+            listOf(300,0,310,320,280,320,320,0,300,300,0,300,280,270,320,0,300,300,280,0,410,410,300,310,0,280,320,280,0,390),
+            setOf(1,4,5,10,12,17,19,23,26), (1..30).map { if (it in setOf(7,14,15,18,21,22,26)) 11 else 10 })
+        month(10, orders.map { it * 3 / 4 }, tips, regions, hours)
+        val money = listOf(
+            FinancialEntryEntity(1L, FinancialType.BONUS, 150_000L, "2026-12-10", "", DataSource.MANUAL),
+            FinancialEntryEntity(2L, FinancialType.PENALTY, 35_000L, "2026-12-15", "", DataSource.MANUAL)
+        )
+        return ReportSnapshot(buildHistory(shifts.sortedByDescending { it.date }, rows, emptyList()),
+            emptyList(), emptyList(), money, listOf(AdvanceEntity(1L, 500_000L, "2026-12-05")), emptyList())
+    }
+
     private suspend fun cameraFixture(): String {
         val b = Bitmap.createBitmap(950,1420,Bitmap.Config.ARGB_8888)
         val canvas = Canvas(b)
@@ -411,6 +457,20 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent.getBooleanExtra("reports", false)) {
+            val report = reportFixture()
+            val today = LocalDate.of(2026, 12, 26)
+            setContent {
+                MaterialTheme(colorScheme = AppDarkColors) {
+                    Scaffold(bottomBar = { KurierNavigation(Tab.STATS) {} }) { pad ->
+                        Box(Modifier.fillMaxSize().padding(pad)) {
+                            ReportsDashboard(report, today)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("moreScroll",false)) {
             val asOwner = intent.getBooleanExtra("previewOwner", false)
             val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()

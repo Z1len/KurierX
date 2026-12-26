@@ -80,8 +80,6 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.DayOfWeek
-import java.time.temporal.TemporalAdjusters
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -1385,173 +1383,19 @@ private fun sha256Calendar(file: File): String {
 }
 
 
-private enum class StatsPeriod(val label: String) { TODAY("День"), WEEK("Неделя"), MONTH("Месяц"), CUSTOM("Период"), ALL("Всё время") }
-private enum class StatsInsight(val label:String) {
-    TOP_EARNING("Самый большой заработок"), LOW_EARNING("Самый маленький заработок"),
-    LONG_SHIFT("Самая длинная смена"), SHORT_SHIFT("Самая короткая смена"),
-    TOP_ORDERS("Больше всего заказов"), LOW_ORDERS("Меньше всего заказов"),
-    TOP_TIP_CUSTOMER("Самые большие чаевые · клиент"), TOP_TIP_DAY("Больше всего чаевых · день"), TOP_TIP_MONTH("Больше всего чаевых · месяц")
-}
-
 @Composable
 private fun StatsScreen(vm: MainViewModel) {
     val reports by vm.reports.collectAsState()
-    var period by remember { mutableStateOf(StatsPeriod.MONTH) }
-    var customFrom by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
-    var customTo by remember { mutableStateOf(LocalDate.now()) }
-    var showRangePicker by remember { mutableStateOf(false) }
-    var insight by remember { mutableStateOf(StatsInsight.TOP_EARNING) }
-    var insightExpanded by remember { mutableStateOf(false) }
-    val snapshots = reports.data?.snapshots.orEmpty()
-    val comparison = reports.data?.comparison
-    val error = reports.error
-    val today = reports.today
-    val range = when (period) {
-        StatsPeriod.TODAY -> today to today
-        StatsPeriod.WEEK -> today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).let { it to it.plusDays(6) }
-        StatsPeriod.MONTH -> YearMonth.from(today).let { it.atDay(1) to it.atEndOfMonth() }
-        StatsPeriod.CUSTOM -> customFrom to customTo
-        StatsPeriod.ALL -> null to null
-    }
-
-    val report = remember(reports, range) { reports.period(range.first, range.second) }
-    val stats = report?.statistics
-    val periodMoney = report?.money
-    val analytics = report?.analytics
-
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 18.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        item {
-            Text("Статистика", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
-            Text("Удалённые трассы полностью исключаются из расчётов до восстановления из корзины.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        item {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatsPeriod.entries.forEach { item ->
-                    FilterChip(
-                        selected = period == item,
-                        onClick = { if (item == StatsPeriod.CUSTOM) showRangePicker = true else period = item },
-                        label = { Text(item.label, maxLines = 1) }
-                    )
-                }
-            }
-        }
-        if (period == StatsPeriod.CUSTOM) {
-            item {
-                FilledTonalButton(onClick = { showRangePicker = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("${formatDate(customFrom.toString())} — ${formatDate(customTo.toString())}")
-                }
-            }
-        }
-        if (report == null && error == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-        stats?.let { s ->
-            item {
-                ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Text("${s.factualOrders} заказов", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                        Text("${s.rings} колечек · ${s.shifts} смен · ${formatDuration(s.workedMillis)}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        HorizontalDivider()
-                        Text("OT ${s.ot} · Region ${s.region} · Express ${s.express}")
-                        Text("Базовая оплата ${formatKc(s.baseHellers)}")
-                        Text("Region ${formatSignedKc(s.regionBonusHellers)} · чаевые ${formatSignedKc(s.tipsHellers)}")
-                        Text("По трассам ${formatKc(s.grossHellers)}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-            item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) { StatMetric("Kč / заказ", formatKc(s.kcPerOrderHellers), Modifier.weight(1f)); StatMetric("Kč / час", formatKc(s.kcPerHourHellers), Modifier.weight(1f)) } }
-            item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) { StatMetric("Заказов / час", "%.2f".format(s.ordersPerHour), Modifier.weight(1f)); StatMetric("Колечек / час", "%.2f".format(s.ringsPerHour), Modifier.weight(1f)) } }
-            item { Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) { StatMetric("Чаевые / клиент", formatKc(s.avgTipPerClientHellers), Modifier.weight(1f)); StatMetric("Чаевые / заказ", formatKc(s.avgTipPerOrderHellers), Modifier.weight(1f)) } }
-        }
-        periodMoney?.let { money ->
-            item {
-                ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Финансы за выбранный период", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        Text("Трассы ${formatKc(money.routeGross.hellers)}")
-                        Text("Бонусы / компенсации ${formatSignedKc(money.bonuses.hellers)}")
-                        Text("Штрафы −${formatKc(money.penalties.hellers)}")
-                        HorizontalDivider()
-                        Text("Начислено: ${formatKc(money.accrued.hellers)}", fontWeight = FontWeight.SemiBold)
-                        Text("Чистый заработок: ${formatKc(money.net.hellers)}", fontWeight = FontWeight.SemiBold)
-                        Text("Авансы: −${formatKc(money.advances.hellers)}")
-                        Text("Осталось получить: ${formatKc(money.expectedPayout.hellers)}", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-            }
-        }
-        item {
-            ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)) {
-                Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                    Text("Фильтрация и рекорды",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
-                    Box {
-                        OutlinedButton(onClick={insightExpanded=true},modifier=Modifier.fillMaxWidth()){Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text(insight.label);Text("⌄")}}
-                        DropdownMenu(expanded=insightExpanded,onDismissRequest={insightExpanded=false}, containerColor = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(18.dp)) {
-                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                StatsInsight.entries.forEach { option ->
-                                    val selected = insight == option
-                                    Surface(
-                                        modifier = Modifier.fillMaxWidth().clickable { insight=option; insightExpanded=false },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha=.14f) else MaterialTheme.colorScheme.surface,
-                                        border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary.copy(alpha=.65f) else MaterialTheme.colorScheme.outline.copy(alpha=.35f))
-                                    ) {
-                                        Text(option.label, Modifier.padding(horizontal=14.dp, vertical=11.dp), fontWeight = if(selected) FontWeight.SemiBold else FontWeight.Normal)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    analytics?.let { a ->
-                        val text=when(insight) {
-                            StatsInsight.TOP_EARNING -> a.topDay?.let{"${formatDate(it.shift.date)} · ${formatKc(it.grossHellers)}"}?:"Нет данных"
-                            StatsInsight.LOW_EARNING -> a.bottomDay?.let{"${formatDate(it.shift.date)} · ${formatKc(it.grossHellers)}"}?:"Нет данных"
-                            StatsInsight.LONG_SHIFT -> a.longestShift?.let{"${formatDate(it.shift.date)} · ${formatDuration(it.workedMillis)}"}?:"Нет данных"
-                            StatsInsight.SHORT_SHIFT -> a.shortestShift?.let{"${formatDate(it.shift.date)} · ${formatDuration(it.workedMillis)}"}?:"Нет данных"
-                            StatsInsight.TOP_ORDERS -> a.mostOrdersDay?.let{"${formatDate(it.shift.date)} · ${it.factualOrders} заказов"}?:"Нет данных"
-                            StatsInsight.LOW_ORDERS -> a.leastOrdersDay?.let{"${formatDate(it.shift.date)} · ${it.factualOrders} заказов"}?:"Нет данных"
-                            StatsInsight.TOP_TIP_CUSTOMER -> a.topTipCustomerName?.let{"$it · ${formatKc(a.topTipCustomerHellers)}"}?:"Нет данных"
-                            StatsInsight.TOP_TIP_DAY -> a.topTipDay?.let{"${formatDate(it)} · ${formatKc(a.topTipDayHellers)}"}?:"Нет данных"
-                            StatsInsight.TOP_TIP_MONTH -> a.topTipMonth?.let{"$it · ${formatKc(a.topTipMonthHellers)}"}?:"Нет данных"
-                        }
-                        Text(text,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.primary)
-                        Text("Рейтинг считается только внутри выбранного выше периода.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        item { Text("Накопительная статистика курьера", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold) }
-        comparison?.let { c ->
-            item {
-                ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val current = c.current
-                        Text("Последний снимок: ${current?.cumulativeOrders ?: "—"} заказов" + (current?.cumulativeTipsHellers?.let { " · ${formatKc(it)} чаевых" } ?: ""), fontWeight = FontWeight.SemiBold)
-                        if (c.cumulativeDelta != null && c.routeOrdersBetween != null) {
-                            Text("Заказы: +${c.cumulativeDelta} · по трассам: ${c.routeOrdersBetween}")
-                            Text(if (c.matches == true) "✓ Заказы совпадают" else "▲ Заказы: разница ${c.cumulativeDelta - c.routeOrdersBetween}", color = if (c.matches == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
-                            if (c.cumulativeTipsDeltaHellers != null && c.routeTipsBetweenHellers != null) {
-                                Text("Чаевые: ${formatSignedKc(c.cumulativeTipsDeltaHellers)} · по клиентам: ${formatKc(c.routeTipsBetweenHellers)}")
-                                Text(if (c.tipsMatch == true) "✓ Чаевые совпадают" else "▲ Чаевые: разница ${formatSignedKc(c.cumulativeTipsDeltaHellers - c.routeTipsBetweenHellers)}", color = if (c.tipsMatch == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary, fontWeight = FontWeight.Bold)
-                            }
-                        } else Text("Нужны минимум два снимка для сравнения.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-        if (snapshots.isNotEmpty()) items(snapshots.take(10), key = { it.id }) { snapshot -> Card(Modifier.fillMaxWidth()) { Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) { Text(formatSnapshotTime(snapshot.capturedAt)); Text("${snapshot.cumulativeOrders} заказов", fontWeight = FontWeight.SemiBold) } } }
-        error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
-    }
-
-    if (showRangePicker) {
-        StatisticsRangeDialog(customFrom, customTo, onDismiss = { showRangePicker = false }, onApply = { from, to -> customFrom = from; customTo = to; period = StatsPeriod.CUSTOM; showRangePicker = false })
+    val snapshot = reports.data
+    when {
+        snapshot != null -> ReportsDashboard(snapshot, reports.today, reports)
+        reports.error != null -> Text(reports.error ?: "", Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error)
+        else -> LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
 @Composable
-private fun StatisticsRangeDialog(initialFrom: LocalDate, initialTo: LocalDate, onDismiss: () -> Unit, onApply: (LocalDate, LocalDate) -> Unit) {
+internal fun StatisticsRangeDialog(initialFrom: LocalDate, initialTo: LocalDate, onDismiss: () -> Unit, onApply: (LocalDate, LocalDate) -> Unit, singleDay: Boolean = false) {
     var from by remember { mutableStateOf(initialFrom) }
     var to by remember { mutableStateOf(initialTo) }
     var month by remember { mutableStateOf(YearMonth.from(initialFrom)) }
@@ -1559,10 +1403,10 @@ private fun StatisticsRangeDialog(initialFrom: LocalDate, initialTo: LocalDate, 
     var showMonthYear by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Выбрать период") },
+        title = { Text(if (singleDay) "Выбрать день" else "Выбрать период") },
         text = {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!singleDay) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = selectingStart, onClick = { selectingStart = true }, label = { Text("С ${formatDate(from.toString())}") }, modifier = Modifier.weight(1f))
                     FilterChip(selected = !selectingStart, onClick = { selectingStart = false }, label = { Text("По ${formatDate(to.toString())}") }, modifier = Modifier.weight(1f))
                 }
@@ -1572,7 +1416,8 @@ private fun StatisticsRangeDialog(initialFrom: LocalDate, initialTo: LocalDate, 
                     IconButton(onClick = { month = month.plusMonths(1) }) { Text("›", style = MaterialTheme.typography.headlineSmall) }
                 }
                 RangeMonthGrid(month, from, to) { date ->
-                    if (selectingStart) { from = date; if (to.isBefore(date)) to = date; selectingStart = false }
+                    if (singleDay) { from = date; to = date }
+                    else if (selectingStart) { from = date; if (to.isBefore(date)) to = date; selectingStart = false }
                     else { to = date; if (from.isAfter(date)) from = date }
                 }
             }
@@ -1605,21 +1450,15 @@ private fun RangeMonthGrid(month: YearMonth, from: LocalDate, to: LocalDate, onP
 }
 
 @Composable
-private fun MonthYearPickerDialog(initial: YearMonth, onDismiss: () -> Unit, onPick: (YearMonth) -> Unit) {
+internal fun MonthYearPickerDialog(initial: YearMonth, onDismiss: () -> Unit, onPick: (YearMonth) -> Unit, latest: YearMonth? = null) {
     var year by remember { mutableStateOf(initial.year) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Месяц и год") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { IconButton(onClick={year--}){Text("‹")}; Text(year.toString(), style=MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold); IconButton(onClick={year++}){Text("›")} }
-            (1..12).chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { m -> val ym=YearMonth.of(year,m); FilterChip(selected=ym==initial,onClick={onPick(ym)},label={Text(ym.month.getDisplayName(TextStyle.SHORT_STANDALONE, Locale("ru")))},modifier=Modifier.weight(1f)) } } }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) { IconButton(onClick={year--}){Text("‹")}; Text(year.toString(), style=MaterialTheme.typography.titleLarge, fontWeight=FontWeight.Bold); IconButton(enabled = latest == null || year < latest.year, onClick={year++}){Text("›")} }
+            (1..12).chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { m -> val ym=YearMonth.of(year,m); FilterChip(selected=ym==initial,enabled=latest==null || ym<=latest,onClick={onPick(ym)},label={Text(ym.month.getDisplayName(TextStyle.SHORT_STANDALONE, Locale("ru")))},modifier=Modifier.weight(1f)) } } }
         }
     }, confirmButton = {}, dismissButton = { TextButton(onClick=onDismiss){Text("Закрыть")} })
 }
-
-@Composable
-private fun StatMetric(label: String, value: String, modifier: Modifier = Modifier) {
-    ElevatedCard(modifier, shape = RoundedCornerShape(18.dp)) { Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) { Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } }
-}
-
 
 private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
@@ -2962,7 +2801,6 @@ private fun financialTypeAccusative(type: FinancialType): String = when (type) {
     FinancialType.PENALTY -> "штраф"
 }
 
-private fun formatSnapshotTime(value: Long): String = Instant.ofEpochMilli(value).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
 
 internal fun warehouseLabel(warehouse: Warehouse) = when (warehouse) {
     Warehouse.LIBOC -> "Liboc"
