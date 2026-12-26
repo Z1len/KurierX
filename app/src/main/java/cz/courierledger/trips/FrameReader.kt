@@ -35,7 +35,7 @@ object FrameReader {
     private val window = Regex("""\b((?:[01]?\d|2[0-3]):[0-5]\d)\s*[-–—]\s*((?:[01]?\d|2[0-3]):[0-5]\d)\b""")
     private val noise = Regex("""^[^0-9\p{L}]+|[>›»•|]+$""")
     private val spaces = Regex("""\s+""")
-    private val rowNumber = Regex("""^(?:#?\d{1,3}[.)\]]?\s+|[AΔIl]\]?\s+(?=\p{L}{2}))""")
+    private val rowNumber = Regex("""^(?:\[\s*\d{1,3}\s*\]\s*(?=\p{L})|#?\d{1,3}[.)\]]?\s+|[AΔIl]\]?\s+(?=\p{L}{2}))""")
     private val companyComma = Regex("""(?iu),\s*(?=s\.?\s*r\.?\s*o\.?$)""")
     private val spacedSlash = Regex("""(\d)\s*/\s*(\d)""")
     private val grid = Regex("""(?iu)zb[yýij]v.*zak[aáeé]zek|odjet[yý]ch\s*kol|odchylka od|\bhistorie\s+zak[aá]zek\b""")
