@@ -1,0 +1,97 @@
+name: Publish verified Android 2.5.12
+on:
+  push:
+    branches: [feature/kurierx-fuelfinder-android]
+    paths: ['.github/workflows/publish-android-2512.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: kurierx-publish-android-2512
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Z1len/KurierX' &&
+      github.event.before == 'de8db457cc48bee3267258966eea663965fc66df' &&
+      startsWith(github.event.head_commit.message, 'Publish verified KurierX v2.5.12 for Android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Z1len/KurierX
+      SOURCE: de8db457cc48bee3267258966eea663965fc66df
+      APK: KurierX-2.5.12.apk
+      DIGEST: f90ebb4fe6358416cec1114e58cabed3f55283b8dc10bf3600c0030fe19b66db
+    steps:
+      - name: Fetch the exact tested APK and compare it with the current release
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.11
+          test "$(gh api "repos/$GH_REPO/actions/runs/51954088472" --jq .head_sha)" = "$SOURCE"
+          test "$(gh api "repos/$GH_REPO/actions/runs/51954088472" --jq .conclusion)" = success
+          gh api "repos/$GH_REPO/actions/runs/51954088472/jobs" > checks.json
+          jq -e '([.jobs[] | select(.conclusion=="success") | .name] | contains(["verify","gallery","upgrade"]))' checks.json >/dev/null
+          gh run download 51954088472 -n KurierX-2.5.12-Android
+          echo "$DIGEST  $APK" | sha256sum --check
+          # Resource path shortening is enabled in release APKs. Check the bytes, not the name.
+          python3 - "$APK" <<'PY'
+          import hashlib, sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as apk:
+              media = [entry for entry in apk.infolist() if entry.file_size == 6463842
+                       and hashlib.sha256(apk.read(entry)).hexdigest() == "fce5047504ba1fc71288ada05b6efc327374886de6b9aa584a8dcef97097ea17"]
+              assert len(media) == 1, "Expected one copy of the approved launch video"
+              assert media[0].compress_type == zipfile.ZIP_STORED, "Launch video needs a seekable descriptor"
+              print("KX verified exact offline launch video", media[0].filename)
+          PY
+          old=KurierX-2.5.11.apk
+          gh release download v2.5.11 -p "$old"
+          echo "e3baeaaa2d1e960ab2ceb6d8553d5c527702b10472af7a8a90e2c1af4cf0100d  $old" | sha256sum --check
+          tools=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          tools=$(dirname "$tools")
+          fingerprint() {
+            "$tools/apksigner" verify --print-certs "$1" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {print tolower($NF)}' | sort -u
+          }
+          actual=$(fingerprint "$APK")
+          previous=$(fingerprint "$old")
+          test "$actual" = 5231f1b16281b84522a7cd5531bad98879be8ffccd3eac75453db747ea195037
+          if [[ "$previous" != "$actual" ]]; then echo "::error::Previous APK certificate differs"; exit 1; fi
+          echo "Both Android signatures match"
+          "$tools/aapt" dump badging "$APK" > new.txt
+          "$tools/aapt" dump badging "$old" > old.txt
+          grep "^package: name='cz.courierledger' versionCode='20512' versionName='2.5.12'" new.txt
+          grep "^package: name='cz.courierledger'" old.txt
+          previous_code=$(awk -F"'" '/^package: / {print $4}' old.txt)
+          [[ "$previous_code" =~ ^[0-9]+$ && "$previous_code" -lt 20512 ]]
+          if grep -q '^application-debuggable' new.txt; then exit 1; fi
+      - name: Publish as latest only after checking the uploaded installer
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## KurierX 2.5.12 для Android
+
+          Установи обновление поверх 2.5.11. Удалять приложение не нужно.
+
+          - **Исправление адреса.** В «Смене» нажми «Изменить клиентов» и выбери заказ. В пути нажми карандаш в карточке адреса. Исправь адрес под фамилией и сохрани. Галочка переноса твоих меток, заметок и точек включена по умолчанию. Если заказ перенесли в другой дом, сними её. Для переноса опубликованных меток нужен интернет.
+          - **График из Moje bloky.** На Android 14 и новее открой «Ещё» → «Kurýrní portál». Выбери показ только окна портала. Открой весь месяц с годом и днями недели. Вернись в KurierX, нажми «Остановить и проверить», сверь даты, время, склады и кольца. Нажми «Добавить в календарь». Совпадающие блоки будут пропущены.
+          - **Сверка с середины месяца.** Закрой смену, дождись обновления портала и сохрани первый итог как точку отсчёта. После следующей смены отсканируй тот же счётчик за новую дату. Сравнение учитывает прирост за период и закрытые смены в KurierX. Вводить старые заказы не нужно.
+          - **Обучение.** В «Ещё» → «Обучение / Как пользоваться» появились пошаговые инструкции со скриншотами. Кнопка «Обучение» в Kurýrní portál сразу открывает раздел о сканировании.
+          - При импорте скриншота календаря исправлено распознавание названий месяцев Červen и Červenec.
+          NOTES
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.11
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" > changes.json
+          jq -e '.status=="ahead" and .behind_by==0 and .ahead_by==1 and (.files|length)==1 and all(.files[]; .filename==".github/workflows/publish-android-2512.yml")' changes.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v2.5.12")] | length')" = 0
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "44386d03d94950edb1da8ce75d5a88ad3a556b61"
+          gh release create v2.5.12 "$APK" --draft --target "$GITHUB_SHA" --title "KurierX v2.5.12" --notes-file notes.md
+          rid=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v2.5.12" and .draft==true) | .id')
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$rid" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" --arg name "$APK" '.target_commitish==$sha and .draft and (.prerelease==false) and (.assets | length)==1 and .assets[0].name==$name and .assets[0].state=="uploaded" and .assets[0].size==79973671' draft.json >/dev/null
+          asset=$(jq -r '.assets[0].id' draft.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > verified.apk
+          echo "$DIGEST  verified.apk" | sha256sum --check
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.5.11
+          gh api --method PATCH "repos/$GH_REPO/releases/$rid" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          gh api "repos/$GH_REPO/releases/latest" > latest.json
+          jq -e --arg sha "$GITHUB_SHA" --arg name "$APK" --arg digest "sha256:$DIGEST" '.tag_name=="v2.5.12" and .target_commitish==$sha and .draft==false and .prerelease==false and .assets[0].name==$name and .assets[0].state=="uploaded" and .assets[0].digest==$digest' latest.json >/dev/null
+          jq -r '.assets[0].browser_download_url' latest.json
