@@ -88,6 +88,7 @@ internal fun PortalComparison(
     val differences = lines.filter { it.discrepancy }
     val pending = lines.any { it.local != null && it.pending }
     val waiting = lines.any { it.local == null }
+    val first = lines.isNotEmpty() && lines.all { it.opening }
     val changed = differences.firstOrNull()
     if (home && changed == null) return
     val colors = MaterialTheme.colorScheme
@@ -103,7 +104,8 @@ internal fun PortalComparison(
         changed != null -> "Есть расхождения · " + differences.size
         lines.isEmpty() -> "Сверка с Rohlík"
         pending -> "Предварительные итоги"
-        waiting -> "Пока не с чем сравнить"
+        first -> "Точка отсчёта сохранена"
+        waiting -> "Для сверки нужны закрытые смены"
         else -> "Проверенные показатели совпадают"
     }
     Surface(shape = RoundedCornerShape(20.dp), color = colors.surface,
@@ -117,6 +119,8 @@ internal fun PortalComparison(
                 Text(dates(changed.from, changed.through), style = MaterialTheme.typography.bodySmall)
             }
             if (expanded) {
+                if (first) Text("Старые заказы не учитываем. После следующей смены дождитесь обновления портала и сохраните показания за новый день.",
+                    style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                 if (!data.failed && lines.isEmpty() && report != null) {
                     Text(when {
                         visible.isEmpty() -> "За этот период ещё нет показаний портала."
@@ -131,13 +135,12 @@ internal fun PortalComparison(
                     for (line in lines) {
                         HorizontalDivider(color = colors.outlineVariant)
                         if (line.local == null) {
-                            val opening = line.field != "orders_total" && line.from.dayOfMonth == 1
-                            Text(line.title() + " в Rohlík · " + line.formatValue(line.portal), fontWeight = FontWeight.Bold)
-                            Text(if (opening) "Начальное показание на " + line.through.format(portalDay) +
-                                ". После следующей смены обновите данные за новый отчётный день. Сравним только прирост."
-                            else "За этот период в KurierX пока нет данных для сверки.",
+                            val label = if (line.opening && line.field == "orders_total") "Всего заказов" else line.title()
+                            Text(label + " в Rohlík · " + line.formatValue(line.portal), fontWeight = FontWeight.Bold)
+                            Text(if (line.opening) "Начальное показание по " + line.through.format(portalDay)
+                            else dates(line.from, line.through) + ". Проверьте «Отчёты» → «Заказы». Убедитесь, что трассы и смены за эти дни закрыты.",
                                 style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                            if (opening && line.pending) Text("После закрытия дня обновите начальное показание.",
+                            if (line.opening && line.pending) Text("После обновления портала повторите скан за этот же день.",
                                 style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                             continue
                         }

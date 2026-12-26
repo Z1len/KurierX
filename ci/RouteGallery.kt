@@ -36,6 +36,11 @@ import cz.courierledger.db.ShiftStatus
 import cz.courierledger.db.TripDraft
 import cz.courierledger.domain.ReportSnapshot
 import cz.courierledger.domain.buildHistory
+import cz.courierledger.portal.PortalPlan
+import cz.courierledger.portal.PortalRecord
+import cz.courierledger.portal.PortalReview
+import cz.courierledger.portal.PortalSession
+import cz.courierledger.portal.PortalScreen
 import cz.courierledger.security.PinManager
 import java.time.LocalDate
 import java.time.ZoneId
@@ -457,13 +462,61 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val lesson = intent.getStringExtra("portalLesson")
+        if (lesson != null) {
+            // Only synthetic records on the disposable emulator, rendered by production composables.
+            val owner = "guide-preview"
+            val day = LocalDate.of(2025, 11, 13)
+            fun noon(d: LocalDate) = d.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val time = noon(day)
+            val start = PortalRecord(day.minusDays(1), mapOf("orders_month" to PortalReview.Reading("180", time, false)), false)
+            val end = PortalRecord(day, mapOf("orders_month" to PortalReview.Reading("212", noon(day.plusDays(1)), false)), false)
+            val shift = ShiftEntity(1L, day.toString(), 1, time - 1000, time, ShiftStatus.COMPLETE)
+            val route = RouteEntity(1L, 1L, day.toString(), RouteType.OT, Warehouse.LIBOC,
+                startedAt = time - 1000, finishedAt = time, confirmed = true, accountUid = owner)
+            val report = ReportSnapshot(buildHistory(listOf(shift), listOf(RouteTotals(route, 29, 29, 0, 0L)), emptyList()),
+                emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+            val data = PortalData(owner, ReportsState(report), if (lesson == "opening") listOf(start) else listOf(end, start), false)
+            PortalSession.bind(this, owner)
+            if (lesson in setOf("review", "plan", "running")) {
+                val id = checkNotNull(PortalSession.starting(owner))
+                PortalSession.started(id)
+                if (lesson == "plan") {
+                    PortalSession.observed(id, emptyMap(), time, listOf(
+                        PortalPlan.Block(day, 390, 3, "L"), PortalPlan.Block(day.plusDays(2), 480, 4, "CH"),
+                        PortalPlan.Block(day.plusDays(3), 420, 2, "HP")))
+                } else {
+                    PortalSession.observed(id, mapOf("orders_month" to "180", "karma" to "+3.0", "rating" to "4.85",
+                        "blocks" to "8 / 20", "tips" to "2430 Kč", "bonuses" to "800 Kč",
+                        "penalties" to "-100 Kč"), time)
+                }
+                if (lesson != "running") PortalSession.ended(id, "Распознавание остановлено.")
+            }
+            setContent {
+                MaterialTheme(colorScheme = AppDarkColors) {
+                    Scaffold(bottomBar = { KurierNavigation(Tab.MORE) {} }) { pad ->
+                        CompositionLocalProvider(LocalPortal provides data) {
+                            Box(Modifier.fillMaxSize().padding(pad)) {
+                                if (lesson == "result" || lesson == "opening")
+                                    PortalComparison(cz.courierledger.domain.ReportWindow(day.withDayOfMonth(1), day))
+                                else PortalScreen(owner, {}, onGuide = {}, savePlan = { 0 }) {}
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("portalReport", false)) {
             val report = reportFixture()
             val until = LocalDate.of(2026, 11, 26)
             val at = until.plusDays(1).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val row = cz.courierledger.portal.PortalReview.Reading("581", at, false)
             val record = cz.courierledger.portal.PortalRecord(until, mapOf("orders_month" to row), false)
-            val data = PortalData("fixture", ReportsState(report), listOf(record), false)
+            val first = until.withDayOfMonth(1)
+            val firstAt = first.plusDays(1).atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val opening = PortalRecord(first, mapOf("orders_month" to PortalReview.Reading("30", firstAt, false)), false)
+            val data = PortalData("fixture", ReportsState(report), listOf(record, opening), false)
             setContent {
                 val open by cz.courierledger.portal.PortalSession.navigation.collectAsState()
                 MaterialTheme(colorScheme = AppDarkColors) {

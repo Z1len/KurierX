@@ -44,14 +44,18 @@ private val stamp = DateTimeFormatter.ofPattern("dd.MM.yyyy · HH:mm")
 
 @Composable
 internal fun PortalScreen(
-    owner: String, onBack: () -> Unit, comparison: (@Composable () -> Unit)? = null
+    owner: String, onBack: () -> Unit,
+    onGuide: (() -> Unit)? = null,
+    savePlan: (suspend (List<PortalPlan.Block>) -> Int)? = null,
+    comparison: (@Composable () -> Unit)? = null
 ): Unit = key(owner) {
     val context = LocalContext.current
     val job = rememberCoroutineScope()
     val history = remember(owner) { PortalHistory(context.applicationContext, owner) }
     val session by PortalSession.state.collectAsState()
     val state = if (session.owner == owner) session else PortalState(owner)
-    var saved by remember { mutableStateOf<Readings>(emptyMap()) }
+    var archive by remember { mutableStateOf(PortalArchive()) }
+    val saved = archive.display
     var working by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf("") }
@@ -65,6 +69,7 @@ internal fun PortalScreen(
     var through by rememberSaveable(readAt) { mutableStateOf(observed) }
     var moneyConfirmed by remember(readAt, through, checked.intersect(amounts)) { mutableStateOf(false) }
     val includesMoney = checked.any { it in amounts }
+    val opening = comparison != null && archive.startsTracking(through, checked, moneyConfirmed)
     val contradictory = "orders_month" in checked && "orders_total" in checked &&
         (draft["orders_month"]?.value?.toLongOrNull() ?: 0L) >
         (draft["orders_total"]?.value?.toLongOrNull() ?: Long.MAX_VALUE)
@@ -72,8 +77,8 @@ internal fun PortalScreen(
 
     LaunchedEffect(owner) {
         PortalSession.bind(context, owner)
-        val loaded = withContext(Dispatchers.IO) { runCatching { history.load() } }
-        saved = loaded.getOrDefault(emptyMap())
+        val loaded = withContext(Dispatchers.IO) { runCatching { history.snapshot() } }
+        archive = loaded.getOrDefault(PortalArchive())
         loadFailed = loaded.isFailure
         working = false
     }
@@ -118,31 +123,37 @@ internal fun PortalScreen(
             IconButton(onClick = { leave() }, enabled = !working) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Назад")
             }
-            Text("Kurýrní portál", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text("Kurýrní portál", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            if (onGuide != null && !state.running) TextButton(onClick = onGuide, enabled = !working) {
+                Text("Обучение")
+            }
         }
         Surface(color = scheme.surface, shape = RoundedCornerShape(20.dp)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     when {
                         state.running -> "Идёт распознавание"
+                        state.plan.isNotEmpty() -> "Проверьте график"
                         draft.isNotEmpty() -> "Проверьте показатели"
                         else -> "Данные с экрана"
                     }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold
                 )
                 Text(when {
-                    state.running -> "В боковом меню портала откройте нужный раздел. Покажите итог с подписью и валютой на пару секунд. Затем вернитесь сюда и остановите сеанс."
+                    state.running -> "В меню портала откройте нужный раздел. Покажите итог с валютой или весь месяц в «Moje bloky» на пару секунд. Вернитесь сюда и остановите сеанс."
+                    state.plan.isNotEmpty() -> if (draft.isEmpty()) "Сверьте блоки с «Moje bloky» перед сохранением."
+                        else "Показатели для сверки ниже. График и показания сохраняются отдельно."
                     draft.isNotEmpty() -> "Проверьте аккаунт и дату отчёта. Снимите отметки с неверных значений. Расчёт зарплаты останется без изменений."
                     else -> "Войдите в портал заранее. В Android выберите «Одно приложение» и Kurýrní portál. Если доступен только весь экран, отмените выбор. Во время распознавания не вводите пароли и коды."
                 }, color = scheme.onSurfaceVariant)
                 if (state.running) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("Кадров обработано: ${state.frames}   ·   Показателей: ${draft.size}")
+                    Text("Показателей: ${draft.size}   ·   Блоков: ${state.plan.size}")
                     Button(onClick = { PortalCaptureService.stop(context) }, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Rounded.StopCircle, null)
                         Spacer(Modifier.width(8.dp))
                         Text("Остановить и проверить")
                     }
-                } else if (draft.isEmpty()) {
+                } else if (draft.isEmpty() && state.plan.isEmpty()) {
                     Button(
                         enabled = !working && Build.VERSION.SDK_INT >= 34,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
@@ -160,6 +171,8 @@ internal fun PortalScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("Выбрать окно портала")
                     }
+                    if (savePlan != null) Text("Для графика откройте «Moje bloky». Покажите месяц целиком, с годом и днями недели.",
+                        style = MaterialTheme.typography.bodyMedium)
                     Text("До 3 минут. Кадры обрабатываются на телефоне и не сохраняются. Для каждого нового сеанса Android попросит выбрать окно.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     if (comparison != null) Text("Для быстрого доступа добавьте «Сверка KurierX» в быстрые настройки Android.",
@@ -167,15 +180,42 @@ internal fun PortalScreen(
                 }
                 if (!state.running && state.message.isNotBlank()) {
                     Text(state.message, style = MaterialTheme.typography.bodyMedium)
-                    if (draft.isEmpty() && state.frames > 0) Text(
-                        "Показатели не найдены. Проверьте, что открыли экран «Přehled» и цифры видны целиком.",
+                    if (draft.isEmpty() && state.plan.isEmpty() && state.frames > 0) Text(
+                        "Данные не найдены. Покажите «Přehled» с цифрами или весь месяц с заголовком в «Moje bloky».",
                         color = scheme.onSurfaceVariant
                     )
                 }
             }
         }
         if (notice.isNotBlank()) Text(notice, color = scheme.primary)
-        if (!state.running && draft.isEmpty() && !working && !loadFailed && saved.isNotEmpty() && comparison != null) {
+        if (!state.running && state.plan.isNotEmpty()) {
+            PortalPlanReview(state.plan, working, canSave = savePlan != null, discard = {
+                PortalSession.clearPlan(owner)
+                notice = ""
+            }, save = { selected ->
+                if (savePlan != null && !working) {
+                    working = true
+                    job.launch {
+                        try {
+                            val added = savePlan(selected)
+                            PortalSession.clearPlan(owner)
+                            notice = if (added == 0) "Эти блоки уже есть в календаре."
+                                else "Добавлено в календарь: $added. Проверьте график в разделе «Смена»."
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: IllegalArgumentException) {
+                            notice = e.message ?: "Проверьте выбранные блоки."
+                        } catch (_: Exception) {
+                            notice = "Не удалось сохранить график. Проверьте аккаунт и повторите попытку."
+                        } finally {
+                            working = false
+                        }
+                        scroll.scrollTo(0)
+                    }
+                }
+            })
+        }
+        if (!state.running && state.plan.isEmpty() && draft.isEmpty() && !working && !loadFailed && saved.isNotEmpty() && comparison != null) {
             comparison()
         }
         if (loadFailed) Text("Не удалось прочитать предыдущую сводку. Сохранение отключено до очистки.", color = scheme.error)
@@ -183,6 +223,8 @@ internal fun PortalScreen(
             Surface(shape = RoundedCornerShape(16.dp), color = scheme.surface) {
                 Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("По какой день включительно?", fontWeight = FontWeight.Bold)
+                    if (opening) Text("Первый скан задаст точку отсчёта. Закройте смену и дождитесь обновления портала. Старые заказы не попадут в разницу.",
+                        style = MaterialTheme.typography.bodyMedium)
                     Text("Выберите последний учтённый день. «Aktualizace dat» показывает время обновления портала.",
                         style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -246,9 +288,9 @@ internal fun PortalScreen(
                     val count = checked.size
                     working = true
                     job.launch {
-                        val stored = withContext(Dispatchers.IO) { runCatching { history.save(record) }.getOrNull() }
+                        val stored = withContext(Dispatchers.IO) { runCatching { history.save(record); history.snapshot() }.getOrNull() }
                         if (stored != null) {
-                            saved = stored
+                            archive = stored
                             PortalSession.reset(owner)
                             notice = "Сохранено показателей: $count · по " + record.through.format(dateText)
                             if (remind) runCatching { PortalReminder.schedule(context) }.onFailure {
@@ -263,11 +305,12 @@ internal fun PortalScreen(
                     }
                 }
             ) {
-                Text(if (comparison == null) "Сохранить выбранные (${checked.size})"
+                Text(if (opening) "Сохранить точку отсчёта"
+                    else if (comparison == null) "Сохранить выбранные (${checked.size})"
                     else "Сохранить и сверить (${checked.size})")
             }
             TextButton(enabled = !working, onClick = { PortalSession.reset(owner); notice = "" }) {
-                Text("Отбросить результат")
+                Text("Отбросить показания")
             }
         }
         if (saved.isNotEmpty()) {
@@ -293,7 +336,7 @@ internal fun PortalScreen(
                 job.launch {
                     val ok = withContext(Dispatchers.IO) { runCatching { history.clear() }.isSuccess }
                     if (ok) {
-                        saved = emptyMap()
+                        archive = PortalArchive()
                         loadFailed = false
                         setAlert(false)
                         notice = "Сводка удалена."

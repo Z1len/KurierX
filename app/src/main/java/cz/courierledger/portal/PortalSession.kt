@@ -14,7 +14,8 @@ internal data class PortalState(
     val frames: Int = 0,
     val draft: Readings = emptyMap(),
     val checked: Set<String> = emptySet(),
-    val message: String = ""
+    val message: String = "",
+    val plan: List<PortalPlan.Block> = emptyList()
 )
 
 /** Single main-thread writer. Raw frames, recognized text and projection grants are never retained here. */
@@ -46,7 +47,7 @@ internal object PortalSession {
     }
 
     fun starting(owner: String): Long? {
-        if (owner.isBlank() || owner != current.value.owner || current.value.running) return null
+        if (owner.isBlank() || owner != current.value.owner || current.value.running || current.value.plan.isNotEmpty()) return null
         activeId = ++sequence
         current.value = PortalState(owner, running = true, message = "Открываем окно…")
         return activeId
@@ -55,11 +56,14 @@ internal object PortalSession {
         if (id != activeId) return
         current.value = current.value.copy(running = true, message = "Просматривайте разделы портала")
     }
-    fun observed(id: Long, fields: Map<String, String>, capturedAt: Long) {
+    fun observed(id: Long, fields: Map<String, String>, capturedAt: Long,
+                 plan: List<PortalPlan.Block> = emptyList()) {
         val prior = current.value
         if (id != activeId || !prior.running || prior.owner.isEmpty()) return
         val draft = PortalReview.observe(prior.draft, fields, capturedAt)
-        current.value = prior.copy(frames = prior.frames + 1, draft = draft)
+        val blocks = if (plan.isEmpty()) prior.plan else (prior.plan + plan).distinct()
+            .sortedWith(compareBy<PortalPlan.Block> { it.date }.thenBy { it.startMinutes })
+        current.value = prior.copy(frames = prior.frames + 1, draft = draft, plan = blocks)
     }
     fun ended(id: Long, message: String) {
         if (id != activeId) return
@@ -74,6 +78,11 @@ internal object PortalSession {
         current.value = s.copy(checked = if (field in s.checked) s.checked - field else s.checked + field)
     }
     fun reset(owner: String) {
-        if (owner == current.value.owner && !current.value.running) current.value = PortalState(owner)
+        val s = current.value
+        if (owner == s.owner && !s.running) current.value = PortalState(owner, plan = s.plan)
+    }
+    fun clearPlan(owner: String) {
+        val s = current.value
+        if (owner == s.owner && !s.running) current.value = s.copy(plan = emptyList(), frames = 0, message = "")
     }
 }

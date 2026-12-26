@@ -17,27 +17,30 @@ public class PortalIntervalsTest {
     private List<PortalIntervals.Interval> select(int first, int last) {
         return ledger.select(today.withDayOfMonth(first), today.withDayOfMonth(last), today, zone);
     }
-    @Test public void openingAffectsOnlyMonthlyOrderCount() {
+    @Test public void eachCounterUsesItsOwnLatestTwoConfirmedDays() {
         read(23,24,"orders_month","314");
         read(23,24,"tips","100 Kč");
         read(25,26,"orders_month","330");
         read(25,26,"tips","150 Kč");
-        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23)));
+        var rows = select(1,26);
         assertEquals(2, rows.size());
         assertEquals(16L, rows.get(0).value);
         assertEquals(24, rows.get(0).from.getDayOfMonth());
         assertFalse(rows.get(0).provisional);
-        assertEquals(15000L, rows.get(1).value);
-        assertEquals(1, rows.get(1).from.getDayOfMonth());
+        assertEquals(5000L, rows.get(1).value);
+        assertEquals(24, rows.get(1).from.getDayOfMonth());
     }
 
     @Test public void currentDayOpeningStaysProvisionalAndResetNeverBecomesNegativeGrowth() {
         read(23,23,"orders_month","314");
         read(25,26,"orders_month","330");
-        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23)));
+        var rows = select(1,26);
         assertTrue(rows.get(0).provisional);
         read(26,26,"orders_month","5");
-        assertTrue(ledger.select(today.withDayOfMonth(1), today, today, zone, Map.of("orders_month", today.withDayOfMonth(23))).isEmpty());
+        var reset = select(1,26).get(0);
+        assertTrue(reset.opening);
+        assertTrue(reset.provisional);
+        assertEquals(5L, reset.value);
     }
 
     @Test public void confirmedTipsHaveIndependentOpeningDay() {
@@ -45,12 +48,47 @@ public class PortalIntervalsTest {
         read(23,24,"tips","2 120 Kč");
         read(25,26,"orders_month","330");
         read(25,26,"tips","2 157,50 Kč");
-        var rows = ledger.select(today.withDayOfMonth(1), today, today, zone,
-            Map.of("orders_month",today.withDayOfMonth(22), "tips",today.withDayOfMonth(23)));
+        var rows = select(1,26);
         assertEquals(16L, rows.get(0).value);
         assertEquals(23, rows.get(0).from.getDayOfMonth());
         assertEquals(3750L, rows.get(1).value);
         assertEquals(24, rows.get(1).from.getDayOfMonth());
+    }
+
+    @Test public void previousBoundaryAdvancesEvenWhenAnotherFieldIsMissing() {
+        read(19,20,"orders_month","125");
+        read(19,20,"tips","50 Kč");
+        read(21,22,"orders_month","140");
+        read(24,25,"orders_month","148");
+        read(24,25,"tips","52 Kč");
+        var rows = select(1,26);
+        assertEquals(8L, rows.get(0).value);
+        assertEquals(22, rows.get(0).from.getDayOfMonth());
+        assertFalse(rows.get(0).opening);
+        assertEquals(200L, rows.get(1).value);
+        assertEquals(20, rows.get(1).from.getDayOfMonth());
+    }
+
+    @Test public void homeRetainsTheLastClosedIntervalWhileTodayIsProvisional() {
+        read(23,24,"orders_month","125");
+        read(24,25,"orders_month","140");
+        read(26,26,"orders_month","148");
+        var home = ledger.select(today.withDayOfMonth(1), today, today, zone, true).get(0);
+        assertEquals(15L, home.value);
+        assertEquals(24, home.through.getDayOfMonth());
+        assertFalse(home.provisional);
+        assertEquals(8L, select(1,26).get(0).value);
+        assertTrue(select(1,26).get(0).provisional);
+    }
+
+    @Test public void lifetimeGrowthUsesMostRecentCutoffsAcrossMonthEnd() {
+        long captured = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        ledger.add(today.withDayOfMonth(1).minusDays(1),
+                Map.of("orders_total",new PortalReview.Reading("495",captured,false)),true);
+        read(1,2,"orders_total","500");
+        assertEquals(5L, select(1,26).get(0).value);
+        read(2,3,"orders_total","508");
+        assertEquals(8L, select(1,26).get(0).value);
     }
 
     @Test public void capturesAreReplacedPerFieldNotAdded() {
@@ -90,6 +128,7 @@ public class PortalIntervalsTest {
         read(1,2,"orders_month","14");
         var r = select(1,1).get(0);
         assertEquals(14L,r.value);
+        assertTrue(r.opening);
         assertFalse(r.provisional);
     }
     @Test public void currentDayStaysPendingUntilNewReading() {
@@ -102,7 +141,7 @@ public class PortalIntervalsTest {
     }
     @Test public void lifetimeNeedsTwoCutoffsAndCannotGoBackwards() {
         read(21,22,"orders_total","5000");
-        assertTrue(select(1,26).isEmpty());
+        assertTrue(select(1,26).get(0).opening);
         read(23,24,"orders_total","4999");
         assertTrue(select(1,26).isEmpty());
         read(23,25,"orders_total","5017");

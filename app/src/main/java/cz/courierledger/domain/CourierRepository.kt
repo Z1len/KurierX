@@ -60,6 +60,30 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
         syncShiftPlanFromCalendar(date)
     }
 
+    /** A capture may show only part of the calendar. Never replace a day or a month here. */
+    suspend fun addPortalBlocks(owner: String, entries: List<CalendarEntryEntity>): Int = db.withTransaction {
+        fun checkOwner() {
+            check(owner.isNotBlank() && owner == cz.courierledger.addresses.currentUid()) {
+                "Аккаунт изменился. Откройте график заново."
+            }
+        }
+        checkOwner()
+        val reviewed = entries.toList()
+        if (reviewed.isEmpty()) return@withTransaction 0
+        val from = reviewed.minOf { it.date }
+        val to = reviewed.maxOf { it.date }
+        val additions = portalCalendarAdditions(owner, reviewed, dao.calendarBetween(from, to))
+        if (additions.isNotEmpty()) {
+            dao.insertCalendars(additions)
+            dao.audit(AuditLogEntity(action = "CALENDAR_PORTAL_ADD", entityType = "CalendarEntry",
+                entityId = "$from..$to", oldValue = null, newValue = additions.size.toString(),
+                source = DataSource.IMPORT))
+        }
+        // Account changes during suspended calls must roll back the entire import.
+        checkOwner()
+        additions.size
+    }
+
     suspend fun replaceCalendarMonth(month: YearMonth, entries: List<CalendarEntryEntity>, source: DataSource = DataSource.IMPORT) = db.withTransaction {
         val from = month.atDay(1)
         val to = month.atEndOfMonth()

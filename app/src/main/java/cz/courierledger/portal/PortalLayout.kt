@@ -3,6 +3,23 @@ package cz.courierledger.portal
 import com.google.mlkit.vision.text.Text
 
 internal object PortalLayout {
+    // Keep word coordinates. A single ML Kit line can span multiple weekdays.
+    fun plan(text: Text): List<PortalPlan.Block> {
+        val cells = ArrayList<PortalBoxes.Box>()
+        for (block in text.textBlocks) for (line in block.lines) {
+            val before = cells.size
+            for (word in line.elements) {
+                val r = word.boundingBox ?: continue
+                cells.add(PortalBoxes.Box(word.text, r.left, r.top, r.right, r.bottom))
+            }
+            if (cells.size == before) {
+                val r = line.boundingBox ?: continue
+                cells.add(PortalBoxes.Box(line.text, r.left, r.top, r.right, r.bottom))
+            }
+        }
+        return PortalPlan.read(cells)
+    }
+
     fun read(text: Text): Map<String, String> {
         val boxes = ArrayList<PortalBoxes.Box>()
         for (block in text.textBlocks) for (line in block.lines) {

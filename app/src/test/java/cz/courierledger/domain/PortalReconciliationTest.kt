@@ -7,7 +7,7 @@ import cz.courierledger.portal.PortalReview
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
-import java.time.ZoneOffset
+import java.time.ZoneId
 
 class PortalReconciliationTest {
     private val owner = "courier-a"
@@ -17,7 +17,7 @@ class PortalReconciliationTest {
     private val second = first.plusDays(1)
 
     private fun at(day: LocalDate, hour: Int) =
-        day.atTime(hour, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
+        day.atTime(hour, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
     private fun shift(day: LocalDate, orders: Int, tips: Long, account: String = owner): ShiftHistorySummary {
         val row = ShiftEntity(day.toEpochDay(), day.toString(), 1, at(day, 9), at(day, 16), ShiftStatus.COMPLETE)
@@ -59,6 +59,7 @@ class PortalReconciliationTest {
         for (closed in listOf(false, true)) {
             val line = ledger().reconcilePortal(listOf(opening), month, today, owner, closed).single()
             assertEquals(314L, line.portal)
+            assertTrue(line.opening)
             assertNull(line.local)
             assertNull(line.delta)
             assertFalse(line.discrepancy)
@@ -109,7 +110,8 @@ class PortalReconciliationTest {
         val records = listOf(reading(first, "orders_month" to "314", captured = at(second, 12)),
             reading(second, "orders_month" to "330", captured = at(today, 10)))
         val line = ledger().reconcilePortal(records, month, today, owner).single()
-        assertEquals(330L, line.portal)
+        assertEquals(16L, line.portal)
+        assertFalse(line.opening)
         assertNull(line.delta)
         assertFalse(line.discrepancy)
     }
@@ -129,12 +131,79 @@ class PortalReconciliationTest {
         assertEquals(5000L, snapshot.period(month.from, today).statistics.tipsHellers)
     }
 
-    @Test fun delayedMonthToDateReadingUsesItsOwnCutoffAndFactualOrders() {
-        val line = compare(reading(second, "orders_month" to "5", captured = at(today, 10))).single()
-        assertEquals(month.from, line.from)
+    @Test fun firstImportWithOlderClosedShiftsAndPaymentsIsOnlyAnOpening() {
+        val record = reading(second, "orders_month" to "320", "bonuses" to "80 Kč",
+            "tips" to "123 Kč", "penalties" to "-20 Kč", "earnings" to "2000 Kč",
+            money = true, captured = at(today, 10))
+        for (closed in listOf(false, true)) {
+            val lines = snapshot().reconcilePortal(listOf(record), month, today, owner, closed)
+            assertEquals(5, lines.size)
+            assertTrue(lines.all { it.opening && it.local == null && it.delta == null && !it.discrepancy })
+            assertTrue(lines.all { it.through == second && it.capturedAt == at(today, 10) })
+        }
+    }
+
+    @Test fun thirdReadingOnlyComparesGrowthSinceTheSecondReading() {
+        val records = listOf(
+            reading(first.minusDays(1), "orders_month" to "100", captured = at(first, 9)),
+            reading(first, "orders_month" to "150", captured = at(second, 9)),
+            reading(second, "orders_month" to "153", captured = at(today, 9))
+        )
+        val line = snapshot().reconcilePortal(records, month, today, owner).single()
+        assertFalse(line.opening)
+        assertEquals(second, line.from)
         assertEquals(second, line.through)
-        assertEquals(at(today, 10), line.capturedAt)
-        assertEquals(5L, line.local)
+        assertEquals(3L, line.portal)
+        assertEquals(3L, line.local)
+        assertEquals(0L, line.delta)
+    }
+
+    @Test fun plannedActiveDeletedAndUnrelatedShiftsAreNotLocalEvidence() {
+        val opening = reading(first, "orders_month" to "225", captured = at(second, 10))
+        val end = reading(second, "orders_month" to "228", captured = at(today, 10))
+        val candidate = shift(second, 3, 250)
+        for (row in listOf(
+            candidate.shift.copy(status = ShiftStatus.PLANNED, endedAt = null),
+            candidate.shift.copy(status = ShiftStatus.ACTIVE, endedAt = null),
+            candidate.shift.copy(deletedAt = at(today, 9))
+        )) {
+            val data = ledger(shift(first, 15, 0), candidate.copy(shift = row), shift(today, 15, 0))
+            val line = data.reconcilePortal(listOf(opening, end), month, today, owner).single()
+            assertFalse(line.opening)
+            assertNull(line.local)
+            assertNull(line.delta)
+            assertFalse(line.discrepancy)
+        }
+    }
+
+    @Test fun onlyClosedRoutesContributeWhenAnotherShiftIsStillActive() {
+        val completed = shift(second, 3, 250)
+        val active = shift(second, 5, 550)
+        val data = ledger(
+            completed.copy(shift = completed.shift.copy(status = ShiftStatus.PARTIAL)),
+            active.copy(shift = active.shift.copy(id = 100, status = ShiftStatus.ACTIVE, endedAt = null))
+        )
+        val opening = reading(first, "orders_month" to "225", "tips" to "20 Kč",
+            "earnings" to "1000 Kč", money = true, captured = at(second, 10))
+        val end = reading(second, "orders_month" to "228", "tips" to "22,5 Kč",
+            "earnings" to "1152,5 Kč", money = true, captured = at(today, 10))
+        val lines = data.reconcilePortal(listOf(opening, end), month, today, owner)
+        assertEquals(setOf(3L, 250L, 15250L), lines.map { it.local }.toSet())
+        assertTrue(lines.all { it.pending && it.delta == 0L && !it.discrepancy })
+    }
+
+    @Test fun adjustmentsRequireAClosedShiftOnTheSameDayAndAreCountedOnce() {
+        val data = ReportSnapshot(
+            listOf(shift(second, 1, 0), shift(second, 2, 0)), emptyList(), emptyList(),
+            listOf(
+                FinancialEntryEntity(1, FinancialType.BONUS, 750, first.toString(), "", DataSource.MANUAL),
+                FinancialEntryEntity(2, FinancialType.BONUS, 250, second.toString(), "", DataSource.MANUAL)
+            ), emptyList(), emptyList()
+        )
+        val opening = reading(first.minusDays(1), "bonuses" to "40 Kč", money = true, captured = at(first, 9))
+        val end = reading(second, "bonuses" to "42,5 Kč", money = true, captured = at(today, 9))
+        val line = data.reconcilePortal(listOf(opening, end), month, today, owner).single()
+        assertEquals(250L, line.local)
         assertEquals(0L, line.delta)
     }
 
@@ -144,11 +213,12 @@ class PortalReconciliationTest {
             fixed, fixed, reading(second, "orders_month" to "3"))
         assertEquals(2, lines.size)
         assertEquals(setOf(5L, 1300L), lines.map { it.portal }.toSet())
-        assertTrue(lines.all { it.delta == 0L })
+        assertTrue(lines.all { it.opening && it.delta == null && !it.discrepancy })
     }
 
     @Test fun uncertainMoneyAndMissingFieldsNeverBecomeZero() {
-        val line = compare(reading(second, "orders_month" to "4", "tips" to "100 Kč",
+        val opening = reading(first.minusDays(1), "orders_month" to "0", captured = at(first, 14))
+        val line = compare(opening, reading(second, "orders_month" to "4", "tips" to "100 Kč",
             "earnings" to "50 Kč", "bonuses" to "7 Kč", "penalties" to "2 Kč", captured = at(second.plusDays(1), 12))).single()
         assertEquals(5L, line.local)
         assertEquals(-1L, line.delta)
@@ -156,7 +226,8 @@ class PortalReconciliationTest {
     }
 
     @Test fun sameDayDiscrepancyWaitsForPortalUpdate() {
-        val line = compare(reading(today, "orders_month" to "7")).single()
+        val opening = reading(first.minusDays(1), "orders_month" to "0", captured = at(first, 14))
+        val line = compare(opening, reading(today, "orders_month" to "7")).single()
         assertEquals(9L, line.local)
         assertEquals(-2L, line.delta)
         assertTrue(line.pending)
@@ -165,9 +236,11 @@ class PortalReconciliationTest {
     @Test fun confirmedAmountsUseHellersAndAccrualBeforeFuelAndAdvances() {
         val data = snapshot()
         val before = data.period(month.from, second).money
-        val record = reading(second, "tips" to "13 Kč", "bonuses" to "15 Kč",
-            "penalties" to "-3,5 Kč", "earnings" to "274,51 Kč", money = true)
-        val lines = data.reconcilePortal(listOf(record), month, today, owner).associateBy { it.field }
+        val opening = reading(first.minusDays(1), "tips" to "10 Kč", "bonuses" to "5 Kč",
+            "penalties" to "-1 Kč", "earnings" to "300 Kč", money = true, captured = at(first, 14))
+        val record = reading(second, "tips" to "23 Kč", "bonuses" to "20 Kč",
+            "penalties" to "-4,5 Kč", "earnings" to "574,51 Kč", money = true, captured = at(today, 14))
+        val lines = data.reconcilePortal(listOf(opening, record), month, today, owner).associateBy { it.field }
         assertEquals(1300L, lines.getValue("tips").local)
         assertEquals(1500L, lines.getValue("bonuses").local)
         assertEquals(350L, lines.getValue("penalties").portal)
@@ -204,11 +277,16 @@ class PortalReconciliationTest {
         assertTrue(compare(december).isEmpty())
         val line = compare(reading(first, "orders_month" to "2"), december).single()
         assertEquals(2L, line.portal)
-        assertEquals(0L, line.delta)
+        assertTrue(line.opening)
+        assertNull(line.delta)
+        assertFalse(line.discrepancy)
     }
 
     @Test fun foreignAccountRoutePreventsCrossAccountComparison() {
-        val records = listOf(reading(second, "orders_month" to "5", "tips" to "13 Kč", money = true))
+        val records = listOf(
+            reading(first, "orders_month" to "2", "tips" to "10,5 Kč", money = true),
+            reading(second, "orders_month" to "5", "tips" to "13 Kč", money = true)
+        )
         assertTrue(snapshot("courier-b").reconcilePortal(records, month, today, owner).isEmpty())
     }
 }

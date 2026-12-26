@@ -13,11 +13,65 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.time.LocalDate
 import java.util.concurrent.TimeUnit
 
 /** Runs the project's actual bundled OCR on fake statistics. No portal login or projection needed. */
 @RunWith(AndroidJUnit4::class)
 class PortalImageTest {
+    @Test fun plannedBlocksFromCzechMonthGrid() {
+        // A fixed synthetic month. July starts on Tuesday and must not be read as June.
+        val bitmap = Bitmap.createBitmap(1640, 1420, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(Color.WHITE)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+        val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(16, 29, 34)
+            textAlign = Paint.Align.CENTER
+        }
+        fun label(value: String, x: Float, y: Float, size: Float) {
+            ink.textSize = size
+            canvas.drawText(value, x, y, ink)
+        }
+        label("Plánování bloků", 820f, 68f, 46f)
+        fill.color = Color.rgb(230, 235, 239)
+        canvas.drawRoundRect(64f, 94f, 1576f, 184f, 18f, 18f, fill)
+        label("Červenec 2025", 820f, 157f, 54f)
+        listOf("PON", "ÚTE", "STŘ", "ČTV", "PÁT", "SOB", "NED").forEachIndexed { column, day ->
+            label(day, 172f + column * 216f, 249f, 40f)
+        }
+        val shifts = mapOf(15 to ("CH9:15-" to "4k"), 24 to ("L7:45-" to "2k"))
+        for (day in 1..31) {
+            val x = 172f + day % 7 * 216f
+            val top = 280f + day / 7 * 220f
+            val shift = shifts[day]
+            fill.color = if (shift == null) Color.rgb(244, 246, 248) else Color.rgb(167, 224, 193)
+            canvas.drawRoundRect(x - 106f, top, x + 106f, top + 216f, 8f, 8f, fill)
+            label(day.toString(), x, top + 59f, 50f)
+            if (shift != null) {
+                label(shift.first, x, top + 129f, 43f)
+                label(shift.second, x, top + 188f, 43f)
+            }
+        }
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        try {
+            val image = InputImage.fromBitmap(bitmap, 0)
+            val text = Tasks.await(recognizer.process(image), 45, TimeUnit.SECONDS)
+            val actual = PortalLayout.plan(text)
+            val expected = listOf(
+                PortalPlan.Block(LocalDate.of(2025, 7, 15), 555, 4, "CH"),
+                PortalPlan.Block(LocalDate.of(2025, 7, 24), 465, 2, "L")
+            )
+            val detected = actual.joinToString { "${it.date} ${it.warehouse} ${it.startMinutes}min ${it.rings}k" }
+            val words = text.textBlocks.flatMap { it.lines }.flatMap { it.elements }
+                .joinToString { "${it.text}@${it.boundingBox?.toShortString()}" }
+            assertEquals("Detected [$detected]. Synthetic calendar OCR [$words]", expected, actual)
+        } finally {
+            recognizer.close()
+            bitmap.recycle()
+        }
+    }
+
     @Test fun dashboardMenuScrolledPaymentSummaryAndBack() {
         val bitmap = Bitmap.createBitmap(1080, 760, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)

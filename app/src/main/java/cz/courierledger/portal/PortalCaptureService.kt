@@ -238,7 +238,8 @@ class PortalCaptureService : Service() {
                             try {
                                 if (!task.isSuccessful) error("OCR failed")
                                 val values = PortalLayout.read(task.result)
-                                main.post { if (!closed) PortalSession.observed(sessionId, values, capturedAt) }
+                                val plan = PortalLayout.plan(task.result)
+                                main.post { if (!closed) PortalSession.observed(sessionId, values, capturedAt, plan) }
                             } catch (_: Exception) {
                                 fail("Не удалось распознать текст. Повторите сеанс.")
                                 return@post

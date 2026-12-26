@@ -21,6 +21,20 @@ internal data class PortalArchive(
     val display: Readings = emptyMap(),
     val records: List<PortalRecord> = emptyList()
 ) {
+    /** A later scan on the same reporting day only updates the starting point. */
+    fun startsTracking(through: LocalDate, selected: Set<String>, moneyConfirmed: Boolean): Boolean {
+        val counters = selected.filter { key ->
+            key == "orders_month" || (key == "orders_total" && "orders_month" !in selected) ||
+                (moneyConfirmed && key in setOf("earnings", "tips", "bonuses", "penalties"))
+        }
+        return counters.isNotEmpty() && records.none { record ->
+            record.through < through && counters.any { key ->
+                key in record.readings && (key == "orders_total" ||
+                    (record.through >= through.withDayOfMonth(1) && (key == "orders_month" || record.moneyConfirmed)))
+            }
+        }
+    }
+
     fun append(input: PortalRecord): PortalArchive {
         require(input.readings.isNotEmpty())
         val record = input.copy(readings = input.readings.mapValues { (field, row) ->

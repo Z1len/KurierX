@@ -12,6 +12,19 @@ class PortalRecordTest {
     private fun orders(through: LocalDate, value: String, at: Long) =
         PortalRecord(through, mapOf("orders_month" to row(value, at)), false)
 
+    @Test fun firstDayRescansAndNewMonthlySeriesOfferOpeningAction() {
+        val counters = setOf("orders_month", "orders_total")
+        val archive = PortalArchive().append(PortalRecord(december, mapOf(
+            "orders_month" to row("110", 1), "orders_total" to row("910", 1),
+            "tips" to row("120 Kč", 1)), false))
+        assertTrue(archive.startsTracking(december, counters, false))
+        assertTrue(archive.startsTracking(january, counters, false))
+        assertFalse(archive.startsTracking(january, setOf("orders_total"), false))
+        assertFalse(archive.startsTracking(january, setOf("rating", "karma"), false))
+        assertTrue(archive.startsTracking(january, setOf("tips"), true))
+        assertFalse(archive.append(orders(january, "10", 2)).startsTracking(january.plusDays(1), counters, false))
+    }
+
     @Test fun undatedSummaryIsDisplayOnly() {
         val old = PortalArchive(display = mapOf("orders_month" to row("201", 1)))
         val after = old.append(PortalRecord(january, mapOf("tips" to row("10.50 CZK", 2)), true))

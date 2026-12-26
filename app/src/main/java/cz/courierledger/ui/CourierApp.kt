@@ -182,7 +182,18 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             CompositionLocalProvider(LocalPortal provides portalData) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     if (portalRequested && portalOwner != null) {
-                        PortalScreen(owner = portalOwner, onBack = { PortalSession.routed() }) {
+                        PortalScreen(owner = portalOwner, onBack = { PortalSession.routed() },
+                            savePlan = { blocks ->
+                                repo.addPortalBlocks(portalOwner, blocks.map { block ->
+                                    CalendarEntryEntity(date = block.date.toString(), plannedStartMinutes = block.startMinutes,
+                                        plannedRings = block.rings, warehouse = when (block.warehouse) {
+                                            "CH" -> Warehouse.CHRASTANY
+                                            "L" -> Warehouse.LIBOC
+                                            "HP" -> Warehouse.HORNI_POCERNICE
+                                            else -> error("Проверьте склад блока.")
+                                        }, source = DataSource.IMPORT, accountUid = portalOwner)
+                                })
+                            }) {
                             PortalComparison(inPortal = true)
                         }
                     } else navigationState.SaveableStateProvider("courier-tabs") {
@@ -225,7 +236,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
         if (showTutorial) {
             CourierGuide(
                 onFinish = { featureStore.tutorialCompleted = true; showTutorial = false },
-                onSkip = { featureStore.tutorialCompleted = true; showTutorial = false }
+                onSkip = { featureStore.tutorialCompleted = true; showTutorial = false },
             )
         }
         UpdateOffer()

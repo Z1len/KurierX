@@ -487,6 +487,33 @@ jobs:
           adb exec-out cat /sdcard/portal.xml > portal.xml
           grep -Fq 'Выбрать окно портала' portal.xml
           echo "KX verified an order difference of -3 and navigation to the user-initiated portal capture screen"
+          for lesson in start running review opening result plan; do
+            adb shell am force-stop cz.courierledger
+            adb shell am start -W -n cz.courierledger/.ui.RouteGallery --es portalLesson "$lesson"
+            sleep 2
+            if [[ "$lesson" == review ]]; then
+              tap 'Днём ранее'
+              sleep 1
+              tap 'Выбранные суммы'
+            fi
+            shot "guide_portal_$lesson"
+            adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+            adb exec-out cat /sdcard/screen.xml > "shots/guide_portal_$lesson.xml"
+            case "$lesson" in
+              review)
+                adb shell input swipe 380 1410 380 250 210
+                sleep 1
+                adb shell input swipe 380 1410 380 250 210
+                shot guide_portal_values
+                adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+                adb exec-out cat /sdcard/screen.xml > shots/guide_portal_values.xml
+                grep -Fq 'Сохранить точку отсчёта' shots/guide_portal_values.xml ;;
+              opening) grep -Fq 'Точка отсчёта сохранена' shots/guide_portal_opening.xml ;;
+              result) grep -Fq 'text="+3"' shots/guide_portal_result.xml ;;
+              plan) grep -Fq 'Добавить в календарь' shots/guide_portal_plan.xml ;;
+            esac
+          done
+          echo "KX checked portal guide fixtures, baseline, +3 interval and plan preview"
           adb shell am force-stop cz.courierledger
           bash ci/check_portal_emulator.sh
       - name: Save emulator screenshots only
@@ -494,6 +521,8 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: KurierX-2.5.11-Screens
-          path: shots/*.png
+          path: |
+            shots/*.png
+            shots/guide_portal_*.xml
           retention-days: 7
           if-no-files-found: warn

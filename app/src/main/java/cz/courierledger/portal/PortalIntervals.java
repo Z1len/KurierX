@@ -30,16 +30,17 @@ public final class PortalIntervals {
         public final String field;
         public final LocalDate from, through;
         public final long value, at;
-        public final boolean provisional;
+        public final boolean provisional, opening;
 
         private Interval(String field, LocalDate from, LocalDate through, long value, long at,
-                         boolean provisional) {
+                         boolean provisional, boolean opening) {
             this.field = field;
             this.from = from;
             this.through = through;
             this.value = value;
             this.at = at;
             this.provisional = provisional;
+            this.opening = opening;
         }
     }
 
@@ -69,70 +70,65 @@ public final class PortalIntervals {
     }
 
     public List<Interval> select(LocalDate from, LocalDate to, LocalDate today, ZoneId zone) {
-        return select(from, to, today, zone, java.util.Collections.emptyMap());
+        return select(from, to, today, zone, false);
     }
 
     public List<Interval> select(LocalDate from, LocalDate to, LocalDate today, ZoneId zone,
-                                 Map<String, LocalDate> openings) {
+                                 boolean closedOnly) {
         List<Interval> result = new ArrayList<>();
         if (to.isAfter(today)) to = today;
         if (from.isAfter(to)) return result;
-        boolean monthlyOrders = false;
         for (String key : MONTHLY) {
-            NavigableMap<LocalDate, Point> series = fields.get(key);
-            if (series == null) continue;
-            Map.Entry<LocalDate, Point> last = series.floorEntry(to);
-            if (last == null || last.getKey().isBefore(from)
-                    || !last.getKey().withDayOfMonth(1).equals(from.withDayOfMonth(1))) continue;
-            Point end = last.getValue();
-            LocalDate through = last.getKey();
-            boolean provisional = incomplete(end, through, today, zone);
-            long value = end.value;
-            // Do not count activity before local tracking began. The first
-            // reading itself remains visible without an invented difference.
-            LocalDate start = from;
-            LocalDate opening = openings.get(key);
-            if (from.getDayOfMonth() == 1 && opening != null
-                    && !opening.isBefore(from) && opening.isBefore(through)) {
-                start = opening.plusDays(1);
-            }
-            // Do not align a week or day with the entire month.
-            if (start.getDayOfMonth() != 1) {
-                LocalDate baseDate = start.minusDays(1);
-                Point base = series.get(baseDate);
-                if (base == null) continue;
-                value -= base.value;
-                provisional |= incomplete(base, baseDate, today, zone);
-                if ("orders_month".equals(key) && value < 0) continue;
-            }
-            if ("orders_month".equals(key)) {
-                monthlyOrders = true;
-                Map.Entry<LocalDate, Point> prior = series.lowerEntry(through);
-                if (prior != null && !prior.getKey().isBefore(through.withDayOfMonth(1))
-                        && prior.getValue().value > end.value) provisional = true;
-            }
-            result.add(new Interval(key, start, through, value, end.at, provisional));
+            Interval interval = interval(key, from, to, today, zone, closedOnly);
+            if (interval != null) result.add(interval);
         }
-        // Never compare a lifetime count with locally tracked orders directly.
-        NavigableMap<LocalDate, Point> total = fields.get("orders_total");
-        if (!monthlyOrders && total != null) {
-            Map.Entry<LocalDate, Point> end = total.floorEntry(to);
-            Map.Entry<LocalDate, Point> start = total.ceilingEntry(from.minusDays(1));
-            if (end != null && start != null && start.getKey().isBefore(end.getKey())) {
-                long difference = end.getValue().value - start.getValue().value;
-                long previous = start.getValue().value;
-                for (Point point : total.subMap(start.getKey(), false, end.getKey(), true).values()) {
-                    if (point.value < previous) return result;
-                    previous = point.value;
-                }
-                if (difference >= 0) {
-                    boolean pending = incomplete(start.getValue(), start.getKey(), today, zone)
-                            || incomplete(end.getValue(), end.getKey(), today, zone);
-                    result.add(0, new Interval("orders_total", start.getKey().plusDays(1), end.getKey(),
-                            difference, end.getValue().at, pending));
-                }
-            }
+        // Do not compare two representations of the same orders.
+        if (result.isEmpty() || !"orders_month".equals(result.get(0).field)) {
+            Interval total = interval("orders_total", from, to, today, zone, closedOnly);
+            if (total != null) result.add(0, total);
         }
         return result;
+    }
+
+    private Interval interval(String key, LocalDate from, LocalDate to, LocalDate today,
+                              ZoneId zone, boolean closedOnly) {
+        NavigableMap<LocalDate, Point> series = fields.get(key);
+        if (series == null) return null;
+        Map.Entry<LocalDate, Point> last = series.floorEntry(to);
+        // Home may keep an earlier closed result. Never skip a provisional
+        // opening between two readings and compare non-adjacent cutoffs.
+        while (closedOnly && last != null && incomplete(last.getValue(), last.getKey(), today, zone)) {
+            last = series.lowerEntry(last.getKey());
+        }
+        if (last == null || last.getKey().isBefore(from)) return null;
+        Point end = last.getValue();
+        LocalDate through = last.getKey();
+        LocalDate month = through.withDayOfMonth(1);
+        boolean lifetime = "orders_total".equals(key);
+        boolean provisional = incomplete(end, through, today, zone);
+        Map.Entry<LocalDate, Point> previous = series.lowerEntry(through);
+        // A monthly reset opens a new series. Even with older local shifts,
+        // never infer that a counter started at zero on the first of a month.
+        if (previous == null || (!lifetime && previous.getKey().isBefore(month))) {
+            if (from.isAfter(month)) return null;
+            return new Interval(key, through, through, end.value, end.at, provisional, true);
+        }
+        LocalDate start = previous.getKey().plusDays(1);
+        if (start.isBefore(from)) return null; // No prorating a counter over a shorter selection.
+        if (lifetime) {
+            // A reset within the report window breaks continuity of the lifetime counter.
+            long prior = -1;
+            for (Point point : series.subMap(from.minusDays(1), true, through, true).values()) {
+                if (point.value < prior) return null;
+                prior = point.value;
+            }
+        }
+        long growth = end.value - previous.getValue().value;
+        // Never imply negative deliveries or silently substitute another counter on a reset.
+        if ("orders_month".equals(key) && growth < 0) {
+            return new Interval(key, through, through, end.value, end.at, true, true);
+        }
+        provisional |= incomplete(previous.getValue(), previous.getKey(), today, zone);
+        return new Interval(key, start, through, growth, end.at, provisional, false);
     }
 }

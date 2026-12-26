@@ -47,6 +47,8 @@ internal class PortalHistory(context: Context, owner: String) {
 
     fun load(): Readings = synchronized(lock) { readArchive().display }
 
+    fun snapshot(): PortalArchive = synchronized(lock) { readArchive() }
+
     fun records(): List<PortalRecord> = synchronized(lock) { readArchive().records }
 
     fun save(record: PortalRecord): Readings = synchronized(lock) {
