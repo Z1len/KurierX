@@ -52,6 +52,8 @@ internal class CapacityStore(val uid:String) {
             val month=requireNotNull(offer.getString("month"));val board=root.collection("months").document(month);val old=tx.get(root.collection("availability").document(month))
             val previous=old.getLong("revision") ?: 0L
             check(previous==offer.getLong("expectedRevision")){"График изменился. Попроси координатора обновить предложение."}
+            val config=tx.get(root.collection("config").document("_revision"))
+            check((config.getLong("revision")?:0L)==(offer.getLong("configRevision")?:0L)){"Лимиты изменились. Координатор должен пересчитать предложение."}
             val blocks=CapacityBlock.list(offer.get("after"),month).map{it.fields()}
             val revision=previous+1
             tx.update(p,mapOf("status" to "ACCEPTED","respondedAt" to FieldValue.serverTimestamp()))

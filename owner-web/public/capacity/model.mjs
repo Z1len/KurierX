@@ -74,3 +74,13 @@ export function importSchedule(text,people,month,base={}) {
  if(!count)throw Error('Нет блоков для импорта');return {board,count}
 }
 export function configuredTimes(config,warehouse){return [...new Set([...DEFAULT_TIMES,...Object.values(config[warehouse]?.weekdays??{}).flatMap(r=>r.slots.map(s=>s.start)),...Object.values(config[warehouse]?.dates??{}).flatMap(r=>r.slots.map(s=>s.start))])].sort((a,b)=>a-b)}
+
+export function assertCoverage(board,config,month){
+ const counts=availability(board)
+ for(const date of monthDays(month))for(const warehouse of Object.keys(WAREHOUSES)){
+  const r=validateRule(rule(config,warehouse,date)),c=counts[warehouse+'|'+date]??{total:0,times:{}}
+  if(c.total<r.required)throw Error('Не закрыта гарантия: '+date+' · '+WAREHOUSES[warehouse])
+  for(const [start,count]of Object.entries(c.times)){const slot=r.slots.find(s=>s.start===Number(start));if(!slot||slot.limit!==null&&count>slot.limit)throw Error('Превышен текущий лимит: '+date+' · '+time(Number(start)))}
+ }
+ return counts
+}

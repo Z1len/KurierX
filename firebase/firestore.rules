@@ -422,12 +422,17 @@ service cloud.firestore {
       return days is list && days.size() > 0 && days.size() <= 31
         && days.join('\u001f').matches('(?s)^('+row+')(\\x1F'+row+'){0,30}$');
     }
+    function capacityConfigRevision(space) {
+      let p=/databases/$(database)/documents/capacity/$(space)/config/_revision;
+      return exists(p) ? get(p).data.revision : 0;
+    }
     function acceptingTransfer(space,before,after) {
       let id=after.get('transferId','');
       let old=get(capacityTransfer(space,id)).data;
       let offer=getAfter(capacityTransfer(space,id)).data;
       return capacityAccess(space) && old.uid == request.auth.uid && old.status == 'PENDING'
         && offer.status == 'ACCEPTED' && offer.respondedAt == request.time
+        && old.get('configRevision',0) == capacityConfigRevision(space)
         && before.revision == old.expectedRevision && after.revision == before.revision+1
         && after.assignments.diff(before.assignments).affectedKeys().hasOnly([request.auth.uid])
         && before.assignments.get(request.auth.uid,[]) == old.before && after.assignments[request.auth.uid] == old.after
@@ -443,12 +448,24 @@ service cloud.firestore {
     }
     function validCapacityAuthor(displayUid) { return isOwner() || displayUid == request.auth.uid; }
     match /capacityMeta/{id} { allow read,write: if isOwner(); }
+    match /capacity/{space}/config/_revision {
+      allow read: if capacityAccess(space);
+      allow create,update: if capacityCoordinator(space)
+        && request.resource.data.keys().hasOnly(['revision','auditId','warehouse','updatedAt'])
+        && request.resource.data.revision == capacityConfigRevision(space)+1
+        && request.resource.data.warehouse in ['LIBOC','CHRASTANY','HORNI_POCERNICE']
+        && request.resource.data.updatedAt == request.time
+        && capacityAudited(space,request.resource.data.auditId,'LIMITS')
+        && getAfter(/databases/$(database)/documents/capacity/$(space)/config/$(request.resource.data.warehouse)).data.auditId == request.resource.data.auditId;
+      allow delete: if isOwner() && space != 'live';
+    }
     match /capacity/{space}/config/{warehouse} {
       allow read: if capacityAccess(space);
       allow create,update: if capacityCoordinator(space) && warehouse in ['LIBOC','CHRASTANY','HORNI_POCERNICE']
         && request.resource.data.keys().hasOnly(['weekdays','dates','updatedAt','auditId'])
         && request.resource.data.weekdays is map && request.resource.data.dates is map && request.resource.data.updatedAt == request.time
-        && capacityAudited(space,request.resource.data.auditId,'LIMITS');
+        && capacityAudited(space,request.resource.data.auditId,'LIMITS')
+        && getAfter(/databases/$(database)/documents/capacity/$(space)/config/_revision).data.auditId == request.resource.data.auditId;
       allow delete: if isOwner() && space != 'live';
     }
     match /capacity/{space}/people/{uid} {
@@ -520,8 +537,9 @@ service cloud.firestore {
     }
     match /capacity/{space}/transfers/{id} {
       allow read: if capacityAccess(space) && (resource.data.uid == request.auth.uid || capacityCoordinator(space));
-      allow create: if capacityCoordinator(space) && request.resource.data.keys().hasOnly(['uid','month','expectedRevision','before','after','afterCounts','status','displayUid','createdAt'])
+      allow create: if capacityCoordinator(space) && request.resource.data.keys().hasOnly(['uid','month','expectedRevision','configRevision','before','after','afterCounts','status','displayUid','createdAt'])
         && request.resource.data.status == 'PENDING' && validCapacityAuthor(request.resource.data.displayUid)
+        && request.resource.data.get('configRevision',0) == capacityConfigRevision(space)
         && request.resource.data.createdAt == request.time && request.resource.data.after is list && request.resource.data.after.size() <= 31
         && request.resource.data.afterCounts is map && request.resource.data.expectedRevision == get(capacityBoard(space,request.resource.data.month)).data.revision
         && request.resource.data.before == get(capacityBoard(space,request.resource.data.month)).data.assignments.get(request.resource.data.uid,[])
