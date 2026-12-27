@@ -436,7 +436,7 @@ function access() {
   return listing('keys','Ключи доступа',list,['Ключ','Статус','Курьер','Дата','Управление'],k=>[
     `<code>KX-••••-••••-${h(k.keySuffix || k.displayKey?.slice(-4))}</code><br>${k.trainer?trainer():''}`,status(k.status),
     k.userId?personLink(k.userId):'—',stamp(k.activatedAt || k.createdAt),`<div class="row">${k.displayKey?btn('reveal','Открыть',k._id):''}
-    ${roleBtn(k)}${k.status==='UNUSED'?btn('drop','Удалить',k._id,'danger'):''}</div>`
+    ${roleBtn(k)}${['USED','UNUSED'].includes(k.status)?btn('capacity-coordinator',k.coordinator?'Снять координатора':'Дать координатора',k._id)+btn('capacity-three',k.threeRings?'Снять 3 кольца':'Дать 3 кольца',k._id):''}${k.status==='UNUSED'?btn('drop','Удалить',k._id,'danger'):''}</div>`
   ],[],btn('issue','+ Создать ключ','','hot'))
 }
 function reveal(key) {
@@ -647,14 +647,23 @@ function act(action,id) {
     }
     case 'issue':
       return ask('Новый ключ',`<label class="check"><input name="trainer" type="checkbox"> Для наставника Školitel</label>
+      <label class="check"><input name="test" type="checkbox"> Для теста: веб, отдельные графики</label>
+      <label class="check"><input name="coordinator" type="checkbox"> Координатор: все склады, без доступа к панели владельца</label>
+      <label class="check"><input name="threeRings" type="checkbox"> Право на 06:30 · 3 кольца</label>
+      <label>Код демо<input name="demoId" value="default" maxlength="60" pattern="[A-Za-z0-9_-]+"></label>
       <small>После активации роль можно изменить в профиле курьера или в списке ключей.</small>`,
-      async values=>({displayKey:await api.issue(values.trainer==='on'),trainer:values.trainer==='on',status:'UNUSED'}),'Создать')
+      async values=>({displayKey:await api.issue(values.trainer==='on',{test:values.test==='on',coordinator:values.coordinator==='on',threeRings:values.threeRings==='on',demoId:values.demoId||'default'}),trainer:values.trainer==='on',status:'UNUSED'}),'Создать')
     case 'drop':
       return ask('Удалить свободный ключ?',h(k.displayKey),()=>api.removeKey(k),'Удалить')
     case 'role':
       return ask(k.trainer?'Снять роль Školitel?':'Дать роль Školitel?',`<p>${h(k.userId?person(k.userId):'Свободный ключ')} · •${h(k.keySuffix)}</p>
       <small>${k.trainer?'Доступ к меню наставника будет закрыт.':'Наставник получит доступ к обучению и тестированию учеников.'}</small>`,
       ()=>api.role(k,!k.trainer))
+    case 'capacity-coordinator':
+    case 'capacity-three': {
+      const field=action==='capacity-coordinator'?'coordinator':'threeRings'
+      return ask('Изменить право доступа?',h(field==='coordinator'?'Координатор видит планирование всех складов и контакты курьеров. Панель владельца закрыта.':'Дополнительный блок 06:30 · 3 кольца, скрытый от других курьеров.'),()=>api.capacityRole(k,field,!k[field]))
+    }
     case 'reveal':return reveal(k)
     case 'copy':return navigator.clipboard.writeText($('#value').textContent).then(()=>notify('Ключ скопирован'))
     case 'freeze':

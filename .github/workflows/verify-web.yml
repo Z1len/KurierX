@@ -1,8 +1,8 @@
 name: Verify owner web
 on:
   push:
-    branches: [feature/kurierx-fuelfinder-android]
-    paths: ['owner-web/**', '.github/workflows/verify-web.yml']
+    branches: [feature/kurierx-fuelfinder-android, feature/kurierx-270-capacity]
+    paths: ['owner-web/**', 'functions/**', '.github/workflows/verify-web.yml']
 permissions:
   contents: read
 jobs:
@@ -24,10 +24,14 @@ jobs:
           python-version: '3.12'
       - name: Check address IDs, key format, totals, dates and coordinates
         run: |
-          for f in public/*.mjs; do node --check "$f"; done
-          node --test test.mjs
+          for f in public/*.mjs public/capacity/*.mjs; do node --check "$f"; done
+          node --test test.mjs capacity-test.mjs
+          node --test ../functions/payload.test.cjs
+          npm ci --ignore-scripts --no-audit --no-fund --prefix ../functions
+          node -e "require('../functions/index.cjs')"
       - name: Exercise owner UI on desktop and phone with simulated services
         run: |
           python -m pip install --quiet playwright==1.51.0
           if ! command -v google-chrome >/dev/null; then python -m playwright install chromium; fi
           python smoke.py
+          python capacity-smoke.py

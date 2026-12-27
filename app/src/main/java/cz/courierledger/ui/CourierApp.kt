@@ -122,6 +122,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
     val vm: MainViewModel = viewModel(factory = MainViewModel.Factory(repo))
     val state by vm.state.collectAsState()
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    val capacityRequested by cz.courierledger.capacity.CapacityNavigation.requested.collectAsState()
+    LaunchedEffect(capacityRequested){if(capacityRequested)tab=Tab.CALENDAR}
     val shiftId = state.activeShift?.id ?: -1L
     val baseWarehouse = state.calendar.filter { it.date == state.activeShift?.date }.minByOrNull { it.plannedStartMinutes }?.warehouse
         ?: AppSettings(context).defaultWarehouse
@@ -140,6 +142,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
         ?: if (licenseState == LicenseState.Owner) cz.courierledger.security.KURIERX_OWNER_UID else null
     LaunchedEffect(portalOwner) { PortalSession.bind(context, portalOwner.orEmpty()) }
     val portalData = rememberPortalData(portalOwner, vm)
+    (licenseState as? LicenseState.Active)?.profile?.let { profile -> cz.courierledger.capacity.CapacityLink(repo,profile) }
     val reactions = remember(portalOwner) { CourierReactions(context.applicationContext, portalOwner) }
     val navigationState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val host = androidx.activity.compose.LocalActivity.current
@@ -700,6 +703,11 @@ private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryE
     val scope = rememberCoroutineScope()
     val engine = remember { OcrEngine(context) }
     var month by remember { mutableStateOf(YearMonth.now()) }
+    var capacityOpen by rememberSaveable { mutableStateOf(false) }
+    val requestedCapacity by cz.courierledger.capacity.CapacityNavigation.requested.collectAsState()
+    LaunchedEffect(requestedCapacity){if(requestedCapacity){capacityOpen=true;cz.courierledger.capacity.CapacityNavigation.requested.value=false}}
+    if(capacityOpen){cz.courierledger.capacity.CapacityScreen {capacityOpen=false};return}
+
     var selectedDate by remember { mutableStateOf<LocalDate?>(null) }
     var importMonth by remember { mutableStateOf<YearMonth?>(null) }
     var importDrafts by remember { mutableStateOf<List<CalendarImportDraft>?>(null) }
@@ -845,6 +853,9 @@ private fun CalendarScreen(repo: CourierRepository, entries: List<CalendarEntryE
         contentPadding = PaddingValues(top = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Button(onClick={capacityOpen=true},modifier=Modifier.fillMaxWidth()) { Text("Запросить блоки / изменить график") }
+        }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

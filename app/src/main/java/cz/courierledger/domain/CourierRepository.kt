@@ -53,6 +53,21 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     }
 
 
+    internal suspend fun applyCapacityMonth(uid:String,month:String,revision:Long,blocks:List<cz.courierledger.capacity.CapacityBlock>,legacy:Boolean) = db.withTransaction {
+        check(uid==cz.courierledger.addresses.currentUid()) { "Аккаунт изменился" }
+        val ym=YearMonth.parse(month)
+        check(revision>0 && blocks.all { it.date.startsWith("$month-") } && blocks.distinctBy{it.date}.size==blocks.size)
+        val key=uid+"|"+month
+        if((dao.capacityRevision(key)?.toLongOrNull() ?: 0L)>=revision)return@withTransaction
+        dao.replaceCapacityRange(uid,ym.atDay(1).toString(),ym.atEndOfMonth().toString(),System.currentTimeMillis(),legacy)
+        if(blocks.isNotEmpty())dao.insertCalendars(blocks.map { b -> CalendarEntryEntity(date=b.date,plannedStartMinutes=b.start,
+            plannedRings=b.rings,warehouse=b.warehouse,source=DataSource.IMPORT,accountUid=uid,importRequestId="capacity:$revision") })
+        for(day in 1..ym.lengthOfMonth())syncShiftPlanFromCalendar(ym.atDay(day))
+        check(uid==cz.courierledger.addresses.currentUid()) { "Аккаунт изменился" }
+        dao.audit(AuditLogEntity(action="CAPACITY_PUBLISHED",entityType="CapacityMonth",entityId=key,oldValue=null,newValue=revision.toString(),source=DataSource.IMPORT))
+        touchData()
+    }
+
     suspend fun replaceCalendarDate(date: LocalDate, entries: List<CalendarEntryEntity>, source: DataSource = DataSource.USER_CORRECTION) = db.withTransaction {
         val now = System.currentTimeMillis()
         val old = dao.calendarForDate(date.toString())

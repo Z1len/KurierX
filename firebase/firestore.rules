@@ -55,6 +55,10 @@ service cloud.firestore {
         ])
         && request.resource.data.uid == uid
         && request.resource.data.role == 'USER'
+        && (!getAfter(keyPath(request.resource.data.activationKeyId)).data.get('requireContacts',false) ||
+          (getAfter(/databases/$(database)/documents/capacity/live/people/$(uid)).data.phone.matches('^\\+420[0-9]{9}$') &&
+           getAfter(/databases/$(database)/documents/capacity/live/people/$(uid)).data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')))
+
         && request.resource.data.status == 'ACTIVE'
         && request.resource.data.firstName is string
         && request.resource.data.lastName is string
@@ -116,7 +120,9 @@ service cloud.firestore {
         ])
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.deviceId == deviceId
-        && request.resource.data.platform == 'ANDROID'
+        && (request.resource.data.platform == 'ANDROID' || (request.resource.data.platform == 'WEB' &&
+          (getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('test',false) == true ||
+           getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('coordinator',false) == true)))
         && request.resource.data.status == 'ACTIVE'
         && !exists(
           /databases/$(database)/documents/blacklist/$(deviceId)
@@ -197,7 +203,7 @@ service cloud.firestore {
     }
 
     // Fetching a known building's reports does not permit listing buildings or writing free text.
-    function activeHintCourier() {
+    function activeAccount() {
       let profile = get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
       let key = get(/databases/$(database)/documents/activation_keys/$(profile.activationKeyId)).data;
       let device = get(/databases/$(database)/documents/devices/$(profile.deviceId)).data;
@@ -205,6 +211,9 @@ service cloud.firestore {
         && key.status == 'USED' && key.userId == request.auth.uid && key.deviceId == profile.deviceId
         && device.status == 'ACTIVE' && device.uid == request.auth.uid
         && !exists(/databases/$(database)/documents/blacklist/$(profile.deviceId));
+    }
+    function activeHintCourier() {
+      return activeAccount() && get(keyPath(get(userPath(request.auth.uid)).data.activationKeyId)).data.get('test',false) == false;
     }
     function canUseHints() {
       return signedIn() && (isOwner() || activeHintCourier());
@@ -350,10 +359,13 @@ service cloud.firestore {
     match /operations/{uid}/rings/{ring} {
       allow read,delete: if isOwner() || ownActive(uid);
       allow create,update: if ownActive(uid)
-        && request.resource.data.keys().hasOnly(['uid','date','routeId','type','warehouse','startedAt','finishedAt','orders','updatedAt'])
+        && request.resource.data.keys().hasOnly(['uid','date','routeId','type','warehouse','startedAt','finishedAt','orders','orderCount','packages','tipHellers','updatedAt'])
         && request.resource.data.uid == uid && request.resource.data.routeId == ring
         && request.resource.data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
-        && request.resource.data.orders is list && request.resource.data.orders.size() <= 999
+        && request.resource.data.orders is list && request.resource.data.orders.size() == 0
+        && request.resource.data.get('orderCount',0) is int && request.resource.data.get('orderCount',0) >= 0
+        && request.resource.data.get('packages',0) is int && request.resource.data.get('packages',0) >= 0
+        && request.resource.data.get('tipHellers',0) is int
         && request.resource.data.updatedAt == request.time;
     }
     match /teamRequests/{uid} {
@@ -374,6 +386,175 @@ service cloud.firestore {
         && request.resource.data.action in ['PUBLISH','REMOVE','POINT','POINT_REMOVE']
         && request.resource.data.createdAt == request.time
         && request.resource.data.flags is list && request.resource.data.flags.size() <= 10;
+    }
+
+    // Capacity data never grants access to the owner's license, finance or customer panels.
+    function capacityKey() { return get(keyPath(get(userPath(request.auth.uid)).data.activationKeyId)).data; }
+    function capacityAccess(space) {
+      return signedIn() && (isOwner() || (activeAccount() &&
+        ((capacityKey().get('test',false) == false && space == 'live') ||
+         (capacityKey().get('test',false) == true && space == 'demo-'+capacityKey().demoId))));
+    }
+    function capacityCoordinator(space) {
+      return isOwner() || (capacityAccess(space) && capacityKey().get('coordinator',false) == true);
+    }
+    function capacityRoot(space) { return /databases/$(database)/documents/capacity/$(space); }
+    function capacityBoard(space,month) { return /databases/$(database)/documents/capacity/$(space)/months/$(month); }
+    function capacityTransfer(space,id) { return /databases/$(database)/documents/capacity/$(space)/transfers/$(id); }
+    function capacityPrivate(space,id) { return /databases/$(database)/documents/capacityAudit/$(space)/entries/$(id); }
+    function validPhone(p) { return p is string && (p == '' || p.matches('^\\+420[0-9]{9}$')); }
+    function validEmail(e) { return e is string && e.size() <= 254 && (e == '' || e.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')); }
+    function validCapacityPerson(space,uid,d) {
+      let u=getAfter(userPath(uid)).data;
+      let k=getAfter(keyPath(u.activationKeyId)).data;
+      return d.keys().hasOnly(['uid','firstName','lastName','courierId','phone','email','homeWarehouse','threeRings','coordinator','status','updatedAt','lastAudit','plannable'])
+        && d.uid == uid && d.firstName == u.firstName && d.lastName == u.lastName && d.courierId == u.courierId
+        && d.status == u.status && d.threeRings == k.get('threeRings',false) && d.coordinator == k.get('coordinator',false)
+        && k.status == 'USED' && k.userId == uid && k.deviceId == u.deviceId
+        && (k.get('test',false) ? space == 'demo-'+k.demoId : space == 'live')
+        && d.homeWarehouse in ['LIBOC','CHRASTANY','HORNI_POCERNICE']
+        && validPhone(d.phone) && validEmail(d.email) && d.updatedAt == request.time
+        && (!k.get('requireContacts',false) || (d.phone != '' && d.email != ''));
+    }
+    function validCapacityDays(days,month) {
+      let extra=capacityKey().get('threeRings',false) ? '|WORK[|]390[|]3[|][^\\x1F]{0,600}' : '';
+      let row=month+'-(0[1-9]|[12][0-9]|3[01])[|](WORK[|](0|[1-9][0-9]{0,2}|1[0-3][0-9]{2}|14[0-3][0-9])[|]4[|][^\\x1F]{0,600}|(OFF|CLEAR)[|]0[|]0[|][^\\x1F]{0,600}|IMPORTANT[|]0[|]0[|][^\\s\\p{Z}\\p{Cf}\\x1F][^\\x1F]{0,599}'+extra+')';
+      return days is list && days.size() > 0 && days.size() <= 31
+        && days.join('\u001f').matches('(?s)^('+row+')(\\x1F'+row+'){0,30}$');
+    }
+    function acceptingTransfer(space,before,after) {
+      let id=after.get('transferId','');
+      let old=get(capacityTransfer(space,id)).data;
+      let offer=getAfter(capacityTransfer(space,id)).data;
+      return capacityAccess(space) && old.uid == request.auth.uid && old.status == 'PENDING'
+        && offer.status == 'ACCEPTED' && offer.respondedAt == request.time
+        && before.revision == old.expectedRevision && after.revision == before.revision+1
+        && after.assignments.diff(before.assignments).affectedKeys().hasOnly([request.auth.uid])
+        && before.assignments.get(request.auth.uid,[]) == old.before && after.assignments[request.auth.uid] == old.after
+        && after.diff(before).affectedKeys().hasOnly(['assignments','revision','transferId','updatedAt'])
+        && after.updatedAt == request.time;
+    }
+    function capacityAcceptance(space,month) {
+      return acceptingTransfer(space,get(capacityBoard(space,month)).data,getAfter(capacityBoard(space,month)).data);
+    }
+    function capacityAudited(space,id,action) {
+      let a=getAfter(capacityPrivate(space,id)).data;
+      return a.actorUid == request.auth.uid && a.action == action && a.at == request.time;
+    }
+    function validCapacityAuthor(displayUid) { return isOwner() || displayUid == request.auth.uid; }
+    match /capacityMeta/{id} { allow read,write: if isOwner(); }
+    match /capacity/{space}/config/{warehouse} {
+      allow read: if capacityAccess(space);
+      allow create,update: if capacityCoordinator(space) && warehouse in ['LIBOC','CHRASTANY','HORNI_POCERNICE']
+        && request.resource.data.keys().hasOnly(['weekdays','dates','updatedAt','auditId'])
+        && request.resource.data.weekdays is map && request.resource.data.dates is map && request.resource.data.updatedAt == request.time
+        && capacityAudited(space,request.resource.data.auditId,'LIMITS');
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/people/{uid} {
+      allow get: if capacityAccess(space) && (request.auth.uid == uid || capacityCoordinator(space));
+      allow list: if capacityCoordinator(space);
+      allow create: if isOwner() || (signedIn() && request.auth.uid == uid && validCapacityPerson(space,uid,request.resource.data));
+      allow update: if isOwner() ||
+        (capacityAccess(space) && request.auth.uid == uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['phone','email','firstName','lastName','courierId','status','threeRings','coordinator','updatedAt'])
+          && validCapacityPerson(space,uid,request.resource.data)) ||
+        (capacityCoordinator(space) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['homeWarehouse','updatedAt','lastAudit'])
+          && request.resource.data.homeWarehouse in ['LIBOC','CHRASTANY','HORNI_POCERNICE'] && request.resource.data.updatedAt == request.time
+          && capacityAudited(space,request.resource.data.lastAudit,'PERSON'));
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/people/{uid}/months/{month} {
+      allow read: if capacityAccess(space) && (uid == request.auth.uid || capacityCoordinator(space));
+      allow create,update: if (capacityCoordinator(space) || (uid == request.auth.uid && capacityAcceptance(space,month)))
+        && request.resource.data.keys().hasOnly(['month','revision','blocks','updatedAt']) && request.resource.data.month == month
+        && request.resource.data.blocks == getAfter(capacityBoard(space,month)).data.assignments.get(uid,[])
+        && request.resource.data.revision == getAfter(capacityBoard(space,month)).data.revision
+        && request.resource.data.blocks is list && request.resource.data.blocks.size() <= 31 && request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/people/{uid}/notices/{id} {
+      allow read: if capacityAccess(space) && (uid == request.auth.uid || capacityCoordinator(space));
+      allow create: if (capacityCoordinator(space) || (request.auth.uid == uid && request.resource.data.type == 'SCHEDULE' && capacityAcceptance(space,request.resource.data.month)))
+        && request.resource.data.title is string && request.resource.data.title.size() <= 200 && request.resource.data.createdAt == request.time;
+      allow update: if capacityAccess(space) && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) && request.resource.data.read == true;
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/people/{uid}/pushTokens/{id} {
+      allow read: if isOwner();
+      allow create,update: if space == 'live' && capacityAccess(space) && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['token','updatedAt']) && request.resource.data.token is string
+        && request.resource.data.token.size() >= 20 && request.resource.data.token.size() <= 4096 && request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner() || (space == 'live' && capacityAccess(space) && request.auth.uid == uid);
+    }
+    match /capacity/{space}/months/{month} {
+      allow read: if capacityCoordinator(space);
+      allow create: if capacityCoordinator(space) && request.resource.data.keys().hasOnly(['month','revision','assignments','displayUid','acknowledgement','updatedAt','auditId'])
+        && month.matches('^[0-9]{4}-[0-9]{2}$') && request.resource.data.month == month && request.resource.data.revision == 1
+        && request.resource.data.assignments is map && request.resource.data.assignments.size() <= 180
+        && validCapacityAuthor(request.resource.data.displayUid) && request.resource.data.updatedAt == request.time
+        && capacityAudited(space,request.resource.data.auditId,'PUBLISH');
+      allow update: if (capacityCoordinator(space) && request.resource.data.keys().hasOnly(['month','revision','assignments','displayUid','acknowledgement','updatedAt','transferId','auditId'])
+        && request.resource.data.month == month && request.resource.data.revision == resource.data.revision+1
+        && request.resource.data.assignments is map && request.resource.data.assignments.size() <= 180
+        && validCapacityAuthor(request.resource.data.displayUid) && request.resource.data.updatedAt == request.time
+        && capacityAudited(space,request.resource.data.auditId,'PUBLISH')) || acceptingTransfer(space,resource.data,request.resource.data);
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/availability/{month} {
+      allow read: if capacityAccess(space);
+      allow create,update: if (capacityCoordinator(space) || capacityAcceptance(space,month))
+        && request.resource.data.keys().hasOnly(['month','revision','counts','updatedAt','transferId']) && request.resource.data.month == month
+        && request.resource.data.revision == getAfter(capacityBoard(space,month)).data.revision && request.resource.data.counts is map
+        && request.resource.data.updatedAt == request.time
+        && (capacityCoordinator(space) || request.resource.data.counts == getAfter(capacityTransfer(space,request.resource.data.transferId)).data.afterCounts);
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/requests/{id} {
+      allow read: if capacityAccess(space) && (resource.data.uid == request.auth.uid || capacityCoordinator(space));
+      allow create: if capacityAccess(space) && request.resource.data.keys().hasOnly(['uid','month','homeWarehouse','days','status','phase','createdAt'])
+        && request.resource.data.uid == request.auth.uid && request.resource.data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && request.resource.data.homeWarehouse == get(/databases/$(database)/documents/capacity/$(space)/people/$(request.auth.uid)).data.homeWarehouse
+        && request.resource.data.status == 'PENDING' && request.resource.data.phase in ['INITIAL','CHANGE'] && request.resource.data.createdAt == request.time
+        && validCapacityDays(request.resource.data.days,request.resource.data.month);
+      allow update: if capacityAccess(space) && resource.data.status == 'PENDING' && (
+        (resource.data.uid == request.auth.uid && request.resource.data.status == 'WITHDRAWN' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])) ||
+        (capacityCoordinator(space) && request.resource.data.status in ['APPROVED','ADJUSTED','REJECTED']
+          && validCapacityAuthor(request.resource.data.displayUid) && request.resource.data.decidedAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','comment','decidedAt','displayUid','auditId'])
+          && (capacityAudited(space,request.resource.data.auditId,'REQUEST_'+request.resource.data.status) || capacityAudited(space,request.resource.data.auditId,'PUBLISH'))));
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/transfers/{id} {
+      allow read: if capacityAccess(space) && (resource.data.uid == request.auth.uid || capacityCoordinator(space));
+      allow create: if capacityCoordinator(space) && request.resource.data.keys().hasOnly(['uid','month','expectedRevision','before','after','afterCounts','status','displayUid','createdAt'])
+        && request.resource.data.status == 'PENDING' && validCapacityAuthor(request.resource.data.displayUid)
+        && request.resource.data.createdAt == request.time && request.resource.data.after is list && request.resource.data.after.size() <= 31
+        && request.resource.data.afterCounts is map && request.resource.data.expectedRevision == get(capacityBoard(space,request.resource.data.month)).data.revision
+        && request.resource.data.before == get(capacityBoard(space,request.resource.data.month)).data.assignments.get(request.resource.data.uid,[])
+        && capacityAudited(space,id,'TRANSFER_OFFER');
+      allow update: if capacityAccess(space) && resource.data.uid == request.auth.uid && resource.data.status == 'PENDING'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','respondedAt'])
+        && request.resource.data.respondedAt == request.time && (request.resource.data.status == 'REJECTED' ||
+          (request.resource.data.status == 'ACCEPTED' && capacityAcceptance(space,resource.data.month)));
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacity/{space}/logs/{id} {
+      allow read: if capacityCoordinator(space);
+      allow create: if (capacityCoordinator(space) || (capacityAccess(space) && request.resource.data.action == 'TRANSFER_ACCEPTED' && capacityAcceptance(space,request.resource.data.details.month)))
+        && request.resource.data.keys().hasOnly(['action','displayUid','details','at']) && validCapacityAuthor(request.resource.data.displayUid)
+        && request.resource.data.at == request.time && getAfter(capacityPrivate(space,id)).data.actorUid == request.auth.uid
+        && getAfter(capacityPrivate(space,id)).data.displayUid == request.resource.data.displayUid;
+      allow delete: if isOwner() && space != 'live';
+    }
+    match /capacityAudit/{space}/entries/{id} {
+      allow read: if isOwner();
+      allow create: if (capacityCoordinator(space) || (capacityAccess(space) && request.resource.data.action == 'TRANSFER_ACCEPTED' && capacityAcceptance(space,request.resource.data.details.month)))
+        && request.resource.data.keys().hasOnly(['actorUid','displayUid','action','details','at'])
+        && request.resource.data.actorUid == request.auth.uid && validCapacityAuthor(request.resource.data.displayUid)
+        && request.resource.data.at == request.time;
+      // Actual actor is append-only, including for the owner. Resetting demo preserves this history.
+      allow update,delete: if false;
     }
     // Only the owner can search across different accounts and buildings.
     match /{path=**}/months/{doc} { allow read: if isOwner(); }

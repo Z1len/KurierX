@@ -40,7 +40,7 @@ export function filterData(data, f) {
     const group = r.orders.map((o,i) => ({...o, n:i+1, ring:r, uid:r.uid, date:r.date}))
     const found = all ? group : group.filter(o => match(f.q,base,o.address,o.name,o.cargo,o.hash))
     if (all || found.length) {
-      rings.push({...r,count:r.orders.length,total:sum(r.orders,'tipHellers')})
+      rings.push({...r,count:Number.isInteger(r.orderCount)?r.orderCount:r.orders.length,total:Number.isInteger(r.tipHellers)?r.tipHellers:sum(r.orders,'tipHellers')})
       hits.add(r.uid)
       orders.push(...found)
     }
@@ -64,7 +64,10 @@ export function filterData(data, f) {
     if (!metrics.has(uid)) metrics.set(uid,{uid, rings:0,blocks:0,count:0,total:0})
     return metrics.get(uid)
   }
-  for (const r of rings) metric(r.uid).rings++
+  for (const r of rings) {
+    const m=metric(r.uid);m.rings++
+    if(Number.isInteger(r.orderCount)){m.count+=r.orderCount;m.total+=Number(r.tipHellers)||0}
+  }
   for (const b of blocks) metric(b.uid).blocks++
   for (const o of orders) {
     const m = metric(o.uid)
@@ -88,6 +91,7 @@ export function validateTeam(collection,doc) {
   function text(s) { return typeof s === 'string' ? s.slice(0,512) : '' }
   function num(n) { return Number.isSafeInteger(n) ? n : null }
   if (collection==='rings') {
+    for(const key of ['orderCount','packages','tipHellers'])if(!Number.isSafeInteger(doc[key]))delete doc[key]
     doc.warehouse=text(doc.warehouse)
     doc.type=text(doc.type)
     doc.startedAt=num(doc.startedAt)

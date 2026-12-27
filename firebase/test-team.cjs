@@ -59,6 +59,8 @@ async function run(){
   await deny(setDoc(doc(a,'ownerNotes/entry'),{note:'test'}))
   await ok(setDoc(doc(owner,'ownerNotes/entry'),{note:'test'}))
   await deny(getDoc(doc(a,'ownerNotes/entry')))
+  await ok(setDoc(doc(a,route),{...fields,orderCount:12,packages:34,tipHellers:5000}))
+  await deny(setDoc(doc(a,route),{...fields,orders:[{name:'Private customer',address:'Private address'}]}))
   for(const coll of ['reports','points','rings','records','months']){
    await ok(getDocs(collectionGroup(owner,coll)))
    await deny(getDocs(collectionGroup(a,coll)))

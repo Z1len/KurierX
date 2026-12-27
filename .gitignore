@@ -13,3 +13,8 @@ local.properties
 app/release/
 *.tmp
 domain-check.jar
+
+**/node_modules/
+*-debug.log
+.firebase/
+**/node_modules

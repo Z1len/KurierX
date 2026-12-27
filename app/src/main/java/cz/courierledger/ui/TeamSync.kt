@@ -32,16 +32,12 @@ internal data class ShareBatch(val routes: List<RouteEntity>, val orders: List<S
         val byRoute = orders.groupBy { it.order.routeId }
         for(r in routes) {
             if (r.accountUid!=uid || r.deletedAt!=null || !r.confirmed) continue
-            val stops = byRoute[r.id].orEmpty().filter { it.order.deletedAt==null }.map { row ->
-                val o = row.order
-                linkedMapOf("name" to (row.firstName+" "+row.lastName).trim(), "address" to o.rawAddress,
-                    "hash" to AddressHints.id(o.rawAddress), "packages" to o.packages, "tipHellers" to o.tipHellers,
-                    "cargo" to o.cargo,"lat" to o.latitude,"lon" to o.longitude,
-                    "floor" to o.deliveryFloor, "window" to o.deliveryWindow)
-            }
+            val stops = byRoute[r.id].orEmpty().filter { it.order.deletedAt==null }
             put("rings/"+r.id, linkedMapOf("uid" to uid, "date" to r.routeDate, "type" to r.routeType.name,
                 "warehouse" to r.warehouse.name, "routeId" to r.id.toString(), "startedAt" to r.startedAt,
-                "finishedAt" to r.finishedAt, "orders" to stops))
+                "finishedAt" to r.finishedAt, "orders" to emptyList<Any>(),
+                "orderCount" to stops.size,"packages" to stops.sumOf{it.order.packages},
+                "tipHellers" to stops.sumOf{it.order.tipHellers}))
         }
         for((month,rows) in blocks.filter { it.accountUid==uid && it.deletedAt==null }.groupBy { it.date.take(7) }) {
             put("months/"+month,linkedMapOf("uid" to uid,"month" to month,"blocks" to rows.map {
@@ -53,7 +49,7 @@ internal data class ShareBatch(val routes: List<RouteEntity>, val orders: List<S
 }
 
 private val sharingStatus=MutableStateFlow<Pair<String,String>?>(null)
-private const val NOTICE="Владелец KurierX видит блоки календаря, завершённые кольца, имена и адреса клиентов, точки доставки, пакеты, этаж, время, карго и чаевые. Скриншоты, PIN и личные заметки остаются на телефоне."
+private const val NOTICE="Владелец KurierX видит блоки календаря, завершённые кольца, количество заказов и пакетов, общую сумму чаевых. Имена, адреса и точки клиентов, карго, этажи, скриншоты, PIN и личные заметки остаются на телефоне."
 
 @Composable
 internal fun TeamStatus(uid:String) {

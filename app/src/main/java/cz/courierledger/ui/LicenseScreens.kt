@@ -1,5 +1,8 @@
 package cz.courierledger.ui
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -54,6 +57,8 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
     var first by remember { mutableStateOf("") }
     var last by remember { mutableStateOf("") }
     var courierId by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
     var key by remember { mutableStateOf("") }
     var error by remember(initialMessage) { mutableStateOf(initialMessage) }
     var busy by remember { mutableStateOf(false) }
@@ -61,7 +66,7 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 24.dp),
+            Modifier.fillMaxSize().imePadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -76,9 +81,11 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
                         OutlinedTextField(first, { first = it.take(40) }, label = { Text("Имя латиницей") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(last, { last = it.take(50) }, label = { Text("Фамилия латиницей") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(courierId, { courierId = it.take(30) }, label = { Text("Код курьера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(cz.courierledger.capacity.phoneView(phone),{phone=it.filter(Char::isDigit).take(9)},prefix={Text("+420 ")},label={Text("Чешский телефон · 9 цифр")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Phone))
+                        OutlinedTextField(email,{email=it.take(254)},label={Text("Email")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Email))
                         Button(
                             onClick = { error = null; step = 2 },
-                            enabled = first.isNotBlank() && last.isNotBlank() && courierId.isNotBlank(),
+                            enabled = first.isNotBlank() && last.isNotBlank() && courierId.isNotBlank() && cz.courierledger.capacity.czechPhone(phone)!=null && cz.courierledger.capacity.contactEmail(email)!=null,
                             modifier = Modifier.fillMaxWidth()
                         ) { Text("Продолжить") }
                     } else {
@@ -92,7 +99,7 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
                             onClick = {
                                 busy = true; error = null
                                 scope.launch {
-                                    runCatching { manager.activate(first, last, courierId, key) }
+                                    runCatching { manager.activate(first, last, courierId, key,phone,email) }
                                         .onFailure { error = it.message ?: "Не удалось активировать KurierX" }
                                     busy = false
                                 }
@@ -242,7 +249,14 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
                         }
                         else -> Text("Нет активной сессии")
                     }
-                    if (state is LicenseState.Active) TeamStatus(state.profile.uid)
+                    if (state is LicenseState.Active) {
+                        var contacts by remember(state.profile.uid){mutableStateOf(false)}
+                        var contactData by remember(state.profile.uid){mutableStateOf<Map<String,Any?>>(emptyMap())}
+                        DisposableEffect(state.profile.uid){val l=FirebaseFirestore.getInstance().collection("capacity").document("live").collection("people").document(state.profile.uid).addSnapshotListener{d,_->contactData=d?.data.orEmpty()};onDispose{l.remove()}}
+                        OutlinedButton(onClick={contacts=true}){Text("Телефон и email")}
+                        if(contacts)cz.courierledger.capacity.ContactDialog(state.profile,contactData,{contacts=false})
+                        TeamStatus(state.profile.uid)
+                    }
                     if (state is LicenseState.Active || state == LicenseState.Owner) {
                         HorizontalDivider()
                         Text("Заблокируй приложение и вернись в тот же аккаунт по PIN на этом телефоне. Не удаляй приложение и не очищай его данные.",
@@ -264,6 +278,7 @@ fun AccountScreen(manager: LicenseManager, state: LicenseState, onBack: () -> Un
 
 @Composable
 fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
+    val context=LocalContext.current
     val db = remember { FirebaseFirestore.getInstance() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -275,6 +290,9 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
     var message by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var newTrainer by remember { mutableStateOf(false) }
+    var newTest by remember { mutableStateOf(false) }
+    var newCoordinator by remember { mutableStateOf(false) }
+    var newThree by remember { mutableStateOf(false) }
     var toggle by remember { mutableStateOf<OwnerKeyRecord?>(null) }
     var keyToDelete by remember { mutableStateOf<OwnerKeyRecord?>(null) }
 
@@ -308,10 +326,14 @@ fun OwnerControlScreen(manager: LicenseManager, onBack: () -> Unit) {
                         Text("Ключ для Školitel",Modifier.weight(1f),fontWeight=FontWeight.Bold)
                         Switch(newTrainer,{ newTrainer=it }, enabled=!busy)
                     }
+                    listOf("Для теста (веб, отдельные данные)" to 0,"Координатор (веб-панель)" to 1,"Право 06:30 · 3 кольца" to 2).forEach { (label,n) ->
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text(label,Modifier.weight(1f));Switch(when(n){0->newTest;1->newCoordinator;else->newThree},{when(n){0->newTest=it;1->newCoordinator=it;else->newThree=it}},enabled=!busy)}
+                    }
+                    OutlinedButton(onClick={context.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(cz.courierledger.capacity.CAPACITY_URL)))}){Text("Планирование и демо на сайте")}
                     Button(enabled = !busy, onClick = {
                         busy = true
                         scope.launch {
-                            runCatching { manager.generateActivationKey(newTrainer) }
+                            runCatching { manager.generateActivationKey(newTrainer,newTest,newCoordinator,newThree) }
                                 .onSuccess { generatedKey = it; newTrainer=false; clipboard.setText(AnnotatedString(it)); message = "✓ Ключ создан и скопирован" }
                                 .onFailure { message = it.message }
                             busy = false

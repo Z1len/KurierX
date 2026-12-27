@@ -265,11 +265,14 @@ class LicenseManager(private val context: Context) {
         }
     }
 
-    suspend fun activate(firstName: String, lastName: String, courierId: String, rawKey: String) = withContext(Dispatchers.IO) {
+    suspend fun activate(firstName: String, lastName: String, courierId: String, rawKey: String, phone: String = "", email: String = "") = withContext(Dispatchers.IO) {
         require(firstName.matches(Regex("^[A-Za-z][A-Za-z '\\-]{1,39}$"))) { "Имя укажи латиницей" }
         require(lastName.matches(Regex("^[A-Za-z][A-Za-z '\\-]{1,49}$"))) { "Фамилию укажи латиницей" }
         require(courierId.matches(Regex("^[A-Za-z0-9_-]{2,30}$"))) { "Проверь ID курьера" }
 
+        val number=cz.courierledger.capacity.czechPhone(phone)
+        val mail=cz.courierledger.capacity.contactEmail(email)
+        require(number!=null && mail!=null) { "Укажи чешский телефон и правильный email" }
         val key = normalizeKey(rawKey)
         require(key.startsWith("KX") && key.length == 14) { "Неверный формат ключа" }
         check(state.value is LicenseState.NeedsActivation && !prefs.contains("uid")) {
@@ -288,6 +291,11 @@ class LicenseManager(private val context: Context) {
             val keySnap = tr.get(keyRef)
             if (!keySnap.exists()) error("Такого ключа не существует")
             if (keySnap.getString("status") != "UNUSED") error("Ключ уже использован или недействителен")
+            check(keySnap.getBoolean("test")!=true && keySnap.getBoolean("coordinator")!=true) { "Этот ключ предназначен для входа через сайт планирования" }
+            tr.set(db.collection("capacity").document("live").collection("people").document(uid),mapOf(
+                "uid" to uid,"firstName" to firstName.trim(),"lastName" to lastName.trim(),"courierId" to courierId.trim(),
+                "phone" to number,"email" to mail,"homeWarehouse" to cz.courierledger.settings.AppSettings(context).defaultWarehouse.name,
+                "threeRings" to (keySnap.getBoolean("threeRings")==true),"coordinator" to false,"status" to "ACTIVE","updatedAt" to FieldValue.serverTimestamp()))
 
             tr.update(keyRef, mapOf(
                 "status" to "USED",
@@ -347,21 +355,21 @@ class LicenseManager(private val context: Context) {
     fun deviceLabel(): String = listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ").trim()
     fun currentDeviceCode(): String = "KX-${deviceId().take(4).uppercase()}-${deviceId().drop(4).take(4).uppercase()}"
 
-    suspend fun generateActivationKey(trainer: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun generateActivationKey(trainer: Boolean = false, test: Boolean = false, coordinator: Boolean = false, threeRings: Boolean = false): String = withContext(Dispatchers.IO) {
         check(auth.currentUser?.uid == KURIERX_OWNER_UID) { "Нет OWNER-доступа" }
         val bytes = ByteArray(10).also { SecureRandom().nextBytes(it) }
         val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val body = bytes.joinToString("") { b -> alphabet[(b.toInt() and 0xff) % alphabet.length].toString() }
         val display = "KX-${body.substring(0,4)}-${body.substring(4,8)}-${body.substring(8,10)}${randomPair(alphabet)}"
         val id = sha256(normalizeKey(display))
-        Tasks.await(db.collection("activation_keys").document(id).set(mapOf(
-            "displayKey" to display,
-            "trainer" to trainer,
-            "status" to "UNUSED",
-            "createdBy" to KURIERX_OWNER_UID,
-            "createdAt" to FieldValue.serverTimestamp(),
-            "keySuffix" to display.takeLast(4),
-        )))
+        val fields=mutableMapOf<String,Any>("displayKey" to display,"trainer" to trainer,"status" to "UNUSED",
+            "createdBy" to KURIERX_OWNER_UID,"createdAt" to FieldValue.serverTimestamp(),"keySuffix" to display.takeLast(4),
+            "test" to test,"coordinator" to coordinator,"threeRings" to threeRings,"requireContacts" to (!test&&!coordinator))
+        Tasks.await(db.runTransaction {tx->
+            if(test){val counter=db.collection("capacityMeta").document("testCounter");val n=(tx.get(counter).getLong("next")?:0L)+1
+                fields["testIndex"]=n;fields["demoId"]="default";fields["homeWarehouse"]="LIBOC";tx.set(counter,mapOf("next" to n))}
+            tx.set(db.collection("activation_keys").document(id),fields)
+        })
         audit("KEY_CREATED", id, display.takeLast(4))
         display
     }

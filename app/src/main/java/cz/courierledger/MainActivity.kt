@@ -12,6 +12,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PortalSession.route(intent)
+        cz.courierledger.capacity.CapacityNavigation.route(intent)
         WarehouseService.handleReviewIntent(this, intent)
         setContent { CourierApp((application as CourierLedgerApp).repository) }
     }
@@ -19,6 +20,7 @@ class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         PortalSession.route(intent)
+        cz.courierledger.capacity.CapacityNavigation.route(intent)
         WarehouseService.handleReviewIntent(this, intent)
     }
 }

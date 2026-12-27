@@ -111,6 +111,11 @@ interface CourierDao {
     @Query("DELETE FROM trip_drafts WHERE shiftId = :shiftId AND token = :token")
     suspend fun clearDraft(shiftId: Long, token: String): Int
 
+    @Query("SELECT newValue FROM audit_log WHERE entityType='CapacityMonth' AND entityId=:id ORDER BY id DESC LIMIT 1")
+    suspend fun capacityRevision(id: String): String?
+    @Query("UPDATE calendar_entries SET deletedAt=:at WHERE date BETWEEN :from AND :to AND deletedAt IS NULL AND (accountUid=:uid OR (:legacy=1 AND accountUid IS NULL))")
+    suspend fun replaceCapacityRange(uid:String,from:String,to:String,at:Long,legacy:Boolean)
+
     @Insert suspend fun insertCalendar(v: CalendarEntryEntity): Long
     @Insert suspend fun insertCalendars(v: List<CalendarEntryEntity>): List<Long>
     @Update suspend fun updateCalendar(v: CalendarEntryEntity)

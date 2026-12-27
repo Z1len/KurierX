@@ -1,7 +1,7 @@
 name: Verify address reports in local Firestore
 on:
   push:
-    branches: [feature/kurierx-fuelfinder-android]
+    branches: [feature/kurierx-fuelfinder-android, feature/kurierx-270-capacity]
     paths: ['firebase/**', '.github/workflows/verify-hints.yml']
 permissions:
   contents: read
@@ -25,6 +25,7 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund --no-save firebase-tools@14 @firebase/rules-unit-testing@5 firebase@12
       - run: npx --no-install firebase emulators:exec --config test-emulator.json --project demo-kurierx --only firestore "node test-hints.cjs && node test-team.cjs && node test-lessons.mjs"
+      - run: npx --no-install firebase emulators:exec --config test-capacity.json --project demo-kurierx --only firestore "node test-capacity.cjs"
   sessions:
     if: startsWith(github.event.head_commit.message, 'Test Android sessions')
     runs-on: ubuntu-latest
@@ -57,7 +58,7 @@ jobs:
           cd "$dst"
           mv app/src/main/java original
           mkdir -p app/src/main/java
-          cp original/cz/courierledger/security/{SessionAccess,PinManager,LicenseManager}.kt original/cz/courierledger/training/{TrainingData,TrainingStore,CzechExam}.kt "$GITHUB_WORKSPACE/firebase/SessionProbe.kt" app/src/main/java/
+          cp original/cz/courierledger/capacity/CapacityModels.kt original/cz/courierledger/security/{SessionAccess,PinManager,LicenseManager}.kt original/cz/courierledger/training/{TrainingData,TrainingStore,CzechExam}.kt "$GITHUB_WORKSPACE/firebase/SessionProbe.kt" app/src/main/java/
           cat > app/src/main/AndroidManifest.xml <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>

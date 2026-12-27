@@ -18,6 +18,12 @@ class TeamSyncTest {
         assertNull(completed(block.copy(importRequestId="revoked")))
         assertNull(completed(block.copy(source=DataSource.MANUAL)))
     }
+    @Test fun customerDetailsNeverEnterSharedDocuments(){
+        val row=SharedDelivery(OrderEntity(routeId=5,customerId=17,rawAddress="PRIVATE ADDRESS",normalizedAddress="private",packages=6,tipHellers=900,cargo="PRIVATE CARGO",latitude=50.1,longitude=14.2),"PRIVATE FIRST","PRIVATE LAST")
+        val fields=ShareBatch(listOf(route),listOf(row),emptyList(),null).documents("current").getValue("rings/5")
+        assertEquals(1,fields["orderCount"]);assertEquals(6,fields["packages"]);assertEquals(900L,fields["tipHellers"])
+        assertEquals(emptyList<Any>(),fields["orders"]);assertFalse(fields.toString().contains("PRIVATE"));assertFalse(fields.containsKey("lat"))
+    }
     @Test fun oldRecordsOtherAccountsAndUnconfirmedRingsStayLocal(){
         val batch=ShareBatch(listOf(route,route.copy(id=6,accountUid=null),route.copy(id=8,confirmed=false),
             route.copy(id=7,accountUid="other")),emptyList(),listOf(block.copy(accountUid=null),block),request)
