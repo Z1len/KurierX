@@ -159,15 +159,25 @@ export async function connect(project, email, password) {
       } else check(cur.status==='UNUSED')
       tx.update(k,{trainer:enabled})
     },enabled?'ON':'OFF'),
-    issue: async trainer => {
+    issue: async (trainer,options={}) => {
       const displayKey = newKey(), id = await digest(displayKey.replaceAll('-',''))
       await mutate('KEY_CREATED',id,async tx => {
         const k=ref('activation_keys',id)
         check(!(await tx.get(k)).exists())
-        tx.set(k,{displayKey,status:'UNUSED',trainer,createdAt:timestamp(),createdBy:OWNER,keySuffix:displayKey.slice(-4)})
+        const extra={test:options.test===true,coordinator:options.coordinator===true,threeRings:options.threeRings===true,requireContacts:!options.test&&!options.coordinator}
+        if(extra.test){const counter=ref('capacityMeta','testCounter'),n=((await tx.get(counter)).data()?.next??0)+1
+          extra.testIndex=n;extra.demoId=options.demoId||'default';extra.homeWarehouse='LIBOC';tx.set(counter,{next:n})}
+        tx.set(k,{displayKey,status:'UNUSED',trainer,...extra,createdAt:timestamp(),createdBy:OWNER,keySuffix:displayKey.slice(-4)})
       },displayKey.slice(-4))
       return displayKey
     },
+    capacityRole: (key,field,enabled)=>mutate('CAPACITY_ROLE',key._id,async tx=>{
+      check(['coordinator','threeRings'].includes(field))
+      const k=ref('activation_keys',key._id),cur=(await tx.get(k)).data();check(cur&&cur.status===key.status&&cur.userId===key.userId)
+      let contact,person
+      if(cur.userId){contact=ref('capacity',cur.test?'demo-'+cur.demoId:'live','people',cur.userId);person=(await tx.get(contact)).data()}
+      tx.update(k,{[field]:enabled});if(person)tx.update(contact,{[field]:enabled,updatedAt:timestamp()})
+    },field+':'+enabled),
     removeKey: key => mutate('KEY_DELETED',key._id,async tx => {
       const k=ref('activation_keys',key._id)
       check((await tx.get(k)).data()?.status==='UNUSED')
@@ -178,17 +188,18 @@ export async function connect(project, email, password) {
       check(firstName && lastName && courierId && /^[a-zA-Z0-9_-]{2,30}$/.test(courierId),'Проверь имя и ID курьера')
       const u=ref('users',user.uid), prior=(await tx.get(u)).data()
       check(prior && prior.firstName===user.firstName && prior.lastName===user.lastName && prior.courierId===user.courierId)
-      tx.update(u,{firstName,lastName,courierId,updatedAt:timestamp()})
+      const k=(await tx.get(ref('activation_keys',prior.activationKeyId))).data(),cp=ref('capacity',k?.test?'demo-'+k.demoId:'live','people',user.uid),capacity=(await tx.get(cp)).data()
+      tx.update(u,{firstName,lastName,courierId,updatedAt:timestamp()});if(capacity)tx.update(cp,{firstName,lastName,courierId,updatedAt:timestamp()})
     }),
     status: (user,status,reason) => mutate('USER_STATUS',user.uid,async tx => {
       const u=ref('users',user.uid), d=ref('devices',user.deviceId), b=ref('blacklist',user.deviceId)
-      const current=(await tx.get(u)).data(), device=(await tx.get(d)).data()
+      const current=(await tx.get(u)).data(), device=(await tx.get(d)).data();const k=(await tx.get(ref('activation_keys',current.activationKeyId))).data();const cp=ref('capacity',k?.test?'demo-'+k.demoId:'live','people',user.uid),capacity=(await tx.get(cp)).data()
       check(current && current.status===user.status && current.deviceId===user.deviceId && device?.uid===user.uid)
       check(['ACTIVE','FROZEN','BLACKLISTED'].includes(status))
       if (status==='BLACKLISTED') tx.set(b,{uid:user.uid,deviceId:user.deviceId,reason,createdAt:timestamp()})
       else if (current.status==='BLACKLISTED') tx.delete(b)
       tx.update(u,{status,updatedAt:timestamp()})
-      tx.update(d,{status})
+      tx.update(d,{status});if(capacity)tx.update(cp,{status,updatedAt:timestamp()})
     },status),
     request: (uid,month,previous) => mutate('REQUEST_BLOCKS',uid,async tx => {
       const r=ref('teamRequests',uid), prior=(await tx.get(r)).data()
