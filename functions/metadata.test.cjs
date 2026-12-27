@@ -1,0 +1,4 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),{personFields}=require('./metadata.cjs')
+const user={uid:'a',firstName:'Test',lastName:'1',courierId:'T1',status:'ACTIVE'},key={userId:'a',status:'USED',coordinator:true,threeRings:true}
+test('Owner status changes and entitlement revocation reach the planning directory',()=>{assert.equal(personFields({...user,status:'FROZEN'},key).status,'FROZEN');assert.equal(personFields(user,{...key,threeRings:false}).threeRings,false);assert.equal(personFields(user,{...key,coordinator:false}).coordinator,false)})
+test('Deleted user or missing, replaced and revoked key cannot remain plannable',()=>{assert.equal(personFields(null,key).status,'DELETED');for(const k of [null,{...key,status:'UNUSED'},{...key,userId:'b'}])assert.equal(personFields(user,k).status,'REVOKED')})

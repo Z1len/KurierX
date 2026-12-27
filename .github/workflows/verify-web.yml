@@ -26,7 +26,7 @@ jobs:
         run: |
           for f in public/*.mjs public/capacity/*.mjs; do node --check "$f"; done
           node --test test.mjs capacity-test.mjs
-          node --test ../functions/payload.test.cjs
+          node --test ../functions/*.test.cjs
           npm ci --ignore-scripts --no-audit --no-fund --prefix ../functions
           node -e "require('../functions/index.cjs')"
       - name: Exercise owner UI on desktop and phone with simulated services

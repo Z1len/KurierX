@@ -23,13 +23,15 @@ exports.capacityNotification=onDocumentCreated({document:'capacity/{space}/peopl
 // Metadata follows owner status and entitlement edits; do not create synthetic live couriers.
 async function refreshPerson(uid,fallbackUser,fallbackKey){
  if(!uid)return
- const db=getFirestore(),active=(await db.doc('users/'+uid).get()).data(),u=active??fallbackUser
- if(!u&&!fallbackKey)return
- const k=(u?(await db.doc('activation_keys/'+u.activationKeyId).get()).data():null)??fallbackKey
- if(!k)return
- const ref=db.doc(`capacity/${k.test?'demo-'+k.demoId:'live'}/people/${uid}`)
- await db.runTransaction(async tx=>{const current=await tx.get(ref);if(!current.exists)return
-  tx.update(ref,active?{firstName:active.firstName,lastName:active.lastName,courierId:active.courierId,status:k.status==='USED'?active.status:'REVOKED',threeRings:k.threeRings===true,coordinator:k.coordinator===true}:{status:'DELETED'})
+ const db=getFirestore()
+ await db.runTransaction(async tx=>{
+  const active=(await tx.get(db.doc('users/'+uid))).data(),u=active??fallbackUser
+  if(!u&&!fallbackKey)return
+  const liveKey=u?(await tx.get(db.doc('activation_keys/'+u.activationKeyId))).data():null,k=liveKey??fallbackKey
+  if(!k)return
+  const ref=db.doc(`capacity/${k.test?'demo-'+k.demoId:'live'}/people/${uid}`),current=await tx.get(ref)
+  if(!current.exists)return
+  tx.update(ref,require('./metadata.cjs').personFields(active,liveKey))
  })
 }
 exports.capacityUserMetadata=onDocumentWritten({document:'users/{uid}',region:'europe-west3',maxInstances:2,retry:true},event=>refreshPerson(event.params.uid,event.data?.before.data()))
