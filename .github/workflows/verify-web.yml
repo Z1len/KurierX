@@ -32,3 +32,4 @@ jobs:
           if ! command -v google-chrome >/dev/null; then python -m playwright install chromium; fi
           python smoke.py
           python capacity-smoke.py
+          python capacity-calendar-smoke.py
