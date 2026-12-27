@@ -38,6 +38,7 @@ def run(browser,width,role):
   sent=page.evaluate('window.calls.find(c=>c[0]===\'request\')');assert len(sent[2])==2 and all(d['kind']=='IMPORTANT' for d in sent[2])
  else:
   expect(page.locator('#app')).to_contain_text('Другой Курьер')
+  page.locator('[data-tab=limits]').click();page.locator('#limit-required').fill('7');page.locator('[data-tab=limits]').click();expect(page.locator('#limit-required')).to_have_value('7');page.locator('[data-tab=board]').click()
   page.locator('#search').fill('+420 720 420 111');expect(page.locator('#app')).not_to_contain_text('Другой Курьер');page.locator('#search').fill('')
   page.locator('[data-action=import]').click();page.locator('#schedule-file').set_input_files({'name':'schedule.csv','mimeType':'text/csv','buffer':b'courierId,date,warehouse,start,rings\nT1,2027-01-02,LIBOC,06:30,4'})
   page.locator('#import-file').click();expect(page.locator('[data-edit="a|2027-01-02"]')).to_have_text('06:30')

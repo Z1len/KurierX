@@ -84,3 +84,5 @@ export function assertCoverage(board,config,month){
  }
  return counts
 }
+
+export function configFields(config,warehouse){return {weekdays:clone(config[warehouse]?.weekdays??{}),dates:clone(config[warehouse]?.dates??{})}}
