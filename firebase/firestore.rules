@@ -480,13 +480,6 @@ service cloud.firestore {
       allow update: if capacityAccess(space) && uid == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) && request.resource.data.read == true;
       allow delete: if isOwner() && space != 'live';
     }
-    match /capacity/{space}/people/{uid}/pushTokens/{id} {
-      allow read: if isOwner();
-      allow create,update: if space == 'live' && capacityAccess(space) && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['token','updatedAt']) && request.resource.data.token is string
-        && request.resource.data.token.size() >= 20 && request.resource.data.token.size() <= 4096 && request.resource.data.updatedAt == request.time;
-      allow delete: if isOwner() || (space == 'live' && capacityAccess(space) && request.auth.uid == uid);
-    }
     match /capacity/{space}/months/{month} {
       allow read: if capacityCoordinator(space);
       allow create: if capacityCoordinator(space) && request.resource.data.keys().hasOnly(['month','revision','assignments','displayUid','acknowledgement','updatedAt','auditId'])

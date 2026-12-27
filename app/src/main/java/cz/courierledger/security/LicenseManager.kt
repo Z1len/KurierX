@@ -401,15 +401,25 @@ class LicenseManager(private val context: Context) {
         audit("KEY_DELETED", keyId, snapshot.getString("keySuffix").orEmpty())
     }
 
+    private fun capacityFields(batch:com.google.firebase.firestore.WriteBatch,uid:String,keyId:String?,fields:Map<String,Any>) {
+        val actualKey=keyId?:Tasks.await(db.collection("users").document(uid).get()).getString("activationKeyId")?:return
+        val key=Tasks.await(db.collection("activation_keys").document(actualKey).get())
+        val space=if(key.getBoolean("test")==true)"demo-"+(key.getString("demoId")?:"default") else "live"
+        val person=db.collection("capacity").document(space).collection("people").document(uid)
+        if(Tasks.await(person.get()).exists())batch.update(person,fields+("updatedAt" to FieldValue.serverTimestamp()))
+    }
+
     suspend fun updateUser(uid: String, firstName: String, lastName: String, courierId: String) = ownerOnly {
-        Tasks.await(db.collection("users").document(uid).update(mapOf(
-            "firstName" to firstName.trim(), "lastName" to lastName.trim(), "courierId" to courierId.trim(), "updatedAt" to FieldValue.serverTimestamp()
-        )))
+        val fields=mapOf<String,Any>("firstName" to firstName.trim(),"lastName" to lastName.trim(),"courierId" to courierId.trim())
+        val batch=db.batch();capacityFields(batch,uid,null,fields)
+        batch.update(db.collection("users").document(uid),fields+("updatedAt" to FieldValue.serverTimestamp()))
+        Tasks.await(batch.commit())
         audit("USER_UPDATED", uid, "$firstName $lastName / $courierId")
     }
 
     suspend fun setUserStatus(user: OwnerUserRecord, status: String) = ownerOnly {
         val batch = db.batch()
+        capacityFields(batch,user.uid,user.activationKeyId,mapOf("status" to status))
         batch.update(db.collection("users").document(user.uid), mapOf("status" to status, "updatedAt" to FieldValue.serverTimestamp()))
         if (user.deviceId.isNotBlank()) batch.update(db.collection("devices").document(user.deviceId), "status", status)
         Tasks.await(batch.commit())
@@ -418,6 +428,7 @@ class LicenseManager(private val context: Context) {
 
     suspend fun blacklist(user: OwnerUserRecord, reason: String) = ownerOnly {
         val batch = db.batch()
+        capacityFields(batch,user.uid,user.activationKeyId,mapOf("status" to "BLACKLISTED"))
         batch.set(db.collection("blacklist").document(user.deviceId), mapOf(
             "deviceId" to user.deviceId, "uid" to user.uid, "reason" to reason, "createdAt" to FieldValue.serverTimestamp()
         ))
@@ -429,6 +440,7 @@ class LicenseManager(private val context: Context) {
 
     suspend fun removeFromBlacklist(user: OwnerUserRecord) = ownerOnly {
         val batch = db.batch()
+        capacityFields(batch,user.uid,user.activationKeyId,mapOf("status" to "ACTIVE"))
         batch.delete(db.collection("blacklist").document(user.deviceId))
         batch.update(db.collection("users").document(user.uid), mapOf("status" to "ACTIVE", "updatedAt" to FieldValue.serverTimestamp()))
         batch.update(db.collection("devices").document(user.deviceId), "status", "ACTIVE")
@@ -438,6 +450,7 @@ class LicenseManager(private val context: Context) {
 
     suspend fun deleteUser(user: OwnerUserRecord) = ownerOnly {
         val batch = db.batch()
+        capacityFields(batch,user.uid,user.activationKeyId,mapOf("status" to "DELETED"))
         batch.delete(db.collection("users").document(user.uid))
         if (user.deviceId.isNotBlank()) batch.delete(db.collection("devices").document(user.deviceId))
         if (user.activationKeyId.isNotBlank()) batch.delete(db.collection("activation_keys").document(user.activationKeyId))

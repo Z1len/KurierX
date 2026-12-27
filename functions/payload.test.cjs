@@ -1,4 +1,0 @@
-const {test}=require('node:test'),assert=require('node:assert/strict'),{payload}=require('./payload.cjs')
-test('Demo can never produce a real push',()=>assert.equal(payload('demo-default','a','b',{}),null))
-test('No private reasons, phone, email or actor leak into notification',()=>{const p=payload('live','a','b',{type:'TRANSFER',reason:'medical',phone:'+420720420111',email:'private@example.com',actorUid:'owner'});const s=JSON.stringify(p);for(const x of ['medical','720420111','private@example','owner'])assert.ok(!s.includes(x));assert.equal(p.type,'TRANSFER')})
-test('Schedule delta includes only changed dates',()=>{const a={date:'2027-01-02',start:300};const p=payload('live','a','b',{before:[a,{date:'2027-01-03',start:300}],after:[a,{date:'2027-01-03',start:390}]});assert.ok(p.body.includes('2027-01-03'));assert.ok(!p.body.includes('2027-01-02'))})

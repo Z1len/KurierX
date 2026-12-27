@@ -24,7 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.firestore.*
-import com.google.firebase.messaging.FirebaseMessaging
 import com.google.android.gms.tasks.Tasks
 import cz.courierledger.addresses.currentUid
 import cz.courierledger.db.Warehouse
@@ -70,7 +69,6 @@ internal fun CapacityLink(repo:CourierRepository,profile:RemoteProfile) {
                         "status" to profile.status,"updatedAt" to FieldValue.serverTimestamp()))
                 }
             })}
-            runCatching{val token=Tasks.await(FirebaseMessaging.getInstance().token);savePushToken(profile.uid,token)}
         }
     }
     LaunchedEffect(profile.uid,repo){
@@ -89,16 +87,25 @@ internal fun CapacityLink(repo:CourierRepository,profile:RemoteProfile) {
             }
         }
     }
-    DisposableEffect(profile.uid){
+    DisposableEffect(profile.uid,lifecycle){
         val pref=context.getSharedPreferences("capacity-notices-"+profile.uid,Context.MODE_PRIVATE)
-        val l=store.person.collection("notices").orderBy("createdAt",Query.Direction.DESCENDING).limit(30).addSnapshotListener{snap,error->
-            if(error==null&&currentUid()==profile.uid)snap?.documents?.forEach {d->
-                if(!pref.getBoolean(d.id,false)){
-                    capacityNotification(context,d.id,d.getString("title")?:"Изменение графика",d.getString("month")?.let{"Открой календарь · $it"}?:"Открой календарь KurierX")
-                    pref.edit().putBoolean(d.id,true).apply()
+        var listener:ListenerRegistration?=null
+        fun stop(){listener?.remove();listener=null}
+        fun start(){if(listener!=null)return
+            listener=store.person.collection("notices").orderBy("createdAt",Query.Direction.DESCENDING).limit(30).addSnapshotListener{snap,error->
+                if(error==null&&currentUid()==profile.uid){
+                    val unseen=snap?.documents.orEmpty().filter{!pref.getBoolean(it.id,false)}
+                    unseen.firstOrNull()?.let{d->
+                        capacityNotification(context,d.id,d.getString("title")?:"Изменение графика",
+                            (d.getString("month")?.let{"Открой календарь · $it"}?:"Открой календарь KurierX")+(if(unseen.size>1)" · обновлений: ${unseen.size}" else ""))
+                        val edit=pref.edit();unseen.forEach{edit.putBoolean(it.id,true)};edit.apply()
+                    }
                 }
             }
-        };onDispose{l.remove()}
+        }
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_START)start();if(event==Lifecycle.Event.ON_STOP)stop()}
+        lifecycle.addObserver(observer);if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))start()
+        onDispose{stop();lifecycle.removeObserver(observer)}
     }
     if(show)ContactDialog(profile,data.orEmpty(),onClose={show=false;closedThisVisit=true},optional=true)
 }

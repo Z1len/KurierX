@@ -70,6 +70,7 @@ internal class CapacityStore(val uid:String) {
 }
 
 internal fun capacityNotification(context:Context,id:String,title:String,body:String) {
+    android.widget.Toast.makeText(context,title+" · "+body,android.widget.Toast.LENGTH_LONG).show()
     val manager=context.getSystemService(NotificationManager::class.java)?:return
     val channel="capacity_schedule"
     manager.createNotificationChannel(NotificationChannel(channel,"График и предложения складов",NotificationManager.IMPORTANCE_HIGH))

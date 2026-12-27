@@ -479,6 +479,19 @@ jobs:
           shot more-back
           tap 'Обучение / Как пользоваться'
           shot guide
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          grep -q 'Запроси график' layout.xml
+          tap 'Далее'
+          shot guide-contacts
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          grep -q 'Узнавай об изменениях' layout.xml
+          tap 'Далее'
+          shot guide-calendar
+          adb shell uiautomator dump /sdcard/screen.xml >/dev/null
+          adb exec-out cat /sdcard/screen.xml > layout.xml
+          grep -q 'Загрузи график' layout.xml
           tap 'Далее'
           shot guide-next
           adb shell uiautomator dump /sdcard/screen.xml >/dev/null

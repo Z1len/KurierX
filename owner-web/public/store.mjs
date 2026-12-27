@@ -188,7 +188,8 @@ export async function connect(project, email, password) {
       check(firstName && lastName && courierId && /^[a-zA-Z0-9_-]{2,30}$/.test(courierId),'Проверь имя и ID курьера')
       const u=ref('users',user.uid), prior=(await tx.get(u)).data()
       check(prior && prior.firstName===user.firstName && prior.lastName===user.lastName && prior.courierId===user.courierId)
-      tx.update(u,{firstName,lastName,courierId,updatedAt:timestamp()})
+      const k=(await tx.get(ref('activation_keys',prior.activationKeyId))).data(),cp=ref('capacity',k?.test?'demo-'+k.demoId:'live','people',user.uid),capacity=(await tx.get(cp)).data()
+      tx.update(u,{firstName,lastName,courierId,updatedAt:timestamp()});if(capacity)tx.update(cp,{firstName,lastName,courierId,updatedAt:timestamp()})
     }),
     status: (user,status,reason) => mutate('USER_STATUS',user.uid,async tx => {
       const u=ref('users',user.uid), d=ref('devices',user.deviceId), b=ref('blacklist',user.deviceId)
