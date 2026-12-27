@@ -33,3 +33,4 @@ jobs:
           python smoke.py
           python capacity-smoke.py
           python capacity-calendar-smoke.py
+          python capacity-presentation-smoke.py

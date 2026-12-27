@@ -24,3 +24,21 @@ test('Frozen or deleted couriers are removed in the draft and empty stale identi
 test('Publication and transfer revalidation reject newly reduced limits or raised guarantees',async()=>{const {assertCoverage}=await import('./public/capacity/model.mjs'),board={a:[{date:'2027-01-02',warehouse:'LIBOC',start:390,rings:4}]},config={LIBOC:{dates:{'2027-01-02':{required:1,slots:[{start:390,limit:1}]}}}};assert.equal(assertCoverage(board,config,'2027-01')['LIBOC|2027-01-02'].total,1);const reduced=structuredClone(config);reduced.LIBOC.dates['2027-01-02'].slots[0].limit=0;assert.throws(()=>assertCoverage(board,reduced,'2027-01'),/лимит/);const raised=structuredClone(config);raised.LIBOC.dates['2027-01-02'].required=2;assert.throws(()=>assertCoverage(board,raised,'2027-01'),/гарантия/)})
 
 test('Repeated limit edits strip read metadata and preserve existing date and weekday rules',async()=>{const {configFields}=await import('./public/capacity/model.mjs'),r={required:1,slots:[{start:390,limit:2}]},original={LIBOC:{id:'LIBOC',sequence:9007199254740991,updatedAt:{seconds:4},auditId:'old',weekdays:{1:r},dates:{'2027-01-04':r}}},clean=configFields(original,'LIBOC');assert.deepEqual(Object.keys(clean).sort(),['dates','weekdays']);assert.deepEqual(clean.dates['2027-01-04'],r);clean.weekdays[1].required=2;assert.equal(original.LIBOC.weekdays[1].required,1)})
+
+test('Courier search accepts Cyrillic, Czech accents, swapped letters and partial names, ranks exact matches first',async()=>{
+ const {searchScore}=await import('./public/capacity/presentation.mjs');const p={firstName:'Oleksandr',lastName:'Maksymets',courierId:'7281',phone:'+420720420111'}
+ for(const q of ['Олександр','Максимец','олексанрд','Oleksand','Maksymtes','+420 720 420 111','7281'])assert.ok(searchScore(p,q)>=0,q)
+ assert.ok(searchScore({firstName:'Václav',lastName:'Novák'},'Вацлав')>=0)
+ assert.ok(searchScore({firstName:'Dmytro',lastName:'Nasyrov'},'Дмитро Насиров')>=0)
+ assert.equal(searchScore(p,'Володимир Петренко'),-1);assert.equal(searchScore(p,'7282'),-1)
+ assert.ok(searchScore(p,'Oleksandr')>searchScore(p,'Oleksanrd'));assert.equal(searchScore({firstName:'Jan'},'Jon'),-1)
+})
+test('Visual audit excludes unchanged blocks and distinguishes addition, removal and time change',async()=>{
+ const {blockDelta}=await import('./public/capacity/presentation.mjs');const b=d=>({date:'2027-01-'+d,start:390,rings:4,warehouse:'LIBOC'}),before=[b('01'),b('02'),b('03')],after=[b('01'),{...b('02'),start:300},b('04')]
+ assert.deepEqual(blockDelta(before,after).map(c=>[c.date,c.kind]),[['2027-01-02','changed'],['2027-01-03','removed'],['2027-01-04','added']]);assert.equal(before[1].start,390)
+})
+test('Effective rule periods preserve date overrides and issue grouping retains all dates',async()=>{
+ const {rulePeriods,issueGroups}=await import('./public/capacity/presentation.mjs');const r={required:20,slots:[{start:390,limit:null}]},config={LIBOC:{weekdays:Object.fromEntries([1,2,3,4,5,6,7].map(d=>[d,r])),dates:{'2027-01-15':{...r,required:25}}}}
+ const periods=rulePeriods(config,'LIBOC','2027-01');assert.deepEqual(periods.map(p=>[p.from,p.to,p.value.required]),[['2027-01-01','2027-01-14',20],['2027-01-15','2027-01-15',25],['2027-01-16','2027-01-31',20]])
+ const g=issueGroups([{kind:'LONG_RUN',uid:'a',date:'2027-01-01',hard:false},{kind:'LONG_RUN',uid:'a',date:'2027-01-02',hard:false},{kind:'DEFICIT',warehouse:'LIBOC',date:'2027-01-03',count:3,hard:true}]);assert.equal(g[0].kind,'DEFICIT');assert.equal(g[1].rows.length,1);assert.equal(g[1].rows[0].dates.length,2)
+})
