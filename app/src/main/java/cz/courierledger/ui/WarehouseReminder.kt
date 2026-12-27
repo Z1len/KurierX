@@ -23,6 +23,12 @@ internal fun WarehouseReminder(draft: TripDraft, checkingHistory: Boolean, onRev
     val owner = LocalLifecycleOwner.current
     val state = remember(draft.token) { ArrivalState(context.applicationContext, draft.token) }
     val review by rememberUpdatedState(onReview)
+    fun acknowledge(checkNow: Boolean) {
+        cz.courierledger.trips.ShiftClock(context).arrive(draft)
+        state.dismiss()
+        WarehouseService.stop(context)
+        if (checkNow) review()
+    }
     var revision by remember(draft.token) { mutableIntStateOf(0) }
     var requesting by remember(draft.token) { mutableStateOf(false) }
     val pending by WarehouseService.pendingReview.collectAsState()
@@ -55,7 +61,7 @@ internal fun WarehouseReminder(draft: TripDraft, checkingHistory: Boolean, onRev
                 .putBoolean("arrival_navigation_consent", false).apply()
         }
         AlertDialog(onDismissRequest = { decline() }, title = { Text("Напомнить о возврате на склад?") },
-            text = { Text("С точным GPS KurierX проверяет возврат и при открытом навигаторе. Проверку можно остановить из уведомления. Координаты поездки не сохраняются. Трассу закрываешь только ты.") },
+            text = { Text("С точным GPS KurierX проверяет возврат и при открытом навигаторе. Проверку можно остановить из уведомления. При надёжном сигнале меняется карточка клиента, если автопереход включён в настройках. Координаты поездки не сохраняются. Трассу закрываешь только ты.") },
             confirmButton = { TextButton(onClick = {
                 requesting = true
                 WarehouseService.limited.value = null
@@ -97,15 +103,19 @@ internal fun WarehouseReminder(draft: TripDraft, checkingHistory: Boolean, onRev
         if (pending == state.token) {
             WarehouseService.pendingReview.value = null
             if (enabled && stage == Arrival.SUGGEST && !checkingHistory) {
-                state.dismiss()
-                review()
+                acknowledge(true)
             }
         }
     }
     if (enabled && !checkingHistory && stage == Arrival.SUGGEST && pending != draft.token) {
         AlertDialog(onDismissRequest = { state.dismiss() }, title = { Text("Ты на складе?") },
-            text = { Text("По плану заказов  ·  ${draft.expected}. Открой Historie zakázek на рабочем телефоне.") },
-            confirmButton = { TextButton(onClick = { state.dismiss(); review() }) { Text("Сверить историю") } },
-            dismissButton = { TextButton(onClick = { state.dismiss() }) { Text("Продолжить трассу") } })
+            text = { Text("Отметь возврат сейчас. Историю заказов можно сверить позже, трасса останется открытой.") },
+            confirmButton = { TextButton(onClick = { acknowledge(false) }) { Text("Я уже на складе") } },
+            dismissButton = {
+                androidx.compose.foundation.layout.Column {
+                    TextButton(onClick = { acknowledge(true) }) { Text("Сверить сейчас") }
+                    TextButton(onClick = { state.dismiss() }) { Text("Продолжить трассу") }
+                }
+            })
     }
 }

@@ -152,8 +152,8 @@ internal fun AddressFlags(address: String, hint: RouteHint? = null) {
     val item = hint ?: rememberRouteHints(listOf(address))[address] ?: RouteHint()
     Column(Modifier.fillMaxWidth().clickable { edit = true }.padding(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (item.tags.isNotEmpty()) TagBadges(item.tags)
         if (item.note.isNotBlank()) Text(item.note, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (item.tags.isNotEmpty()) TagBadges(item.tags)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(item.source ?: when {
                 item.loading -> "Ищем адрес…"
@@ -296,6 +296,19 @@ private fun MarkEditor(vault: AddressStore, record: Mark, report: Reports?, mapH
                     overflow = TextOverflow.Ellipsis)
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    // A correction may combine two notes. Editing must not truncate their saved text.
+                    if (!sharing) OutlinedTextField(note, { note = it.take(maxOf(180, record.note.length)) }, modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy, label = { Text("Личная заметка") }, maxLines = 4,
+                        supportingText = { Text("Не добавляй имена, коды и телефоны.") })
+                    if (points.isNotEmpty() && mapHint?.mapsAllowed != true) {
+                        Text("Мои точки", fontWeight = FontWeight.Bold)
+                        points.forEachIndexed { index, p ->
+                            TextButton(enabled = !busy, onClick = { pin = p }) {
+                                Text("${p.kind.label} · ${index + 1}  /  " + if (p.shared) "Общая" else "Личная")
+                            }
+                        }
+                    }
+                    AddressVisits(record.address, report)
                     if (mapHint != null && mapHint.mapsAllowed) {
                         cz.courierledger.ui.AddressPinMap(record.address, mapHint, Modifier.fillMaxWidth().height(170.dp))
                         if (mapHint.source != null) {
@@ -349,26 +362,10 @@ private fun MarkEditor(vault: AddressStore, record: Mark, report: Reports?, mapH
                             }
                         }
                     }
-                    // A correction may combine two notes. Editing must not truncate their saved text.
-                    if (!sharing) OutlinedTextField(note, { note = it.take(maxOf(180, record.note.length)) }, modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy, label = { Text("Личная заметка") }, maxLines = 4,
-                        supportingText = { Text("Не добавляй имена, коды и телефоны.") })
                     if (selected.isNotEmpty() || (!sharing && note.isNotEmpty())) {
                         TextButton(enabled = !busy, onClick = {
                             if (sharing) publicEdit = emptySet() else { personal = emptySet(); note = "" }
                         }) { Text(if (sharing) "Снять все отметки" else "Очистить личные отметки", color = red) }
-                    }
-                    if (!report?.others.isNullOrEmpty()) {
-                        Text("Другие курьеры", fontWeight = FontWeight.Bold)
-                        TagBadges(report?.others.orEmpty())
-                    }
-                    if (points.isNotEmpty() && mapHint?.mapsAllowed != true) {
-                        Text("Мои точки", fontWeight = FontWeight.Bold)
-                        points.forEachIndexed { index, p ->
-                            TextButton(enabled = !busy, onClick = { pin = p }) {
-                                Text("${p.kind.label} · ${index + 1}  /  " + if (p.shared) "Общая" else "Личная")
-                            }
-                        }
                     }
                 }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

@@ -101,6 +101,15 @@ internal fun rememberTripBinding(store: TripStore, inputs: TripInputs, shiftId: 
     }
     val input = binding.input
     val active = binding.active
+    val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    LaunchedEffect(active?.token, input) {
+        if (active != null) WarehouseService.advanced.collect { advance ->
+            if (advance != null && advance.first == active.token && advance.second == input.selected + 1 &&
+                !input.history && advance.second in input.rows.indices &&
+                ArrivalState(appContext,active.token).prefs.getString("manual_stop_token",null) != active.token)
+                input.selected = advance.second
+        }
+    }
     LaunchedEffect(store, shiftId, input) {
         if (active == null) {
             snapshotFlow { input.snapshot(shiftId) }.collect { plan ->

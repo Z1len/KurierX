@@ -322,8 +322,15 @@ object FrameReader {
             val boxEnd = a.end + if (bagsIndex >= 0) bagsIndex + 1 else 0
             // A lone weak, unlabelled glyph near a screen edge should not become an order.
             if (rows[a.end].confidence?.let { it > 0f && it < .38f } == true && count < 0 && person.isEmpty()) return@mapIndexedNotNull null
+            val completed = if (history) deliveryTime.findAll(header).lastOrNull()?.let { match ->
+                match.groupValues[1].toInt() * 60 + match.groupValues[2].toInt()
+            } else null
+            val date = if (completed != null) dateAndTime.find(rawHeader)?.value?.let { printed ->
+                val parts = Regex("""\d+""").findAll(printed).map { it.value.toInt() }.toList()
+                runCatching { java.time.LocalDate.of(parts[2],parts[1],parts[0]).toString() }.getOrNull()
+            } else null
             LocatedCard(Card(a.address, count, if (history) tip else null, history && deliveryTime.containsMatchIn(header),
-                first, last, whenDue, level, if (!history) tip else null),
+                first, last, whenDue, level, if (!history) tip else null, completed, date),
                 span(rows.subList(boxStart,boxEnd+1),a.address))
         }
     }

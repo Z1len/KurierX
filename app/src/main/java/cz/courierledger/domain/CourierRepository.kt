@@ -18,7 +18,7 @@ import java.time.YearMonth
 class CourierRepository(private val db: AppDatabase, private val context: Context) {
     private val settings = AppSettings(context)
     val dao = db.courierDao()
-    val trips = cz.courierledger.trips.TripStore(db, KurierXFeatureStore(context))
+    val trips = cz.courierledger.trips.TripStore(db, KurierXFeatureStore(context), context.applicationContext)
     val activeShift: Flow<ShiftEntity?> = dao.observeActiveShift()
     val calendar: Flow<List<CalendarEntryEntity>> = dao.observeCalendar()
     val notifications: Flow<List<AppNotificationEntity>> = dao.observeNotifications()
@@ -40,7 +40,14 @@ class CourierRepository(private val db: AppDatabase, private val context: Contex
     suspend fun startShift(date: LocalDate = LocalDate.now()): Long = db.withTransaction {
         dao.activeShift()?.let { return@withTransaction it.id }
         val plan = dao.calendarForDate(date.toString())
-        val id = dao.insertShift(ShiftEntity(date=date.toString(), plannedRings=plan.sumOf { it.plannedRings }, startedAt=System.currentTimeMillis(), status=ShiftStatus.ACTIVE))
+        if (cz.courierledger.trips.ShiftClock(context).nextSimple) {
+            check(dao.dayOrders(date.toString()).isEmpty()) {
+                "Этот день уже учтён. Для правок открой закрытые трассы."
+            }
+        }
+        val start = System.currentTimeMillis()
+        val id = dao.insertShift(ShiftEntity(date=date.toString(), plannedRings=plan.sumOf { it.plannedRings }, startedAt=start, status=ShiftStatus.ACTIVE))
+        cz.courierledger.trips.ShiftClock(context).begin(id, start)
         dao.audit(AuditLogEntity(action="SHIFT_START",entityType="Shift",entityId=id.toString(),oldValue=null,newValue="started",source=DataSource.MANUAL))
         id
     }

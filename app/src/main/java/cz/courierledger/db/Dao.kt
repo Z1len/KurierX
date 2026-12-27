@@ -43,6 +43,16 @@ data class SharedDelivery(
 
 @Dao
 interface CourierDao {
+    @Query("""SELECT o.* FROM orders o JOIN routes r ON r.id=o.routeId
+        JOIN shifts s ON s.id=r.shiftId WHERE r.confirmed=1 AND r.deletedAt IS NULL
+        AND s.deletedAt IS NULL AND o.deletedAt IS NULL ORDER BY r.id, o.id""")
+    suspend fun rewardOrders(): List<OrderEntity>
+
+    @Query("""SELECT o.* FROM orders o JOIN routes r ON r.id=o.routeId
+        JOIN shifts s ON s.id=r.shiftId WHERE r.confirmed=1 AND r.deletedAt IS NULL
+        AND s.deletedAt IS NULL AND o.deletedAt IS NULL AND r.id>:routeId ORDER BY r.id, o.id""")
+    suspend fun rewardOrdersAfter(routeId: Long): List<OrderEntity>
+
     @Query("""SELECT o.*, c.firstName, c.lastName FROM orders o
               JOIN customers c ON c.id=o.customerId JOIN routes r ON r.id=o.routeId
               JOIN shifts s ON s.id=r.shiftId WHERE r.accountUid=:uid AND s.deletedAt IS NULL

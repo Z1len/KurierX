@@ -55,6 +55,11 @@ internal class ArrivalState(private val context: Context, val token: String) {
     suspend fun monitor(draft: TripDraft, background: Boolean) {
         val finder = Finder(context.applicationContext)
         var depot: Geo? = null
+        val clock = ShiftClock(context)
+        var tracker = NextClient()
+        var visit = VisitWatch()
+        var tracked = -1
+        val trips = (context.applicationContext as CourierLedgerApp).repository.trips
         while (currentCoroutineContext().isActive && enabled && approved && precise &&
             canMonitorArrival(draft.startedAt, System.currentTimeMillis()) &&
             stage != Arrival.DISMISSED && stage != Arrival.SUGGEST && (!background || notifications)) {
@@ -72,6 +77,28 @@ internal class ArrivalState(private val context: Context, val token: String) {
                 android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
                     WarehouseService.position.compareAndSet(marker, null)
                 }, 60_000L)
+                if (stage == Arrival.DISMISSED) return
+                if (clock.autoNext && prefs.getString("manual_stop_token", null) != token) {
+                    val current = (context.applicationContext as CourierLedgerApp).repository.dao.draft(draft.shiftId)
+                    if (current != null && current.token == token && !TripStore.reviewing(current)) {
+                        val index = TripStore.selected(current)
+                        if (index != tracked) { tracker = NextClient(); visit = VisitWatch(); tracked = index }
+                        val activePoint=TripStore.activePoint(current,index)
+                        if (activePoint != null) {
+                            visit.observe(fix.time,fix.accuracy,fix.point.meters(activePoint.second))?.let {
+                                clock.visit(current,activePoint.first,it)
+                            }
+                        }
+                        val segment = TripStore.segment(current, index)
+                        if (segment != null && tracker.observe(fix.time, fix.accuracy,
+                                fix.point.meters(segment.first), fix.point.meters(segment.second),
+                                segment.first.meters(segment.second)) &&
+                            prefs.getString("manual_stop_token",null) != token && clock.autoNext &&
+                            trips.advance(current,index)) {
+                            WarehouseService.advanced.value = token to (index+1)
+                        }
+                    }
+                }
                 val next = stage.observe(fix.point.meters(point), fix.accuracy)
                 if (next != stage) stage = next
                 if (next == Arrival.SUGGEST || next == Arrival.DISMISSED) return
@@ -80,7 +107,7 @@ internal class ArrivalState(private val context: Context, val token: String) {
             } catch (_: Exception) {
                 // Location or geocoding may be temporarily offline. Retry without logging coordinates.
             }
-            delay(35_000)
+            delay(if (clock.autoNext) 12_000L else 35_000L)
         }
     }
 }
@@ -100,6 +127,7 @@ class WarehouseService : Service() {
     private var current: String? = null
 
     companion object {
+        internal val advanced = MutableStateFlow<Pair<String,Int>?>(null)
         internal val position = MutableStateFlow<Pair<String,Finder.Fix>?>(null)
         internal val pendingReview = MutableStateFlow<String?>(null)
         internal val limited = MutableStateFlow<String?>(null)
@@ -210,7 +238,7 @@ class WarehouseService : Service() {
         val note = NotificationCompat.Builder(this, RETURNED)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
             .setContentTitle("Ты на складе?")
-            .setContentText("Нажми, чтобы сверить историю заказов.")
+            .setContentText("Нажми, чтобы отметить возврат и сверить историю.")
             .setContentIntent(openApp(token, true)).setAutoCancel(true)
             .setTimeoutAfter(60 * 60 * 1000L).build()
         getSystemService(NotificationManager::class.java)?.notify(RETURN_ID, note)

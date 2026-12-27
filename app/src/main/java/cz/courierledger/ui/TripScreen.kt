@@ -46,6 +46,7 @@ internal fun formatRouteKm(km: Double): String =
     BigDecimal.valueOf(km).stripTrailingZeros().toPlainString().replace('.', ',')
 
 internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDraft?) {
+    val activeDraft = draft?.takeUnless { it.preparing }
     val token = draft?.token
     private val departed = draft != null && !draft.preparing
     var planToken by mutableStateOf(draft?.token ?: UUID.randomUUID().toString())
@@ -116,6 +117,19 @@ internal class TripInput(private val defaultWarehouse: Warehouse, draft: TripDra
         }
     }
 
+    suspend fun confirmDay(store: TripStore, shiftId: Long, runs: List<DayRun>) = writes.withLock {
+        if (promoted || departed) throw DraftChanged()
+        withContext(NonCancellable) {
+            store.confirmHistory(snapshot(shiftId),runs)
+            promoted=true
+            rows=emptyList()
+            count=""
+            remainingKm=null
+            history=false
+            inList=false
+        }
+    }
+
     suspend fun discardPlan(store: TripStore, shiftId: Long) = writes.withLock {
         // A rotation after the database commit must not let the retained ViewModel
         // restore a just-deleted plan on the next subscription.
@@ -182,6 +196,12 @@ private fun PlannedMileage(input: TripInput) {
 internal fun TripScreen(repo: CourierRepository, shift: ShiftEntity?, draft: TripDraft?, input: TripInput,
                        onFuel: (String) -> Unit, onHome: () -> Unit, routeNo: Int,
                        routeScroll: RouteScroll = rememberRouteScroll()) {
+    val clockContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val clock = remember(clockContext) { ShiftClock(clockContext) }
+    if (shift!=null && draft==null && clock.simple(shift.id)) {
+        DayReview(repo,shift,input,onHome)
+        return
+    }
     val scope = rememberCoroutineScope()
     var scanning by remember(input) { mutableStateOf(false) }
     var error by remember(input) { mutableStateOf<String?>(null) }
@@ -518,7 +538,7 @@ internal fun MoveAddressMarks(oldAddress: String, address: String, checked: Bool
 }
 
 @Composable
-private fun EditStop(row: Stop, history: Boolean, removable: Boolean, saving: Boolean, error: String?,
+internal fun EditStop(row: Stop, history: Boolean, removable: Boolean, saving: Boolean, error: String?,
                      onDismiss: () -> Unit, onSave: (Stop?, Boolean) -> Unit) {
     var address by remember { mutableStateOf(row.address) }
     var moveMarks by remember { mutableStateOf(true) }

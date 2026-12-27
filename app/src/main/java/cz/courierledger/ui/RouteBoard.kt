@@ -285,6 +285,13 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
     var full by remember { mutableStateOf(false) }
     var tags by remember { mutableStateOf(false) }
     val listState = when (filter) { 1 -> scroll.warnings; 2 -> scroll.repeated; else -> scroll.all }
+    fun selectStop(pos: Int) {
+        input.token?.let { token ->
+            val state = ArrivalState(context.applicationContext, token)
+            state.prefs.edit().putString("manual_stop_token", token).apply()
+        }
+        input.selected=pos
+    }
     val current = input.selected.coerceIn(rows.indices)
     val pos = if(panel==Panel.CARD) detail.coerceIn(rows.indices) else current
     val stop = rows[pos]
@@ -411,9 +418,9 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         }
                         AddressFlags(stop.address,hint)
                         Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                            IconButton(enabled=current>0,onClick={input.selected=current-1}) {Icon(Icons.Rounded.ArrowBack,"Предыдущая")}
+                            IconButton(enabled=current>0,onClick={selectStop(current-1)}) {Icon(Icons.Rounded.ArrowBack,"Предыдущая")}
                             Text("Точка ${current+1} из ${rows.size}",color=muted,fontWeight=FontWeight.SemiBold)
-                            FilledTonalButton(enabled=current<rows.lastIndex,onClick={input.selected=current+1}) { Text("Далее  →") }
+                            FilledTonalButton(enabled=current<rows.lastIndex,onClick={selectStop(current+1)}) { Text("Далее  →") }
                         }
                     } else {
                         val distance = input.remainingKm?.let { "${formatRouteKm(it)} км" }
@@ -439,8 +446,20 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         Link(Icons.Rounded.LocalGasStation,"АЗС по пути","FuelFinder",accent){onFuel(stop.address)}
                     }
                     if(active) {
+                        val trip = input.activeDraft
+                        val stampVersion by cz.courierledger.trips.timingRevision(context).collectAsState()
+                        val arrived = remember(trip, stampVersion) { trip?.let { cz.courierledger.trips.ShiftClock(context).live(it.shiftId,it).arrival } }
+                        fun markReturn() {
+                            if (trip != null) {
+                                cz.courierledger.trips.ShiftClock(context).arrive(trip)
+                                ArrivalState(context.applicationContext, trip.token).dismiss()
+                                WarehouseService.stop(context)
+                            }
+                        }
+                        if (arrived == null) OutlinedButton(onClick = { markReturn() }, modifier = Modifier.fillMaxWidth()) { Text("Я уже на складе") }
+                        else Text("Приезд отмечен. Можно сверить позже.", color = muted)
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                            TextButton(onClick={input.history=true}) { Text("На складе · Сверить") }
+                            TextButton(onClick={markReturn();input.history=true}) { Text("Сверить сейчас") }
                             TextButton(onClick=onDiscard) { Text("Отмена трассы",color=muted,fontSize=12.sp) }
                         }
                     } else TextButton(onClick=onPlan,enabled=!saving){Text("Изменить план и склад")}
@@ -471,12 +490,12 @@ internal fun RouteBoard(input:TripInput, active:Boolean, routeNo:Int, error:Stri
                         Box(Modifier.padding(12.dp)){ AddressFlags(stop.address,hint) }
                     }
                     if(pos in same) Text("Другой заказ на тот же адрес. Оплата считается отдельно.",color=blue)
-                    if(active) TextButton(onClick={input.selected=pos;panel=Panel.OVERVIEW}){Text("Сделать текущей точкой")}
+                    if(active) TextButton(onClick={selectStop(pos);panel=Panel.OVERVIEW}){Text("Сделать текущей точкой")}
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical=12.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     Action("Метка",Icons.Rounded.Add,Modifier.weight(1f)){tags=true}
                     Action(if(parking!=null)"К парковке" else "В навигатор",Icons.Rounded.NearMe,Modifier.weight(1.45f),true){
-                        if(active) input.selected=pos
+                        if(active) selectStop(pos)
                         if(parking!=null) go(parking.point) else navigate(stop.address)
                     }
                 }

@@ -123,6 +123,20 @@ internal fun ReportsDashboard(snapshot: ReportSnapshot, today: LocalDate, state:
     val range = remember(scope, today, anchor, custom, snapshot) {
         reportWindow(scope, anchor, today, custom, snapshot.history)
     }
+    var archive by rememberSaveable { mutableStateOf("") }
+    val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as? cz.courierledger.CourierLedgerApp
+    if (archive == "months" && app != null) {
+        MyMonthsScreen(app.repository) { archive = "" }
+        return
+    }
+    if (archive == "districts") {
+        DistrictScreen(snapshot, today) { archive = "" }
+        return
+    }
+    if (archive == "day") {
+        ArchiveDayScreen(snapshot, range.from.toString()) { archive = "" }
+        return
+    }
     val focusMonth = YearMonth.from(range.from)
     val monthly = scope == ReportScope.MONTH
     val buckets = scope == ReportScope.ALL || range.days > 62
@@ -211,6 +225,12 @@ internal fun ReportsDashboard(snapshot: ReportSnapshot, today: LocalDate, state:
         key(scope, metric, range, compareAll, pair) {
             TrendPanel(snapshot, today, state, range, prior, scope, metric, total, baseline, pair, compareAll, buckets)
         }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (app != null) TextButton(onClick = { archive = "months" }, modifier = Modifier.weight(1f)) { Text("Мои месяцы") }
+            TextButton(onClick = { archive = "districts" }, modifier = Modifier.weight(1f)) { Text("Карта районов") }
+        }
+        if (scope == ReportScope.DAY) OutlinedButton(onClick = { archive = "day" },
+            modifier = Modifier.fillMaxWidth()) { Text("Куда ушло время") }
         Spacer(Modifier.height(22.dp))
         HorizontalDivider(Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.onSurface.copy(alpha = .12f))
         val subtitle = when {

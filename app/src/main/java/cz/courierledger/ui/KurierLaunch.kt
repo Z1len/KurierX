@@ -75,7 +75,10 @@ internal fun KurierLaunch(done: () -> Unit) {
                             finish("unavailable")
                             true
                         }
-                        setVideoURI(Uri.parse("android.resource://${context.packageName}/${R.raw.kurierx_launch}"))
+                        val classic = context.getSharedPreferences("courier_ledger_settings", android.content.Context.MODE_PRIVATE)
+                            .getBoolean("classic_launch", false)
+                        val movie = if (classic) R.raw.kurierx_launch else R.raw.kx_night
+                        setVideoURI(Uri.parse("android.resource://${context.packageName}/$movie"))
                         start()
                     }
                 },

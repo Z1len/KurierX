@@ -140,6 +140,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
         ?: if (licenseState == LicenseState.Owner) cz.courierledger.security.KURIERX_OWNER_UID else null
     LaunchedEffect(portalOwner) { PortalSession.bind(context, portalOwner.orEmpty()) }
     val portalData = rememberPortalData(portalOwner, vm)
+    val reactions = remember(portalOwner) { CourierReactions(context.applicationContext, portalOwner) }
     val navigationState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     val host = androidx.activity.compose.LocalActivity.current
     DisposableEffect(portalOwner, host) {
@@ -180,7 +181,7 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
                 }
             }
         ) { padding ->
-            CompositionLocalProvider(LocalPortal provides portalData) {
+            CompositionLocalProvider(LocalPortal provides portalData, LocalReactions provides reactions) {
                 Box(Modifier.padding(padding).fillMaxSize()) {
                     if (portalRequested && portalOwner != null) {
                         PortalScreen(owner = portalOwner, onBack = { PortalSession.routed() },
@@ -243,6 +244,8 @@ private fun CourierMainApp(repo: CourierRepository, licenseManager: LicenseManag
             }
             CourierGuide(onFinish = closeGuide, onSkip = closeGuide, openPortal = portalTutorial)
         }
+        RewardObserver(repo, vm, reactions, state, currentDraft, input,
+            tab == Tab.HOME && !showTutorial && !portalRequested && !showAddresses)
         UpdateOffer()
     }
 }
@@ -308,7 +311,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
                 IconButton(onClick = onCalendar) { Icon(Icons.Rounded.CalendarMonth, "Календарь смен") }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (shift == null) "Моя смена" else if (activeTrip != null) "Трасса в пути" else "Смена идёт",
+                Text(if (shift == null) "Моя смена" else if (activeTrip != null) "Трасса открыта" else "Смена идёт",
                     modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold)
                 if (LocalPortal.current != null) {
@@ -321,7 +324,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(listOf(
                     MaterialTheme.colorScheme.background, Color(0x880B0D11), Color.Transparent, Color.Transparent))))
                 Column(Modifier.align(Alignment.CenterStart).padding(start = 4.dp)) {
-                    Text(if (shift == null) "НАЧАЛО СМЕНЫ" else "В ОЧЕРЕДИ С",
+                    Text("НАЧАЛО СМЕНЫ",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val time = shift?.startedAt?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault())
                         .format(DateTimeFormatter.ofPattern("HH:mm")) } ?: plan?.let {
@@ -333,8 +336,14 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
             }
         }
 
+        item(key = "shift-phase") {
+            val rewards = LocalReactions.current
+            ShiftControl(repo, state, input, activeTrip, onOpenScanner, { vm.startShift() },
+                onLongQueue = { shiftId, queuedAt -> rewards?.queue(shiftId, queuedAt) })
+        }
+        if (shift == null) item(key = "recap") { ReportRecap(repo) }
         item(key = "portal-differences") { PortalComparison(home = true) }
-        if (shift != null && openTrip) item(key = "unfinished-trip") {
+        if (shift != null && openTrip && !cz.courierledger.trips.ShiftClock(context).simple(shift.id)) item(key = "unfinished-trip") {
             UnfinishedTripCard(repo.trips, shift.id, activeTrip, input, onOpenScanner)
         }
         homeGoalProgress?.takeIf { it.targetOrders != null && it.targetOrders > 0 }?.let { goal ->
@@ -418,13 +427,8 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
             }
         }
         item {
-            if (shift == null) {
-                Text("Нажми при входе в очередь Rohlík", modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                Button(onClick = { vm.startShift() }, modifier = Modifier.fillMaxWidth().height(56.dp),
-                    shape = RoundedCornerShape(15.dp)) { Text("Встать в очередь", fontWeight = FontWeight.Bold) }
-            } else {
-                ActiveShiftCard(state, onOpenScanner, openTrip, onEditPlan = {
+            if (shift != null) {
+                ActiveShiftCard(state, openTrip, onEditPlan = {
                     planInput = (shift.plannedRings.takeIf { it > 0 } ?: 4).toString()
                     showPlanDialog = true
                 }) {
@@ -554,7 +558,7 @@ internal fun HomeScreen(repo: CourierRepository, state: MainUiState, vm: MainVie
 }
 
 @Composable
-private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openTrip: Boolean, onEditPlan: () -> Unit, onClose: () -> Unit) {
+private fun ActiveShiftCard(state: MainUiState, openTrip: Boolean, onEditPlan: () -> Unit, onClose: () -> Unit) {
     val shift = state.activeShift ?: return
     val start = shift.startedAt?.let {
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(DateTimeFormatter.ofPattern("HH:mm"))
@@ -585,7 +589,6 @@ private fun ActiveShiftCard(state: MainUiState, onOpenScanner: () -> Unit, openT
                 Text("План смены ещё не импортирован из календаря.", color = MaterialTheme.colorScheme.tertiary)
                 OutlinedButton(onClick = onEditPlan, modifier = Modifier.fillMaxWidth()) { Text("Задать план вручную") }
             }
-            if (!openTrip) Button(onClick = onOpenScanner, modifier = Modifier.fillMaxWidth()) { Text("Новая трасса после загрузки") }
             if (!openTrip) OutlinedButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) { Text("Закрыть смену") }
         }
     }
@@ -1224,7 +1227,7 @@ internal fun MonthYearPickerDialog(initial: YearMonth, onDismiss: () -> Unit, on
     }, confirmButton = {}, dismissButton = { TextButton(onClick=onDismiss){Text("Закрыть")} })
 }
 
-private enum class MorePage { MENU, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLOSED_ROUTES, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
+private enum class MorePage { MENU, PROFILE, MONTHS, TRAINING, ACCOUNT, CONTROL, ADDRESSES, SHIFTS, CLOSED_ROUTES, CLIENTS, MILEAGE, BONUSES, PENALTIES, ADVANCES, DAILY, SALARY, GOALS, BACKUPS, JOURNAL, TRASH, DEVELOPER, SETTINGS }
 
 @Composable
 internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocked: Boolean, licenseManager: LicenseManager, licenseState: LicenseState, onDeveloperUnlocked: (Boolean)->Unit, onStartTutorial: () -> Unit,
@@ -1247,6 +1250,8 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
         MorePage.TRAINING -> if(canTrain) cz.courierledger.training.TrainingScreen(
             profile?.uid ?: cz.courierledger.security.KURIERX_OWNER_UID,owner,
             profile?.let { it.firstName+" "+it.lastName }.orEmpty(),licenseManager) { page=MorePage.MENU }
+        MorePage.PROFILE -> ProfileScreen(repo, onBack = { page=MorePage.MENU }) { ReactionHistory() }
+        MorePage.MONTHS -> MyMonthsScreen(repo) { page=MorePage.MENU }
         MorePage.ACCOUNT -> AccountScreen(licenseManager, licenseState, onBack = { page = MorePage.MENU })
         MorePage.CONTROL -> if (owner) OwnerControlScreen(licenseManager, onBack = { page = MorePage.MENU })
         MorePage.CLOSED_ROUTES -> ClosedRoutesScreen(repo, viewModel(factory = MainViewModel.Factory(repo)),
@@ -1269,6 +1274,8 @@ internal fun MoreScreen(repo: CourierRepository, resetKey: Int, developerUnlocke
         MorePage.MENU -> Column(Modifier.fillMaxSize()) {
             MoreMenuPanel(
                 listState = menuList,
+                onProfile = { page=MorePage.PROFILE },
+                onMonths = { page=MorePage.MONTHS },
                 onPortal = if ((owner || profile != null) && android.os.Build.VERSION.SDK_INT >= 34)
                     ({ PortalSession.show() }) else null,
                 onMileage = { page=MorePage.MILEAGE },
@@ -1953,6 +1960,7 @@ private fun ShiftDetailScreen(repo: CourierRepository, summary: ShiftHistorySumm
         item {
             AppBackHeader(formatDate(shift.date), shiftStatusLabel(shift.status), onBack)
         }
+        item { ShiftBreakdown(repo, shift) }
         item {
             ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2440,6 +2448,8 @@ private fun SettingsScreen(repo: CourierRepository, onBack: () -> Unit) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ShiftModeSettings()
+                    ReactionSettings()
                     Text("Карта по умолчанию", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     MapProvider.entries.forEach { option ->
                         Row(

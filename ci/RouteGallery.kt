@@ -733,6 +733,62 @@ class RouteGallery : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?) {
         super.onCreate(savedInstanceState)
+        val updatePage = intent.getStringExtra("update260")
+        if (updatePage != null) {
+            val db = Room.inMemoryDatabaseBuilder(applicationContext, AppDatabase::class.java).build()
+            val repo = cz.courierledger.domain.CourierRepository(db,applicationContext)
+            val clock = ShiftClock(applicationContext)
+            val sid = 920600L
+            val origin = 1_800_000_000_000L
+            clock.nextSimple = false
+            clock.begin(sid,origin)
+            check(clock.ramp(sid,origin+18*60_000L) == null)
+            val draft = TripDraft(sid,"update-260",RouteType.OT,Warehouse.LIBOC,1,
+                origin+40*60_000L,"[]")
+            clock.arrive(draft,origin+190*60_000L)
+            clock.arrive(draft,origin+208*60_000L)
+            check(ShiftClock(applicationContext).live(sid,draft).arrival == origin+190*60_000L)
+            clock.finish(draft,920601L)
+            clock.queue(sid,origin+220*60_000L)
+            val saved = ShiftClock(applicationContext).read(sid,920601L)
+            check(listOf(saved.waiting,saved.loading,saved.outside,saved.between(clock.live(sid).queue))
+                .map { requireNotNull(it)/60_000L } == listOf(18L,22L,150L,30L))
+            clock.nextSimple = true
+            check(!clock.simple(sid))
+            clock.begin(sid+1,origin)
+            check(ShiftClock(applicationContext).simple(sid+1))
+            check(clock.live(sid+1).values.all { it == null })
+            clock.nextSimple = false
+            profilePrefs(applicationContext,"update-260").edit().clear().commit()
+            val reactions = CourierReactions(applicationContext,"update-260")
+            reactions.chooseHumor(true)
+            check(reactions.enabled)
+            reactions.queue(sid,origin)
+            val count = reactions.history.size
+            reactions.dismiss()
+            CourierReactions(applicationContext,"update-260").queue(sid,origin)
+            check(CourierReactions(applicationContext,"update-260").history.size == count)
+            reactions.chooseHumor(false)
+            reactions.queue(sid+1,origin)
+            check(reactions.pending == null)
+            check(reactions.history.size == count+1)
+            File(filesDir,"update260.txt").writeText("KX 2.6.0 stage restore, 220 minute timeline, mode isolation, persistent reaction deduplication passed")
+            setContent {
+                MaterialTheme(colorScheme = AppDarkColors) {
+                    Surface(Modifier.fillMaxSize()) {
+                        CompositionLocalProvider(LocalReactions provides reactions) {
+                            when(updatePage) {
+                                "profile" -> ProfileScreen(repo,{}) { ReactionHistory() }
+                                "months" -> MyMonthsScreen(repo) {}
+                                "settings" -> Column(Modifier.padding(16.dp)) { ShiftModeSettings();ReactionSettings() }
+                                else -> Text("KurierX 2.6.0 checks passed")
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if (intent.getBooleanExtra("scannerPreview",false)) {
             scannerPreview()
             return

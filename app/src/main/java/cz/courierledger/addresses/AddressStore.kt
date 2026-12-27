@@ -38,6 +38,8 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal data class Reports(
     val others: Set<Flag> = emptySet(),
+    val confirmations: Map<Flag, Int> = emptyMap(),
+    val updatedAt: Long? = null,
     val mine: Set<Flag> = emptySet(),
     val unavailable: Boolean = false,
     val pins: List<AddressPin> = emptyList(),
@@ -131,9 +133,61 @@ internal class AddressStore private constructor(context: Context, private val ui
         store(id, editMark(read(id) ?: Mark(address)))
     }
 
+    // A changed lift mark must not silently rewrite the courier's earlier months.
+    // The undated legacy value is reliable only from the first day this version runs.
+    private val firstObserved = prefs.getString("tagHistoryStart", null)
+        ?: java.time.LocalDate.now().toString().also { prefs.edit().putString("tagHistoryStart", it).apply() }
+    private val histories = java.util.concurrent.ConcurrentHashMap<String, Map<String, Set<Flag>>>()
+
+    private fun ownTags(mark: Mark): Set<Flag> =
+        AddressHints.mergeTags(mark.tags, mark.published, emptySet(), null)
+
+    private fun history(id: String): Map<String, Set<Flag>> {
+        val encoded = prefs.getString("h_$id", null)
+            ?: return read(id)?.let { mapOf(firstObserved to ownTags(it)) }.orEmpty()
+        val raw = Base64.decode(encoded, Base64.NO_WRAP)
+        val c = Cipher.getInstance("AES/GCM/NoPadding")
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw.copyOfRange(0, 12)))
+        c.updateAAD("history|$id".toByteArray())
+        val obj = JSONObject(String(c.doFinal(raw, 12, raw.size - 12), Charsets.UTF_8))
+        return obj.keys().asSequence().associateWith { date ->
+            val tags = obj.getJSONArray(date)
+            AddressHints.decode(List(tags.length()) { tags.getString(it) })
+        }
+    }
+
+    suspend fun tagHistory(id: String, date: String): Set<Flag> {
+        if (!prefs.contains("h_$id") && !prefs.contains("p_$id")) return emptySet()
+        val all = histories[id] ?: withContext(Dispatchers.IO) {
+            lock.withLock {
+                histories[id] ?: history(id).also { histories[id] = it }
+            }
+        }
+        return all.filterKeys { it <= date }.maxByOrNull { it.key }?.value.orEmpty()
+    }
+
     private fun store(id: String, mark: Mark, removeId: String? = null) {
         check(uid == currentUid())
         val edit = prefs.edit()
+        val timeline = history(id).toMutableMap()
+        if (removeId != null && removeId != id) {
+            for ((day, tags) in history(removeId)) timeline.putIfAbsent(day, tags)
+            edit.remove("h_$removeId")
+        }
+        val today = java.time.LocalDate.now().toString()
+        val known = ownTags(mark)
+        if (known != timeline.filterKeys { it <= today }.maxByOrNull { it.key }?.value.orEmpty()) {
+            timeline[today] = known
+        }
+        if (timeline.isNotEmpty()) {
+            val obj = JSONObject()
+            for ((day, tags) in timeline) obj.put(day, JSONArray(tags.map { it.name }))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            cipher.updateAAD("history|$id".toByteArray())
+            val blob = cipher.iv + cipher.doFinal(obj.toString().toByteArray())
+            edit.putString("h_$id", Base64.encodeToString(blob, Base64.NO_WRAP))
+        }
         if (mark.empty) edit.remove("p_$id")
         else {
             val json = JSONObject().put("address", mark.address).put("note", mark.note)
@@ -152,6 +206,8 @@ internal class AddressStore private constructor(context: Context, private val ui
         // The key is authenticated by AES-GCM, so re-encrypt before removing the old key in one edit.
         if (removeId != null && removeId != id) edit.remove("p_$removeId")
         check(edit.commit())
+        histories.remove(id)
+        if (removeId != null) histories.remove(removeId)
         version.update { it + 1 }
     }
 
@@ -284,11 +340,17 @@ internal class AddressStore private constructor(context: Context, private val ui
                     val docs = checkNotNull(serverRows(collection(id))).documents
                     val others = mutableSetOf<Flag>()
                     val mine = mutableSetOf<Flag>()
+                    val counts = mutableMapOf<Flag, Int>()
                     for (doc in docs) {
                         val tags = AddressHints.decode(doc.get("tags") as? List<*> ?: continue)
-                        if (doc.id == uid) mine.addAll(tags) else others.addAll(tags)
+                        if (doc.id == uid) mine.addAll(tags) else {
+                            others.addAll(tags)
+                            tags.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+                        }
                     }
-                    Reports(others, mine, published = docs.any { it.id == uid })
+                    Reports(others = others, mine = mine, published = docs.any { it.id == uid },
+                        confirmations = counts, updatedAt = docs.firstOrNull { it.id != uid }
+                            ?.getTimestamp("updatedAt")?.toDate()?.time)
                 } catch (e: CancellationException) { throw e }
                   catch (_: Exception) { Reports(unavailable = true) }
                 val skipPins = !enabled.value || currentUid() != uid || latest.unavailable

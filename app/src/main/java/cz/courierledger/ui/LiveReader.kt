@@ -216,6 +216,35 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
 }
 
 @Composable
+internal fun DayHistoryScanner(input: TripInput, date: String, onStop: () -> Unit) {
+    val votes = remember(input) { ScanVotes() }
+    val haptic = LocalHapticFeedback.current
+    val hint = "Покажи время доставки, адрес и Dýško. Листай от новых к старым."
+    Scanner("Historie zakázek", "Заказов · ${input.rows.size}", hint, true, true, 0L,
+        input.rows.size, input.rows.size+1, onStop) { shot ->
+        val raw = shot.cards.map { it.card }
+        val voted = votes.cards(raw.filter { it.deliveryDate == null || it.deliveryDate == date }, true)
+        val before = input.rows
+        val after = cz.courierledger.trips.collectDay(before,voted)
+        if (after != before) {
+            input.rows = after
+            input.count = after.size.toString()
+            if (after.size > before.size) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+        val confirmed = raw.mapIndexedNotNull { i,c ->
+            if (c.deliveryDate != null && c.deliveryDate != date) return@mapIndexedNotNull null
+            val match = after.singleOrNull { it.key==c.key && it.tip==c.tip && !it.cancelled &&
+                (c.fullName.isBlank() || c.personKey==it.personKey) }
+            match?.let { i to it }
+        }.toMap()
+        val invalidDay = raw.any { it.deliveryDate != null && it.deliveryDate != date }
+        Feedback(if (invalidDay) "Карточки за другой день пропущены" else hint,
+            if (after.size>before.size) "✓ Добавлено · ${after.size-before.size}" else "Сохранено · ${after.size}",
+            confirmed = confirmed, recent = after.withIndex().toList().takeLast(4).reversed(), checked=confirmed.isNotEmpty())
+    }
+}
+
+@Composable
 internal fun LiveReader(instruction: String, onFrame: (OcrText) -> Unit, onStop: () -> Unit) {
     Scanner("Номер карго", "", instruction, false,false,0L,0,0,onStop,cargo=true) {
         onFrame(it.frame)

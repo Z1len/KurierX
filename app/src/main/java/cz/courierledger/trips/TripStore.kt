@@ -80,7 +80,8 @@ internal fun departure(shiftId: Long, token: String?, stored: TripDraft?): Depar
 }
 
 /** Drafts use the same encrypted Room database as shifts. They never enter payroll. */
-class TripStore(private val db: AppDatabase, private val features: KurierXFeatureStore) {
+class TripStore(private val db: AppDatabase, private val features: KurierXFeatureStore, context: android.content.Context? = null) {
+    private val clock = context?.let(::ShiftClock)
     private val dao = db.courierDao()
 
     // A write can complete before Room delivers its invalidation. On every lifecycle
@@ -195,10 +196,11 @@ class TripStore(private val db: AppDatabase, private val features: KurierXFeatur
         val current = dao.draft(draft.shiftId) ?: return@change
         if (current.token != draft.token || current.startedAt != draft.startedAt) throw DraftChanged()
         check(dao.clearDraft(draft.shiftId, draft.token) == 1)
-    }
+    }.also { clock?.reset(draft) }
 
     suspend fun finish(draft: TripDraft, checked: List<Stop>): Long = withContext(NonCancellable) {
         val id = complete(draft, checked)
+        clock?.finish(draft, id)
         syncMileage()
         id
     }
@@ -257,7 +259,72 @@ class TripStore(private val db: AppDatabase, private val features: KurierXFeatur
         }
     }
 
+    /** A day import and draft consumption are atomic. Rescans of a saved day cannot create another payroll. */
+    internal suspend fun confirmHistory(plan: ScanPlan, runs: List<DayRun>) = change {
+        val shift = dao.activeShift()
+        check(shift != null && shift.id == plan.shiftId && clock?.simple(shift.id) == true) { "Смена изменилась." }
+        val draft = dao.draft(shift.id)
+        if (!plan.canSaveOver(draft)) throw DraftChanged()
+        val uid = cz.courierledger.addresses.currentUid()
+        check(dao.routesForShift(shift.id).isEmpty() && dao.dayOrders(shift.date).isEmpty()) {
+            "Этот день уже учтён. Для правок открой закрытые трассы."
+        }
+        val groups = dailyGroups(plan.rows,runs)
+        val now = System.currentTimeMillis()
+        val date = java.time.LocalDate.parse(shift.date)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(minute: Int) = date.atTime(minute / 60,minute % 60).atZone(zone).toInstant().toEpochMilli()
+        val first = groups.flatMap { it.second }.mapNotNull { it.completionMinute() }.minOrNull()?.let { at(it) }
+        if (first != null && first < (shift.startedAt ?: now)) dao.updateShift(shift.copy(startedAt=first))
+        groups.forEachIndexed { index, (type, group) ->
+            val start = group.first().completionMinute()?.let { at(it) }
+            val end = group.last().completionMinute()?.let { at(it) }
+            require((start ?: now) <= now && (end ?: now) <= now) { "Проверь время доставки." }
+            val id = dao.insertRoute(RouteEntity(shiftId=shift.id, accountUid=uid, routeDate=shift.date,
+                routeType=type, warehouse=plan.warehouse, reportedOrderCount=group.size, confirmed=true,
+                source=DataSource.IMPORT, externalRouteId="history-${shift.id}-$index",
+                startedAt=start, finishedAt=end ?: now))
+            for (row in group) {
+                val normalized=cz.courierledger.domain.AddressNormalizer.normalize(row.address)
+                val cid=dao.insertCustomer(CustomerEntity(firstName=row.firstName.trim(), lastName=row.lastName.trim(),
+                    displayAddress=row.address.trim(), normalizedAddress=normalized))
+                val point=Finder.cachedAddress(row.address)
+                dao.insertOrder(row.toSavedOrder(id,cid,normalized).copy(latitude=point?.lat,longitude=point?.lon))
+            }
+        }
+        if (draft != null) check(dao.clearDraft(shift.id,draft.token) == 1)
+        check(cz.courierledger.addresses.currentUid()==uid) { "Аккаунт изменился." }
+        dao.audit(AuditLogEntity(action="HISTORY_DAY",entityType="Shift",entityId=shift.id.toString(),
+            oldValue=null,newValue="routes=${groups.size}",source=DataSource.IMPORT))
+        Unit
+    }
+
+    internal suspend fun advance(draft: TripDraft, selected: Int): Boolean = db.withTransaction {
+        val current = dao.draft(draft.shiftId) ?: return@withTransaction false
+        if (current != draft || current.preparing || reviewing(current) || dao.activeShift()?.id != draft.shiftId ||
+            selected + 1 >= draft.expected || TripStore.selected(current) != selected) return@withTransaction false
+        val rows = stopArray(current)
+        rows.getJSONObject(0).put("selected",selected+1)
+        dao.saveReview(draft.shiftId,draft.token,rows.toString()) == 1
+    }
+
     companion object {
+        internal fun activePoint(draft: TripDraft, index: Int): Pair<String,Geo>? {
+            val row=decode(draft).getOrNull(index)?.takeUnless { it.cancelled } ?: return null
+            val point = positions(draft)[row.address] ?: Finder.cachedAddress(row.address) ?: return null
+            return row.address to point
+        }
+        internal fun segment(draft: TripDraft, index: Int): Pair<Geo, Geo>? {
+            val rows = decode(draft)
+            val a = rows.getOrNull(index) ?: return null
+            val b = rows.getOrNull(index+1) ?: return null
+            if (a.cancelled || b.cancelled || a.streetKey == b.streetKey) return null
+            val points = positions(draft)
+            val first = points[a.address] ?: Finder.cachedAddress(a.address) ?: return null
+            val second = points[b.address] ?: Finder.cachedAddress(b.address) ?: return null
+            return first to second
+        }
+
         // Preserve the deployed array representation for every list of customers.
         // A counter-only draft holds a metadata object, never a placeholder delivery.
         private fun stopArray(draft: TripDraft) = if (draft.stopsJson.startsWith('{')) JSONArray()

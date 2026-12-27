@@ -32,7 +32,8 @@ data class Stop(
 }
 
 data class Card(val address: String, val bags: Int, val tip: Long? = null, val timed: Boolean = false,
-                val firstName: String = "", val lastName: String = "", val window: String = "", val floor: String = "", val suggestedTip: Long? = null) {
+                val firstName: String = "", val lastName: String = "", val window: String = "", val floor: String = "", val suggestedTip: Long? = null,
+                val completedMinute: Int? = null, val deliveryDate: String? = null) {
     val key = AddressHints.canonical(address)
     val fullName get() = "$firstName $lastName".trim()
     internal val personKey = customerKey(fullName)

@@ -59,6 +59,8 @@ import androidx.compose.ui.unit.dp
 fun MoreMenuPanel(
     listState: LazyListState,
     onAccount: () -> Unit,
+    onProfile: (() -> Unit)? = null,
+    onMonths: (() -> Unit)? = null,
     onPortal: (() -> Unit)? = null,
     onTraining: (() -> Unit)?,
     onMileage: () -> Unit,
@@ -115,6 +117,8 @@ fun MoreMenuPanel(
         }
 
         item { MoreMenuRow(Icons.Rounded.AccountCircle, "Аккаунт", "Профиль, лицензия и устройство", onAccount) }
+        if (onProfile != null) item { MoreMenuRow(Icons.Rounded.Redeem, "Мой прогресс", "Горилла, звания, гардероб и мемы", onProfile) }
+        if (onMonths != null) item { MoreMenuRow(Icons.Rounded.CalendarMonth, "Мои месяцы", "Итоги, награды и личные рекорды", onMonths) }
         if (onPortal != null) item {
             MoreMenuRow(Icons.Rounded.TrackChanges, "Kurýrní portál", "Сверка и график из Moje bloky", onPortal)
         }
