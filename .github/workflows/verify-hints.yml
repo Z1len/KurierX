@@ -49,16 +49,15 @@ jobs:
       - name: Use Google's Central mirror before Maven Central on shared runners
         run: |
           sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral()|g' settings.gradle.kts
-      - name: Build only the Android session and training modules in a temporary project
+      - name: Build the Android session probe with production app dependencies
         run: |
           set -euo pipefail
           dst="$RUNNER_TEMP/probe"
           mkdir -p "$dst"
           cp -r app gradlew gradle gradle.properties *.gradle.kts "$dst/"
           cd "$dst"
-          mv app/src/main/java original
-          mkdir -p app/src/main/java
-          cp original/cz/courierledger/capacity/CapacityModels.kt original/cz/courierledger/security/{SessionAccess,PinManager,LicenseManager}.kt original/cz/courierledger/training/{TrainingData,TrainingStore,CzechExam}.kt "$GITHUB_WORKSPACE/firebase/SessionProbe.kt" app/src/main/java/
+          # Compile the real app dependencies: activation also validates capacity contacts.
+          cp "$GITHUB_WORKSPACE/firebase/SessionProbe.kt" app/src/main/java/
           cat > app/src/main/AndroidManifest.xml <<'XML'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
             <uses-permission android:name="android.permission.INTERNET"/>
