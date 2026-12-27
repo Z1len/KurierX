@@ -1,4 +1,4 @@
-import {OWNER,newKey,digest,checkedUrl,validateTeam,lessonVersion,sameLesson} from './model.mjs'
+import {OWNER,newKey,digest,checkedUrl,validateTeam,lessonVersion,sameLesson} from './model.mjs?v=270.2'
 
 export const devHost = () => ['localhost','127.0.0.1','[::1]'].includes(location.hostname)
 const settingsKey = 'kx-owner-public-config'

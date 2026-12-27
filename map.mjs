@@ -1,4 +1,4 @@
-import {escape as h} from './model.mjs'
+import {escape as h} from './model.mjs?v=270.2'
 
 const clamp = (x,lo,hi) => Math.min(hi,Math.max(lo,x))
 export function mercator({lat,lon}) {

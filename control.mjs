@@ -1,7 +1,7 @@
-import {activityTotals} from './model.mjs'
-import {OWNER, flags, userName, norm, escape as h, warehouse, filterData, sum, match, addressId, dateFilter, lessonStats} from './model.mjs'
-import {connect, config, resolveProject, saveProject, devHost} from './store.mjs'
-import {streetMap,mercator} from './map.mjs'
+import {activityTotals} from './model.mjs?v=270.2'
+import {OWNER, flags, userName, norm, escape as h, warehouse, filterData, sum, match, addressId, dateFilter, lessonStats} from './model.mjs?v=270.2'
+import {connect, config, resolveProject, saveProject, devHost} from './store.mjs?v=270.2'
+import {streetMap,mercator} from './map.mjs?v=270.2'
 
 const $ = s=>document.querySelector(s), $$=s=>Array.from(document.querySelectorAll(s))
 const auth=$('#auth'), detail=$('#detail'), toast=$('#toast')

@@ -1,6 +1,6 @@
-import {OWNER,digest} from '../model.mjs'
-import {resolveProject} from '../store.mjs'
-import {validateDays,requestPhase,availability,differences,monthDays,WAREHOUSES,requestDecision,encodeDays,decodeDays,assertCoverage} from './model.mjs'
+import {OWNER,digest} from '../model.mjs?v=270.2'
+import {resolveProject} from '../store.mjs?v=270.2'
+import {validateDays,requestPhase,availability,differences,monthDays,WAREHOUSES,requestDecision,encodeDays,decodeDays,assertCoverage} from './model.mjs?v=270.2'
 export async function connectCapacity(){
  const config=await resolveProject();if(!config)throw Error('Не найдена конфигурация проекта')
  const [L,A,F]=await Promise.all(['app','auth','firestore'].map(lib=>import('https://www.gstatic.com/firebasejs/11.10.0/firebase-'+lib+'.js')))
