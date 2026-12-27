@@ -1,3 +1,4 @@
+import {activityTotals} from './model.mjs'
 import {OWNER, flags, userName, norm, escape as h, warehouse, filterData, sum, match, addressId, dateFilter, lessonStats} from './model.mjs'
 import {connect, config, resolveProject, saveProject, devHost} from './store.mjs'
 import {streetMap,mercator} from './map.mjs'
@@ -253,7 +254,7 @@ function listing(id,title,rows,labels,row,sort=[],tools='') {
   return box(title+' · '+total,table(labels,rows.slice(page*size,(page+1)*size).map(row))+pager,`<div class="row">${tools}${filter}</div>`)
 }
 function summary() {
-  return nums([['Блоков',visible.blocks.length],['Колец',visible.rings.length],['Заказов',visible.orders.length],['Чаевые',money(sum(visible.orders,'tipHellers'))]])
+  const totals=activityTotals(visible);return nums([['Блоков',visible.blocks.length],['Колец',visible.rings.length],['Заказов',totals.count],['Чаевые',money(totals.tips)]])
 }
 function daily() {
   const days=new Map()
@@ -264,7 +265,7 @@ function daily() {
   }
   for (const o of visible.orders){day(o.date).count++;day(o.date).total+=Number(o.tipHellers)||0}
   for (const b of visible.blocks)day(b.date).blocks++
-  for (const r of visible.rings)day(r.date).rings++
+  for (const r of visible.rings){const d=day(r.date);d.rings++;if(r.aggregate){d.count+=r.count;d.total+=r.total}}
   if (!days.size) return box('Динамика',blank('Нет данных за выбранный период. Проверь фильтры и синхронизацию.'))
   const list=[...days.values()].sort(ordering.new[1]),sample=list.slice(0,31).reverse(), peak=Math.max(1,...sample.map(r=>r.count))
   const chart=`<div class="chart">${sample.map(r=>`<button data-act="${aggregate}" data-id="${h(r.date)}" title="${h(date(r.date))} · ${money(r.total)}" class="bar" style="height:${r.count/peak*80}%"><span>${r.count}</span></button>`).join('')}</div>
@@ -466,6 +467,7 @@ function personDetails(uid) {
 }
 function ringDetails(id) {
   const r=data.rings.find(x=>x._path===id)
+  if(Number.isInteger(r.orderCount)&&r.orders.length===0){modal('Кольцо №'+r.routeId+' · '+date(r.date),`<strong>${h(person(r.uid))}</strong>${nums([['Заказов',r.orderCount],['Пакетов',r.packages??0],['Чаевые',money(r.tipHellers)]])}<p>Переданы только общие показатели. Данные клиентов остаются на телефоне курьера.</p>`);return}
   const rows=r.orders.map((o,i)=>{
     const a=addresses.get(o.hash)
     const warns=a?.reports.some(m=>Array.isArray(m.tags) && m.tags.some(t=>['WALK','PARKING','NO_LIFT'].includes(t)))

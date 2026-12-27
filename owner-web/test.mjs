@@ -110,3 +110,5 @@ test('Deleted training remains searchable and does not count towards results',()
   assert.deepEqual(lessonStats(records),{active:1,deleted:1,completed:1,average:0})
   assert.deepEqual(lessonStats([removed]),{active:0,deleted:1,completed:0,average:null})
 })
+
+test('Aggregate rings and legacy rows retain correct totals without customer details',async()=>{const {activityTotals}=await import('./public/model.mjs');const data={users:[{uid:'a',firstName:'Test'}],rings:[{uid:'a',date:'2027-01-02',routeId:'1',orders:[],orderCount:12,packages:30,tipHellers:9000},{uid:'a',date:'2027-01-02',routeId:'2',orders:[{tipHellers:1000}]}],months:[],records:[]};const visible=filterData(data,{});assert.deepEqual(activityTotals(visible),{count:13,tips:10000});assert.equal(visible.metrics.get('a').count,13);assert.equal(visible.metrics.get('a').total,10000);assert.equal(visible.orders.length,1);assert.equal(filterData(data,{q:'not found'}).rings.length,0)})

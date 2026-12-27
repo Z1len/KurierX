@@ -40,7 +40,8 @@ export function filterData(data, f) {
     const group = r.orders.map((o,i) => ({...o, n:i+1, ring:r, uid:r.uid, date:r.date}))
     const found = all ? group : group.filter(o => match(f.q,base,o.address,o.name,o.cargo,o.hash))
     if (all || found.length) {
-      rings.push({...r,count:Number.isInteger(r.orderCount)?r.orderCount:r.orders.length,total:Number.isInteger(r.tipHellers)?r.tipHellers:sum(r.orders,'tipHellers')})
+      const aggregate=Number.isInteger(r.orderCount)&&r.orders.length===0
+      rings.push({...r,aggregate,count:aggregate?r.orderCount:r.orders.length,total:aggregate?(Number(r.tipHellers)||0):sum(r.orders,'tipHellers')})
       hits.add(r.uid)
       orders.push(...found)
     }
@@ -66,7 +67,7 @@ export function filterData(data, f) {
   }
   for (const r of rings) {
     const m=metric(r.uid);m.rings++
-    if(Number.isInteger(r.orderCount)){m.count+=r.orderCount;m.total+=Number(r.tipHellers)||0}
+    if(r.aggregate){m.count+=r.orderCount;m.total+=Number(r.tipHellers)||0}
   }
   for (const b of blocks) metric(b.uid).blocks++
   for (const o of orders) {
@@ -161,3 +162,5 @@ export function lessonStats(records) {
   return {active:active.length,deleted:records.length-active.length,completed:completed.length,
     average:completed.length?sum(completed,'score')/completed.length:null}
 }
+
+export function activityTotals(visible){const aggregate=visible.rings.filter(r=>r.aggregate);return {count:visible.orders.length+sum(aggregate,'count'),tips:sum(visible.orders,'tipHellers')+sum(aggregate,'total')}}
