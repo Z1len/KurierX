@@ -102,4 +102,15 @@ class ScanIdentityTest {
         val manual=rows.map { it.copy(addressEdited=true) }
         assertEquals(manual,collectDay(manual,listOf(second)))
     }
+
+    @Test fun aMissingPreviewDoesNotResetStableAddressAndBagsForAnRnMError() {
+        val first=a.copy(firstName="Eva",lastName="Normova")
+        val second=first.copy(lastName="Nomova",suggestedTip=null)
+        val votes=ScanVotes()
+        assertTrue(votes.cards(listOf(first),false).isEmpty())
+        val accepted=votes.cards(listOf(second),false).single()
+        assertEquals(first.bags,accepted.bags)
+        assertEquals(first.fullName,accepted.fullName)
+        assertEquals(first.suggestedTip,accepted.suggestedTip)
+    }
 }

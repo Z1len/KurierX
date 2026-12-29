@@ -82,4 +82,38 @@ class CardRecoveryTest {
         assertEquals(1950L,fixed.card.suggestedTip)
         assertNull(fixed.card.tip)
     }
+
+    @Test fun aSingleSurnameTriggersACropAndCanRecoverItsOwnStreetPrefix() {
+        val raw=frame(order(0,51,"09:07","0,00 Kč"))
+        val full=anchors(raw).single()
+        val partial=full.copy(card=full.card.copy(address="kusná 51, Testov 10110",
+            firstName="Vzor",lastName=""))
+        val zone=CardRecovery.regions(raw,listOf(partial),300,true).single()
+        val fixed=requireNotNull(CardRecovery.combine(zone,partial,full,true))
+        assertEquals(full.card,fixed.card)
+        for (different in listOf(full.card.copy(address="Pokusná 52, Testov 10110"),
+            full.card.copy(address="Pokusná 51, Vzorkov 20220"),full.card.copy(bags=7))) {
+            assertNull(CardRecovery.combine(zone,partial,full.copy(card=different),true))
+        }
+    }
+
+    @Test fun aCropCanRestoreANameWithoutLosingAnAlreadyReadTip() {
+        val raw=frame(order(0,51,"09:07","17,50 Kč"))
+        val full=anchors(raw).single()
+        val partial=full.copy(card=full.card.copy(firstName="Vzoř",lastName=""))
+        val crop=full.copy(card=full.card.copy(tip=null))
+        val fixed=requireNotNull(CardRecovery.combine(CardRecovery.Region(0,300,0),partial,crop,true))
+        assertEquals("Eva Vzor",fixed.card.fullName)
+        assertEquals(1750L,fixed.card.tip)
+    }
+
+    @Test fun aPrefixCannotComeFromADifferentAmountOrAnotherHouseNumber() {
+        val raw=frame(order(0,51,"09:07","19,50 Kč"))
+        val full=FrameReader.locate(raw,false,start,end).single()
+        val partial=full.copy(card=full.card.copy(address="kusná 51, Testov 10110",
+            firstName="Vzor",lastName=""))
+        val zone=CardRecovery.Region(0,300,0)
+        assertNull(CardRecovery.combine(zone,partial,full.copy(card=full.card.copy(suggestedTip=2000L)),false))
+        assertNull(CardRecovery.combine(zone,partial,full.copy(card=full.card.copy(address="Pokusná 151, Testov 10110")),false))
+    }
 }

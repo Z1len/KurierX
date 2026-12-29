@@ -1,6 +1,7 @@
 package cz.courierledger.ocr
 
 import cz.courierledger.trips.LocatedCard
+import cz.courierledger.trips.Card
 
 /** Choose disjoint crops for a second ML Kit pass. Unreadable history
  * amounts are never returned to the caller as zero or as suggested tips. */
@@ -10,6 +11,33 @@ internal object CardRecovery {
     val addressNumber = Regex("""\p{L}.*\s+\d{1,5}(?:/\d{1,5})?\p{L}?\s*,""")
     private val bags = Regex("""(?iu)ta[sš]k|[ACF]\s*\(""")
     private val tips = Regex("""(?iu)d[yý][sš]|\d[.,]\d\d\s*(?:K[cč]|CZK)""")
+
+    fun needsName(card: Card): Boolean = card.firstName.length < 2 || card.lastName.isBlank()
+
+    private fun nearToken(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (minOf(a.length,b.length)<4 || kotlin.math.abs(a.length-b.length)>1) return false
+        val costs=IntArray(b.length+1) { it }
+        for (i in a.indices) {
+            var diagonal=costs[0]; costs[0]=i+1
+            for (j in b.indices) {
+                val up=costs[j+1]
+                costs[j+1]=minOf(up+1,costs[j]+1,diagonal+if(a[i]==b[j]) 0 else 1)
+                diagonal=up
+            }
+        }
+        return costs.last()<=1
+    }
+
+    // The full street must be read from this same physical crop, never supplied
+    // by a dictionary or an adjacent customer. House, town and postcode stay exact.
+    private fun restoredPrefix(a: Card,b: Card): Boolean {
+        if (a.key==b.key || !b.key.endsWith(a.key) ||
+            a.address.substringBefore(',').count(Char::isLetter)<4) return false
+        val prefix=b.key.dropLast(a.key.length)
+        return prefix.length in 1..24 && prefix.any(Char::isLetter) &&
+            prefix.all { it.isLetter() || it==' ' } && a.bags>=0 && a.bags==b.bags
+    }
 
     fun regions(raw: OcrText, anchors: List<LocatedCard>, height: Int, history: Boolean): List<Region> {
         val bounds = (listOf(0,height) + raw.lines.filter { clock.containsMatchIn(it.text) }
@@ -32,7 +60,7 @@ internal object CardRecovery {
                 if (card == null && !hasBags && zone.none { addressNumber.containsMatchIn(it.text) }) continue
                 val showAmount = hasBags || zone.any { tips.containsMatchIn(it.text) }
                 val noTip = if (history) card?.tip == null else card?.suggestedTip == null
-                if (card != null && card.fullName.isNotBlank() && !(showAmount && noTip) &&
+                if (card != null && !needsName(card) && !(showAmount && noTip) &&
                     !(hasBags && card.bags < 0)) continue
                 // Bound the enlargement when just one card fills the camera.
                 val margin = zone.map { it.height }.sorted()[zone.size/2]*2
@@ -49,12 +77,21 @@ internal object CardRecovery {
         if (read.box.centerY !in zone.top until zone.bottom) return null
         if (before == null) return read.takeIf { !history && (b.fullName.isNotBlank() || b.bags >= 0) }
         val a = before.card
-        if (a.key != b.key || (history && (b.tip == null || a.tip != null && a.tip != b.tip))) return null
-        if (a.personKey.isNotEmpty() && b.personKey.isNotEmpty() && a.personKey != b.personKey) return null
+        val prefix=restoredPrefix(a,b)
+        if ((a.key != b.key && !prefix) || (history &&
+                (a.tip == null && b.tip == null || a.tip != null && b.tip != null && a.tip != b.tip))) return null
+        if (!history && a.suggestedTip!=null && b.suggestedTip!=null && a.suggestedTip!=b.suggestedTip) return null
+        val fullerName=needsName(a) && !needsName(b) && a.bags>=0 && a.bags==b.bags &&
+            b.personKey.split(' ').any { nearToken(a.personKey.substringAfterLast(' '),it) }
+        if (a.personKey.isNotEmpty() && b.personKey.isNotEmpty() && a.personKey != b.personKey && !fullerName) return null
         if (a.bags >= 0 && b.bags >= 0 && a.bags != b.bags) return null
-        return before.copy(card=a.copy(
-            firstName=if (a.fullName.isBlank()) b.firstName else a.firstName,
-            lastName=if (a.fullName.isBlank()) b.lastName else a.lastName,
+        val address=if(prefix) b.address else a.address
+        return before.copy(box=before.box.copy(text=address,
+            left=minOf(before.box.left,read.box.left),right=maxOf(before.box.right,read.box.right),
+            top=minOf(before.box.top,read.box.top),bottom=maxOf(before.box.bottom,read.box.bottom)),card=a.copy(
+            address=address,
+            firstName=if (a.fullName.isBlank() || fullerName) b.firstName else a.firstName,
+            lastName=if (a.fullName.isBlank() || fullerName) b.lastName else a.lastName,
             bags=if (a.bags < 0) b.bags else a.bags,
             window=a.window.ifBlank { b.window }, floor=a.floor.ifBlank { b.floor },
             tip=if (history) a.tip ?: b.tip else null,

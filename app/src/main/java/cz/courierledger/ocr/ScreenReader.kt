@@ -302,7 +302,8 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             val initial=if(wantList) FrameReader.locate(base,history,startedAt,
                 includeMissingTips=history) else emptyList()
             val missingFields=initial.isEmpty() || initial.any {
-                it.card.bags < 0 || (if(history) it.card.tip else it.card.suggestedTip) == null
+                it.card.bags < 0 || CardRecovery.needsName(it.card) ||
+                    (if(history) it.card.tip else it.card.suggestedTip) == null
             }
             val spellingTurn=wantList && !missingFields && frameNumber % 6 == 0
             val raw=if(wantList) verifySpelling(bitmap,base,spellingTurn) else base
@@ -345,7 +346,8 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                         val before=anchors.getOrNull(zone.index)
                         retries++
                         val part=region(bitmap,zone.top,zone.bottom,before?.card?.fullName.isNullOrBlank()) ?: continue
-                        val read=FrameReader.locate(part,history,startedAt).singleOrNull() ?: continue
+                        val read=FrameReader.locate(part,history,startedAt,
+                            includeMissingTips=history).singleOrNull() ?: continue
                         val better=CardRecovery.combine(zone,before,read,history) ?: continue
                         if(before==null) found.add(better) else found[zone.index]=better
                     }

@@ -368,6 +368,14 @@ internal class ScanVotes {
         val left = a.personKey
         val right = b.personKey
         if (left == right) return true
+        // A missing preview amount must not make rn/m or another small name
+        // error reset an otherwise stable address + bag observation. This is
+        // temporal association only; it is not the complete duplicate rule.
+        val amountA = a.tip ?: a.suggestedTip
+        val amountB = b.tip ?: b.suggestedTip
+        if (a.key == b.key && a.bags >= 0 && a.bags == b.bags &&
+            (amountA == null || amountB == null || amountA == amountB) &&
+            !RouteCheck.distinctPeople(a.stop(),b.stop())) return true
         return (' ' !in left && (right.startsWith("$left ") || right.endsWith(" $left"))) ||
             (' ' !in right && (left.startsWith("$right ") || left.endsWith(" $right")))
     }
