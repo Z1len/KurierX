@@ -10,6 +10,18 @@ internal fun czechPhone(value: String): String? {
 internal fun contactEmail(value: String): String? = value.trim().takeIf {
     it.length<=254 && it.matches(Regex("[^\\s@]+@[^\\s@]+\\.[^\\s@]+"))
 }
+/** Accept a local number or a pasted Czech international number, never store grouping spaces. */
+internal fun phoneInputDigits(value: String): String {
+    val trimmed = value.trim()
+    val digits = trimmed.filter { it in '0'..'9' }
+    val local = when {
+        trimmed.startsWith("+420") -> digits.removePrefix("420")
+        digits.startsWith("00420") -> digits.removePrefix("00420")
+        digits.length > 9 && digits.startsWith("420") -> digits.removePrefix("420")
+        else -> digits
+    }
+    return local.take(9)
+}
 internal fun phoneView(value:String)=value.filter(Char::isDigit).take(9).chunked(3).joinToString(" ")
 internal fun initialPlanning(month:YearMonth,now:Instant=Instant.now()):Boolean {
     val date=now.atZone(ZoneId.of("Europe/Prague")).toLocalDate()

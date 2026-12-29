@@ -81,7 +81,7 @@ private fun ActivationScreen(manager: LicenseManager, initialMessage: String?) {
                         OutlinedTextField(first, { first = it.take(40) }, label = { Text("Имя латиницей") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(last, { last = it.take(50) }, label = { Text("Фамилия латиницей") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         OutlinedTextField(courierId, { courierId = it.take(30) }, label = { Text("Код курьера") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        OutlinedTextField(cz.courierledger.capacity.phoneView(phone),{phone=it.filter(Char::isDigit).take(9)},prefix={Text("+420 ")},label={Text("Чешский телефон · 9 цифр")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Phone))
+                        cz.courierledger.capacity.CzechPhoneField(phone, { phone = it }, Modifier.fillMaxWidth(), label = "Чешский телефон · 9 цифр")
                         OutlinedTextField(email,{email=it.take(254)},label={Text("Email")},singleLine=true,modifier=Modifier.fillMaxWidth(),keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Email))
                         Button(
                             onClick = { error = null; step = 2 },

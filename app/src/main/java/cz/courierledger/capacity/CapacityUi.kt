@@ -113,12 +113,12 @@ internal fun CapacityLink(repo:CourierRepository,profile:RemoteProfile) {
 @Composable
 internal fun ContactDialog(profile:RemoteProfile,data:Map<String,Any?>,onClose:()->Unit,optional:Boolean=true) {
     val context=LocalContext.current;val scope=rememberCoroutineScope();val store=remember(profile.uid){CapacityStore(profile.uid)}
-    var phone by remember(profile.uid){mutableStateOf((data["phone"] as? String).orEmpty().removePrefix("+420"))}
+    var phone by remember(profile.uid){mutableStateOf(phoneInputDigits((data["phone"] as? String).orEmpty()))}
     var email by remember(profile.uid){mutableStateOf((data["email"] as? String).orEmpty())}
     var busy by remember{mutableStateOf(false)};var error by remember{mutableStateOf<String?>(null)}
     AlertDialog(onDismissRequest={if(!busy&&optional)onClose()},title={Text("Контакты для координатора")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
         Text(if(optional)"Добавь телефон и почту, чтобы координатор мог связаться с тобой. Это напоминание можно закрыть." else "Укажи чешский телефон и email.")
-        OutlinedTextField(phoneView(phone),{phone=it.filter(Char::isDigit).take(9)},prefix={Text("+420 ")},label={Text("Телефон · 9 цифр")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Phone))
+        CzechPhoneField(phone, { phone = it })
         OutlinedTextField(email,{email=it.take(254)},label={Text("Email")},singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Email))
         Text("Проверяется формат. Подтверждение SMS и принадлежности email не выполняется.",style=MaterialTheme.typography.bodySmall)
         error?.let{Text(it,color=MaterialTheme.colorScheme.error)}
