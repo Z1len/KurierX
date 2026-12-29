@@ -479,7 +479,20 @@ object RouteCheck {
                 // A clipped card may have inherited the previous viewer's name
                 // from the voting window. Never transfer its fields to that viewer.
                 if (names != null && prior.fullName.isNotBlank() &&
-                    (next.fullName.isBlank() || !names.visible(next))) return@forEachIndexed
+                    (next.fullName.isBlank() || !names.visible(next))) {
+                    // A current anonymous reading can still complete numeric
+                    // fields on one exact saved address. It must not donate
+                    // text from another card or overwrite a known/manual value.
+                    if (next.fullName.isBlank() && names.visible(next) && same.size == 1 &&
+                        prior.key == next.key && next.bags >= 0 &&
+                        !prior.addressEdited && !prior.cancelled && prior.cargo.isEmpty()) {
+                        result[existing] = prior.copy(
+                            bags = if (prior.bags == UNKNOWN_BAGS) next.bags else prior.bags,
+                            suggestedTip = prior.suggestedTip ?: next.suggestedTip)
+                        cursor = existing + 1
+                    }
+                    return@forEachIndexed
+                }
                 val filled = fill(prior, next)
                 // A manual correction wins over an apparently more complete OCR reading.
                 result[existing] = if (!prior.addressEdited && same.size == 1 && prior.key.length < next.key.length &&

@@ -116,6 +116,103 @@ class ReplayVerificationTest(unittest.TestCase):
         self.assertEqual(1, result['summary']['list']['names_checked'])
         self.assertEqual(0, result['summary']['list']['name_spelling_differences'])
 
+    def test_numeric_fields_require_integers_without_boolean_coercion(self):
+        for frame_index, video in enumerate(('list', 'history')):
+            amount = 'tip' if video == 'history' else 'previewTip'
+            for field, invalid_values in (('bags', (True, 1.0, '1', None)),
+                                          (amount, (False, 0.0, '0', -1))):
+                for invalid in invalid_values:
+                    with self.subTest(video=video, field=field, value=invalid):
+                        frames = copy.deepcopy(self.frames)
+                        truth = copy.deepcopy(self.truth)
+                        truth[video][0][amount] = 0
+                        frames[frame_index]['rows'][0][amount] = 0
+                        frames[frame_index]['rows'][0][field] = invalid
+                        result = check(frames, truth)
+                        self.assertFalse(result['passed'])
+                        self.assertIn(f'{video}: 1 frames contain invalid saved row fields',
+                                      result['errors'])
+
+    def test_invalid_intermediate_numeric_fields_cannot_be_hidden_by_final_rows(self):
+        for field, invalid in (('bags', True), ('previewTip', 100.0)):
+            with self.subTest(field=field):
+                frames = copy.deepcopy(self.frames)
+                earlier = copy.deepcopy(frames[0])
+                earlier['rows'][0][field] = invalid
+                frames[0]['ms'] = 500
+                frames.insert(0, earlier)
+                result = check(frames, self.truth, {'list': 2, 'history': 1})
+                self.assertFalse(result['passed'])
+                self.assertTrue(result['summary']['list']['final_complete_normalized_fields_passed'])
+
+    def test_intermediate_unknown_fields_can_be_completed_without_inventing_zero(self):
+        earlier = copy.deepcopy(self.frames[0])
+        earlier['rows'][0]['bags'] = -1
+        earlier['rows'][0]['previewTip'] = None
+        del earlier['rows'][1]['previewTip']
+        self.frames[0]['ms'] = 500
+        self.frames.insert(0, earlier)
+        result = check(self.frames, self.truth, {'list': 2, 'history': 1})
+        self.assertTrue(result['passed'])
+        self.assertTrue(result['summary']['list']['final_complete_normalized_fields_passed'])
+
+    def test_unknown_or_missing_video_labels_are_rejected_without_disclosing_them(self):
+        for label in ('unrecognized-private-label', None, 1):
+            with self.subTest(label=label):
+                frames = copy.deepcopy(self.frames)
+                frames.append({'video': label, 'ms': 0, 'rows': []})
+                result = check(frames, self.truth, {'list': 1, 'history': 1})
+                self.assertFalse(result['passed'])
+                self.assertIn('replay: 1 frames have missing or unknown video labels', result['errors'])
+                self.assertNotIn('unrecognized-private-label', str(result))
+        self.frames.append({'ms': 0, 'rows': []})
+        self.assertFalse(check(self.frames, self.truth)['passed'])
+
+    def test_address_spelling_differences_are_reported_separately_from_identity(self):
+        self.frames[0]['rows'][0]['address'] = 'Testovaci 1, Vzorkov 10000'
+        result = check(self.frames, self.truth)
+        self.assertTrue(result['passed'])
+        self.assertEqual(2, result['summary']['list']['addresses_checked'])
+        self.assertEqual(1, result['summary']['list']['address_spelling_differences'])
+        self.assertTrue(result['summary']['list']['final_complete_normalized_fields_passed'])
+        self.assertNotIn('Testovaci', str(result))
+        self.assertNotIn('Testovací', str(result))
+
+    def test_unicode_composition_case_and_spacing_do_not_change_address_spelling(self):
+        self.frames[0]['rows'][0]['address'] = ' TESTOVACI\u0301 1,\t VZORKOV 10000 '
+        result = check(self.frames, self.truth)
+        self.assertTrue(result['passed'])
+        self.assertEqual(2, result['summary']['list']['addresses_checked'])
+        self.assertEqual(0, result['summary']['list']['address_spelling_differences'])
+
+    def test_final_field_pass_requires_all_complete_identities_and_supplied_names(self):
+        self.truth['list'][0]['name'] = 'Eva Vzorová'
+        self.frames[0]['rows'][0]['name'] = 'Eva Vzorová'
+        result = check(self.frames, self.truth)
+        self.assertTrue(result['summary']['list']['final_complete_normalized_fields_passed'])
+        self.assertTrue(result['summary']['history']['final_complete_normalized_fields_passed'])
+        for field, invalid in (('bags', -1), ('previewTip', None), ('name', 'Jana Ukázková')):
+            with self.subTest(field=field):
+                frames = copy.deepcopy(self.frames)
+                frames[0]['rows'][0][field] = invalid
+                result = check(frames, self.truth)
+                self.assertFalse(result['summary']['list']['final_complete_normalized_fields_passed'])
+                self.assertTrue(result['summary']['history']['final_complete_normalized_fields_passed'])
+
+    def test_final_field_pass_does_not_hide_an_incomplete_video_replay(self):
+        result = check(self.frames, self.truth, {'list': 2, 'history': 1})
+        self.assertFalse(result['passed'])
+        self.assertTrue(result['summary']['list']['final_complete_normalized_fields_passed'])
+
+    def test_malformed_saved_fields_report_failure_without_disclosing_values(self):
+        for field, invalid in (('address', None), ('name', 7), ('bags', []), ('previewTip', {})):
+            with self.subTest(field=field):
+                frames = copy.deepcopy(self.frames)
+                frames[0]['rows'][0][field] = invalid
+                result = check(frames, self.truth)
+                self.assertFalse(result['passed'])
+                self.assertIn('list: 1 frames contain invalid saved row fields', result['errors'])
+
 
 if __name__ == '__main__':
     unittest.main()

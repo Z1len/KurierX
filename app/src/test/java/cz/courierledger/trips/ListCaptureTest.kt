@@ -233,4 +233,43 @@ class ListCaptureTest {
             assertEquals(listOf(wrong.stop()), saved)
         }
     }
+
+    @Test fun anonymousExactAddressCanFillMissingBagsWithoutChangingSavedText() {
+        val saved = a.stop().copy(bags = UNKNOWN_BAGS, suggestedTip = null,
+            window = "07:00 – 08:00", floor = "9")
+        val anonymous = a.copy(firstName = "", lastName = "", suggestedTip = null)
+        val capture = ListCapture()
+        var result = listOf(saved)
+        repeat(2) { result = capture.read(result, listOf(box(anonymous)), 60, 1080, 1920).rows }
+        assertEquals(listOf(saved.copy(bags = a.bags)), result)
+    }
+
+    @Test fun anonymousExactAddressCanFillOnlyTheMissingPreviewAmount() {
+        val saved = a.stop().copy(suggestedTip = null, window = "07:00 – 08:00", floor = "9")
+        val anonymous = a.copy(firstName = "", lastName = "")
+        val capture = ListCapture()
+        var result = listOf(saved)
+        repeat(2) { result = capture.read(result, listOf(box(anonymous)), 60, 1080, 1920).rows }
+        assertEquals(listOf(saved.copy(suggestedTip = a.suggestedTip)), result)
+    }
+
+    @Test fun anonymousNumericFillNeverUsesPartialAmbiguousManualOrConflictingRows() {
+        val unknown = a.stop().copy(bags = UNKNOWN_BAGS, suggestedTip = null)
+        val anonymous = a.copy(firstName = "", lastName = "", suggestedTip = null)
+        val cases = listOf(
+            listOf(unknown) to anonymous.copy(address = a.address.substringBefore(',')),
+            listOf(unknown, unknown.copy(firstName = "Jan", lastName = "Zkušební")) to anonymous,
+            listOf(unknown.copy(addressEdited = true)) to anonymous,
+            listOf(unknown.copy(cancelled = true)) to anonymous,
+            listOf(unknown.copy(cargo = "TEST123")) to anonymous,
+            listOf(a.stop()) to anonymous.copy(bags = a.bags + 1),
+            listOf(a.stop()) to anonymous.copy(suggestedTip = 2500L)
+        )
+        for ((saved, card) in cases) {
+            val capture = ListCapture()
+            var result = saved
+            repeat(6) { result = capture.read(result, listOf(box(card)), 60, 1080, 1920).rows }
+            assertEquals(saved, result)
+        }
+    }
 }
