@@ -1,18 +1,21 @@
-name: Build local OCR replay harness
+name: Private encrypted OCR replay
 on:
   push:
     branches: [test/ocr-replay-272]
     paths: ['.github/workflows/private-ocr-replay.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
-  build:
+  replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
-      LAB_ROOT: /tmp/kx-local-harness-${{ github.run_id }}
-      SOURCE_SHA: a69a7125fc2129911ad724d2656266836146fbee
+      LAB_ROOT: /tmp/kx-private-ocr-${{ github.run_id }}
+      SOURCE_SHA: 2ae02cab07da3df0cfc465bdf5cc8c64cbbf747b
+      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      INPUT_BRANCH: test/ocr-replay-272
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,20 +25,33 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Compile shipping OCR with local replay entry point
+      - name: Prepare temporary encryption key
         run: |
           python3 -m pip install --quiet cryptography==44.0.3
+          python3 ci/private_ocr_lab.py key
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OCR-public-key-${{ github.run_id }}
+          path: ${{ env.LAB_ROOT }}/public.pem
+          retention-days: 1
+      - name: Compile the proposed OCR in an isolated offline app
+        run: |
           python3 ci/private_ocr_lab.py build
           bash gradlew -p "$LAB_ROOT/project" --no-daemon --console=plain :app:assembleDebug
-          printf '%s\n' "$SOURCE_SHA" > "$LAB_ROOT/source-sha.txt"
-      - name: Save code-only APK for local evaluation
+      - name: Prepare bounded accelerated Android device
+        run: python3 ci/prepare_ocr_device.py
+      - name: Read authorized encrypted input and run OCR
+        run: python3 ci/private_ocr_lab.py replay
+      - name: Save encrypted results only
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: local-ocr-harness
-          path: |
-            ${{ env.LAB_ROOT }}/project/app/build/outputs/apk/debug/app-debug.apk
-            ${{ env.LAB_ROOT }}/source-sha.txt
+          name: OCR-encrypted-results-${{ github.run_id }}
+          path: ${{ env.LAB_ROOT }}/result.sealed.json
+          if-no-files-found: warn
           retention-days: 1
-      - name: Remove temporary build
+      - name: Erase temporary plaintext and worker key
         if: always()
-        run: rm -rf "$LAB_ROOT"
+        run: |
+          if [[ -f "$LAB_ROOT/emulator.pid" ]]; then kill "$(cat "$LAB_ROOT/emulator.pid")" || true; fi
+          rm -rf "$LAB_ROOT"

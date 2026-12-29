@@ -74,7 +74,7 @@ def get_input():
         time.sleep(5)
     else: raise RuntimeError('No matching encrypted input arrived')
     assert manifest['source_sha']==os.environ['SOURCE_SHA']
-    assert 0<len(manifest['chunks'])<=200
+    assert 0<len(manifest['chunks'])<=400
     encrypted=ROOT/'input.cipher'
     with encrypted.open('wb') as f:
         for blob in manifest['chunks']:
@@ -127,7 +127,7 @@ def replay():
         device(['shell','run-as',APP,'mkdir','-p','files'])
         device(['shell','run-as',APP,'tar','-xf','/data/local/tmp/frames.tar','-C','files'],check=False)
         truth=json.loads((inputs/'truth.json').read_text())
-        device(['shell','am','start','-n',APP+'/cz.courierledger.ui.PrivateOcrReplay','--ei','orders',str(len(truth['list']['bags']))])
+        device(['shell','am','start','-n',APP+'/cz.courierledger.ui.PrivateOcrReplay','--ei','orders',str(len(truth['list']) if isinstance(truth['list'],list) else len(truth['list']['bags']))])
         deadline=time.time()+900
         while time.time()<deadline:
             marker=device(['shell','run-as',APP,'cat','files/private-replay.done'],check=False).strip()
