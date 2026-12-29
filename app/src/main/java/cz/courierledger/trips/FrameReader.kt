@@ -379,7 +379,7 @@ internal class ScanVotes {
         return votes.entries.singleOrNull { it.value == most }?.key
     }
 
-    fun cards(observations: List<Card>, history: Boolean): List<Card> {
+    fun cards(observations: List<Card>, history: Boolean, wholeDay: Boolean = false): List<Card> {
         // Two crops or differently spelled recipients cannot vote one order
         // in twice. Only complete fingerprints are collapsed.
         val identities = mutableSetOf<Pair<ScanIdentity,Int?>>()
@@ -405,7 +405,7 @@ internal class ScanVotes {
                 !((other.key.length < c.key.length) && recent.any { old ->
                     old.any { known -> sameAddress(known,other) && !sameAddress(known,c) }
                 }) && compatibleName(c,other) && (!history || other.tip == c.tip && other.timed == c.timed &&
-                    (c.completedMinute == null || other.completedMinute == null || c.completedMinute == other.completedMinute))
+                    (!wholeDay || c.completedMinute == null || other.completedMinute == null || c.completedMinute == other.completedMinute))
             }
             if (peers.isEmpty()) continue
             val readings = peers + c

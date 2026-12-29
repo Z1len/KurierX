@@ -80,8 +80,17 @@ class ScanIdentityTest {
         assertTrue(votes.cards(listOf(early,late),true).isEmpty())
         assertEquals(listOf(600,900),votes.cards(listOf(early,late),true).map { it.completedMinute })
         val changed=ScanVotes()
-        changed.cards(listOf(early),true)
-        assertTrue(changed.cards(listOf(late),true).isEmpty())
+        changed.cards(listOf(early),true,wholeDay=true)
+        assertTrue(changed.cards(listOf(late),true,wholeDay=true).isEmpty())
+    }
+
+    @Test fun clockFlickerDoesNotBlockTheTipOnAKnownRun() {
+        val first=a.copy(tip=2000L,suggestedTip=null,timed=true,completedMinute=600)
+        val second=typo.copy(tip=2000L,suggestedTip=null,timed=true,completedMinute=608)
+        val votes=ScanVotes()
+        assertTrue(votes.cards(listOf(first),true).isEmpty())
+        val checked=RouteCheck.reconcile(listOf(a.stop()),votes.cards(listOf(second),true))
+        assertEquals(2000L,checked.single().tip)
     }
 
     @Test fun dailyOverlapIgnoresNameButPreservesSeparateRunsAndManualCorrections() {

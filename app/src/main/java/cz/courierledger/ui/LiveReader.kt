@@ -223,7 +223,7 @@ internal fun DayHistoryScanner(input: TripInput, date: String, onStop: () -> Uni
     Scanner("Historie zakázek", "Заказов · ${input.rows.size}", hint, true, true, 0L,
         input.rows.size, input.rows.size+1, onStop) { shot ->
         val raw = shot.cards.map { it.card }
-        val voted = votes.cards(raw.filter { it.deliveryDate == null || it.deliveryDate == date }, true)
+        val voted = votes.cards(raw.filter { it.deliveryDate == null || it.deliveryDate == date }, true, wholeDay = true)
         val before = input.rows
         val after = cz.courierledger.trips.collectDay(before,voted)
         if (after != before) {
