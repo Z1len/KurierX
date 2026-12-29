@@ -370,7 +370,9 @@ object RouteCheck {
 
     private fun canFill(a: Stop, b: Stop): Boolean {
         if (!matches(a,b)) return false
+        if (sameScan(a,b)) return true
         if (a.fullName.isNotBlank() && b.fullName.isNotBlank() && nameKey(a) != nameKey(b)) return false
+        if (a.suggestedTip != null && b.suggestedTip != null && a.suggestedTip != b.suggestedTip) return false
         return a.bags < 0 || b.bags < 0 || a.bags == b.bags
     }
 
@@ -393,6 +395,14 @@ object RouteCheck {
         val result = old.toMutableList()
         var cursor = 0
         incoming.forEachIndexed { index, next ->
+            // Check the whole capture, including rows above the scroll cursor.
+            // A repeated recipient spelling must never manufacture another slot.
+            val duplicate = result.indices.singleOrNull { sameScan(result[it],next) }
+            if (duplicate != null) {
+                result[duplicate] = fill(result[duplicate], next)
+                cursor = maxOf(cursor,duplicate + 1)
+                return@forEachIndexed
+            }
             val same = result.indices.filter { matches(result[it],next) }
             val candidates = same.filter { canFill(result[it], next) }
             val resolved = if (candidates.size <= 1) candidates else {
@@ -435,7 +445,17 @@ object RouteCheck {
     }
 
     private fun historySlot(stops: List<Stop>, next: Stop): Int? {
-        val slot = stops.indices.singleOrNull { canFill(stops[it],next) } ?: return null
+        val strict = stops.indices.filter { canFill(stops[it],next) }
+        val slot = if (strict.size == 1) strict.single() else {
+            if (strict.isNotEmpty() || next.bags < 0) return null
+            // On a unique, complete address a stable bag count identifies the
+            // planned slot even when OCR flickers in the name. Never use the
+            // amount to select between two planned deliveries.
+            val address = stops.indices.filter { matches(stops[it],next) }
+            address.singleOrNull()?.takeIf {
+                stops[it].key == next.key && stops[it].bags == next.bags
+            } ?: return null
+        }
         val row = stops[slot]
         // A street clipped before the town needs a second matching field.
         return slot.takeIf { row.key == next.key ||
@@ -456,7 +476,8 @@ object RouteCheck {
                     !row.cancelled && row.tip != null && row.tip == cards[i].tip && used.add(slot)
                 }
             }
-            val matches = stops.indices.filter { canFill(stops[it], next) && nameKey(stops[it]) == nameKey(next) }
+            val matches = stops.indices.filter { sameScan(stops[it], next) ||
+                canFill(stops[it], next) && nameKey(stops[it]) == nameKey(next) }
             val simultaneous = shown.count { it.key == next.key && nameKey(it) == nameKey(next) && it.bags == next.bags }
             val slot = when {
                 matches.size == 1 -> matches.first()
@@ -510,7 +531,9 @@ object RouteCheck {
             // A partial plan entry can individually fit two different people
             // or towns. The same amount (especially zero) is no corroboration.
             val observations = readings.map { it.stop() }
-            if (observations.any { one -> observations.any { other -> !canFill(one,other) } }) continue
+            if (readings.any { one -> readings.any { other ->
+                !canFill(one.stop(),other.stop()) && !(sameScan(one,other) && stop.key == one.key)
+            } }) continue
             val named = observations.firstOrNull { it.fullName.isNotBlank() } ?: observations.first()
             val observation = named.copy(bags = observations.firstOrNull { it.bags >= 0 }?.bags ?: UNKNOWN_BAGS)
             result[i] = fill(stop, observation).copy(tip = stop.tip ?: readings.first().tip)

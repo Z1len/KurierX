@@ -9,6 +9,16 @@ internal fun Stop.completionMinute(): Int? {
     return runCatching { LocalTime.parse(window.removePrefix("Doručeno ")).toSecondOfDay()/60 }.getOrNull()
 }
 
+internal fun dayMatches(old: Stop, card: Card): Boolean {
+    val minute = card.completedMinute?.takeIf { it in 0..1439 }
+    // Different confirmed completion times can represent different runs in a
+    // whole-day import. Capture fingerprints must not erase a later real run.
+    return RouteCheck.addressSeen(listOf(old),card) &&
+        (old.completionMinute()==null || minute==null || old.completionMinute()==minute) &&
+        (sameScan(old,card.stop().copy(tip=card.tip)) ||
+            old.personKey.isEmpty() || card.personKey.isEmpty() || old.personKey==card.personKey)
+}
+
 /** Re-reading an overlap may add evidence, never a second paid copy.
  * A second completion time or a second identifiable person permits another order.
  * Conflicting amounts require a decision, not a vote for whichever cropped frame was last.
@@ -22,10 +32,7 @@ internal fun collectDay(existing: List<Stop>, cards: List<Card>): List<Stop> {
         val stamp=minute?.let { "Doručeno " + LocalTime.of(it/60,it%60).format(DateTimeFormatter.ofPattern("HH:mm")) }.orEmpty()
         val fresh=card.stop().copy(tip=tip,window=stamp)
         val matches=rows.indices.filter { i ->
-            val old=rows[i]
-            RouteCheck.addressSeen(listOf(old),card) &&
-                (old.completionMinute()==null || minute==null || old.completionMinute()==minute) &&
-                (old.personKey.isEmpty() || card.personKey.isEmpty() || old.personKey==card.personKey)
+            dayMatches(rows[i],card)
         }
         when {
             matches.isEmpty() && rows.size<999 -> rows.add(fresh)

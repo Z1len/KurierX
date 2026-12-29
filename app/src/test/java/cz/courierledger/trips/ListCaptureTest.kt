@@ -57,15 +57,15 @@ class ListCaptureTest {
         assertEquals(listOf(a.stop()), rows)
     }
 
-    @Test fun repeatedOverlappingBoxesAreOneButTwoPhysicalCardsAreTwo() {
+    @Test fun repeatedCompleteFingerprintsStayOneAcrossSeparatePhysicalRows() {
         hold(box(a), box(a, y = 488, dx = 12))
         assertEquals(listOf(a.stop()), rows)
         loseFocus()
         hold(box(a), box(a, y = 965))
-        assertEquals(listOf(a.stop(), a.stop()), rows)
+        assertEquals(listOf(a.stop()), rows)
         loseFocus()
         hold(box(a, y = 455, dx = 50), box(a, y = 944, dx = 50))
-        assertEquals(listOf(a.stop(), a.stop()), rows)
+        assertEquals(listOf(a.stop()), rows)
     }
 
     @Test fun twoCustomersAtOneHouseCanAppearOnSeparateScreens() {

@@ -233,8 +233,8 @@ internal fun DayHistoryScanner(input: TripInput, date: String, onStop: () -> Uni
         }
         val confirmed = raw.mapIndexedNotNull { i,c ->
             if (c.deliveryDate != null && c.deliveryDate != date) return@mapIndexedNotNull null
-            val match = after.singleOrNull { it.key==c.key && it.tip==c.tip && !it.cancelled &&
-                (c.fullName.isBlank() || c.personKey==it.personKey) }
+            val match = after.singleOrNull { it.tip==c.tip && !it.cancelled &&
+                cz.courierledger.trips.dayMatches(it,c) }
             match?.let { i to it }
         }.toMap()
         val invalidDay = raw.any { it.deliveryDate != null && it.deliveryDate != date }

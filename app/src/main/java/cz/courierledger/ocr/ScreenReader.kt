@@ -156,6 +156,12 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     }
 
     private var nextRegion=0
+    private var frameNumber=0
+    // Cache only cosmetic spelling, never bags, addresses inferred from another
+    // customer, or money. A stable screen must not pay for the same zoom again.
+    private val spelling = object : LinkedHashMap<String,String>(64,.75f,true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,String>?): Boolean = size > 96
+    }
     private val maybePerson=Regex("""[\p{Lu}][\p{L}’'\-]+(?:\s+[\p{Lu}][\p{L}’'\-]+){1,5}""")
     private val unusualAccent=Regex("""[äëïöüÿėèêâô]""",RegexOption.IGNORE_CASE)
 
@@ -228,11 +234,12 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         return cropText(bitmap,x,y,width,height,scale)?.lines?.maxByOrNull { it.text.length }?.text
     }
 
-    private fun verifySpelling(bitmap:Bitmap,raw:OcrText):OcrText {
+    private fun verifySpelling(bitmap:Bitmap,raw:OcrText,allowRetry:Boolean):OcrText {
         val addresses=raw.lines.filter{CardRecovery.addressNumber.containsMatchIn(it.text)}
         val windows=raw.lines.map { it.text }.filter { clock.matches(it) }
-        var budget=3
+        var budget=if(allowRetry) 2 else 0
         val corrected=raw.lines.map { line ->
+            spelling[line.text]?.let { return@map line.copy(text=it) }
             if(budget==0) return@map line
             val s=line.text
             if(line in addresses) {
@@ -254,11 +261,14 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     zoomLine(bitmap,line,scale)
                 }
                 if(checked!=s) return@map line.copy(text=checked)
-            } else if (budget>=2 && maybePerson.matches(s) && unusualAccent.containsMatchIn(s)) {
+            } else if (budget>=2 && maybePerson.matches(s) && unusualAccent.containsMatchIn(s) && s !in spelling) {
                 budget-=2
                 val first=zoomLine(bitmap,line,1.8f)
-                if(first!=null && oneChange(s,first) && maybePerson.matches(first) && first==zoomLine(bitmap,line,2.5f))
+                if(first!=null && oneChange(s,first) && maybePerson.matches(first) && first==zoomLine(bitmap,line,2.5f)) {
+                    spelling[s]=first
                     return@map line.copy(text=first)
+                }
+                spelling[s]=s
             }
             line
         }
@@ -286,7 +296,16 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         try {
             val bitmap=sheet.bitmap
             val base=recognize(bitmap,source,sheet)
-            val raw=if(wantList) verifySpelling(bitmap,base) else base
+            frameNumber++
+            // The first two independent full frames can confirm readable cards
+            // immediately. Prioritise missing order fields over accent zooms.
+            val initial=if(wantList) FrameReader.locate(base,history,startedAt,
+                includeMissingTips=history) else emptyList()
+            val missingFields=initial.isEmpty() || initial.any {
+                it.card.bags < 0 || (if(history) it.card.tip else it.card.suggestedTip) == null
+            }
+            val spellingTurn=wantList && !missingFields && frameNumber % 6 == 0
+            val raw=if(wantList) verifySpelling(bitmap,base,spellingTurn) else base
             var counter=if(wantCounter) RouteCheck.expected(raw) else null
             var remainingKm=if(wantCounter) RouteCheck.remainingKm(raw) else null
             var countFrame=raw
@@ -318,7 +337,9 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     // Avoid starving a lower card behind two permanently clipped ones.
                     val start=nextRegion % regions.size
                     for(n in regions.indices) {
-                        if(retries>=2) break
+                        // One targeted crop per frame leaves room for the next
+                        // independent vote. Rotate fairly past clipped cards.
+                        if(retries>=1 || spellingTurn) break
                         val zone=regions[(start+n)%regions.size]
                         nextRegion=(start+n+1)%regions.size
                         val before=anchors.getOrNull(zone.index)

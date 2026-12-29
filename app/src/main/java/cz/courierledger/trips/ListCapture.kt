@@ -49,7 +49,8 @@ internal class ListCapture {
         val kept = mutableListOf<Int>()
         for (i in frame.indices.sortedWith(compareByDescending<Int> { quality(frame[it]) }
                 .thenByDescending { frame[it].box.confidence ?: 0f })) {
-            if (kept.none { overlaps(frame[it].box, frame[i].box, width) }) kept += i
+            if (kept.none { overlaps(frame[it].box, frame[i].box, width) ||
+                    sameScan(frame[it].card,frame[i].card) }) kept += i
         }
         return kept.sortedBy { frame[it].box.top }
     }
@@ -83,6 +84,7 @@ internal class ListCapture {
     }
 
     private fun suspect(old: Stop, next: Stop, stationary: Boolean): Boolean {
+        if (sameScan(old,next)) return false
         val identified = old.personKey.isNotEmpty() && next.personKey.isNotEmpty()
         if (RouteCheck.matches(old,next)) {
             // Let the normal reader fill incomplete rows and confirm genuinely

@@ -363,6 +363,7 @@ internal class ScanVotes {
     }
 
     private fun compatibleName(a: Card,b: Card): Boolean {
+        if (sameScan(a,b)) return true
         if (a.fullName.isBlank() || b.fullName.isBlank()) return true
         val left = a.personKey
         val right = b.personKey
@@ -378,7 +379,11 @@ internal class ScanVotes {
         return votes.entries.singleOrNull { it.value == most }?.key
     }
 
-    fun cards(frame: List<Card>, history: Boolean): List<Card> {
+    fun cards(observations: List<Card>, history: Boolean): List<Card> {
+        // Two crops or differently spelled recipients cannot vote one order
+        // in twice. Only complete fingerprints are collapsed.
+        val identities = mutableSetOf<ScanIdentity>()
+        val frame = observations.filter { it.scanIdentity()?.let(identities::add) ?: true }
         val accepted = mutableListOf<Card>()
         for ((i,c) in frame.withIndex()) {
             if (c.key.isBlank()) continue

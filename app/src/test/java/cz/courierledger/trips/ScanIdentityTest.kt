@@ -1,0 +1,85 @@
+package cz.courierledger.trips
+
+import cz.courierledger.ocr.OcrLine
+import org.junit.Assert.*
+import org.junit.Test
+
+class ScanIdentityTest {
+    private val a = Card("Smyšlená 123/4, Testov 10000", 6, firstName="Eva", lastName="Vzorová", suggestedTip=2000L)
+    private val typo = a.copy(firstName="Eya",lastName="Vzorova")
+    private fun box(c: Card,y: Int=200) = LocatedCard(c,OcrLine(c.address,100,y,900,y+250,.95f))
+
+    @Test fun readableFieldsConfirmAfterTwoFramesDespiteDifferentNames() {
+        val capture = ListCapture()
+        var rows = capture.read(emptyList(),listOf(box(a)),20,1080,1920).rows
+        assertTrue(rows.isEmpty())
+        rows = capture.read(rows,listOf(box(typo)),20,1080,1920).rows
+        assertEquals(1,rows.size)
+        repeat(30) { i ->
+            val read = capture.read(rows,listOf(box(if(i%2==0) a else typo)),20,1080,1920)
+            rows=read.rows
+            assertEquals(1,rows.size)
+            assertEquals(0,read.slots.single())
+            assertTrue(read.uncertain.isEmpty())
+        }
+        assertEquals(6,rows.single().bags)
+        assertEquals(2000L,rows.single().suggestedTip)
+    }
+
+    @Test fun identicalFingerprintIsOneOrderEvenWhenTwoRowsAreVisible() {
+        val capture=ListCapture()
+        var rows=emptyList<Stop>()
+        repeat(4) { rows=capture.read(rows,listOf(box(a),box(typo,700)),20,1080,1920).rows }
+        assertEquals(1,rows.size)
+    }
+
+    @Test fun nullTipAndUnknownBagsAreNeverZeroFingerprints() {
+        assertNull(a.copy(suggestedTip=null).scanIdentity())
+        assertNull(a.copy(bags=UNKNOWN_BAGS).scanIdentity())
+        assertNotNull(a.copy(bags=0,suggestedTip=0L).scanIdentity())
+        assertFalse(sameScan(a,a.copy(bags=7)))
+        assertFalse(sameScan(a,a.copy(suggestedTip=3000L)))
+        assertFalse(sameScan(a,a.copy(address="Smyšlená 124/4, Testov 10000")))
+        assertFalse(sameScan(a,a.copy(address="Smyšlená 123/4, Vzorkov 20000")))
+    }
+
+    @Test fun sameHouseWithDifferentTipsOrBagsKeepsSeparateDeliveries() {
+        for (b in listOf(typo.copy(bags=7),typo.copy(suggestedTip=3000L))) {
+            val capture=ListCapture()
+            var rows=emptyList<Stop>()
+            repeat(4) { rows=capture.read(rows,listOf(box(a),box(b,700)),20,1080,1920).rows }
+            assertEquals(2,rows.size)
+        }
+    }
+
+    @Test fun historyAcceptsAUniqueAddressAndBagsWithoutAnExactName() {
+        val planned=listOf(a.stop())
+        val first=a.copy(tip=2000L,suggestedTip=null,timed=true)
+        val second=typo.copy(tip=2000L,suggestedTip=null,timed=true)
+        val votes=ScanVotes()
+        assertTrue(votes.cards(listOf(first),true).isEmpty())
+        val voted=votes.cards(listOf(second),true)
+        val result=RouteCheck.reconcile(planned,voted)
+        assertEquals(2000L,result.single().tip)
+        assertEquals(a.fullName,result.single().fullName)
+        assertEquals(listOf(0),RouteCheck.visibleSlots(result,listOf(second),true))
+        val ambiguous=planned+typo.stop()
+        assertEquals(ambiguous,RouteCheck.reconcile(ambiguous,listOf(second.copy(firstName="Jiná",lastName="Osoba"))))
+    }
+
+    @Test fun differentAmountsCannotVoteEachOtherIntoHistory() {
+        val votes=ScanVotes()
+        assertTrue(votes.cards(listOf(a.copy(tip=2000L)),true).isEmpty())
+        assertTrue(votes.cards(listOf(typo.copy(tip=3000L)),true).isEmpty())
+    }
+
+    @Test fun dailyOverlapIgnoresNameButPreservesSeparateRunsAndManualCorrections() {
+        val first=a.copy(tip=2000L,suggestedTip=null,completedMinute=600)
+        val second=typo.copy(tip=2000L,suggestedTip=null,completedMinute=600)
+        val rows=collectDay(emptyList(),listOf(first))
+        assertEquals(rows,collectDay(rows,listOf(second)))
+        assertEquals(2,collectDay(rows,listOf(second.copy(completedMinute=900))).size)
+        val manual=rows.map { it.copy(addressEdited=true) }
+        assertEquals(manual,collectDay(manual,listOf(second)))
+    }
+}
