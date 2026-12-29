@@ -116,4 +116,48 @@ class CardRecoveryTest {
         assertNull(CardRecovery.combine(zone,partial,full.copy(card=full.card.copy(suggestedTip=2000L)),false))
         assertNull(CardRecovery.combine(zone,partial,full.copy(card=full.card.copy(address="Pokusná 151, Testov 10110")),false))
     }
+
+    @Test fun anRnVariantCropFillsOnlyTheMissingPreviewAndKeepsTheOriginalName() {
+        val full=FrameReader.locate(frame(order(0,51,"09:07","20,00 Kč")),false,start,end).single()
+        val before=full.copy(card=full.card.copy(lastName="Nomová",suggestedTip=null))
+        val zone=CardRecovery.Region(0,300,0)
+        for (amount in listOf(0L,2000L)) {
+            val crop=full.copy(card=full.card.copy(lastName="Nornová",suggestedTip=amount))
+            val fixed=requireNotNull(CardRecovery.combine(zone,before,crop,false))
+            assertEquals(before.card.copy(suggestedTip=amount),fixed.card)
+            assertNull(fixed.card.tip)
+        }
+    }
+
+    @Test fun anRnVariantCropFillsTheMissingHistoryTipWithoutChangingItsRun() {
+        val full=anchors(frame(order(0,51,"09:07","20,00 Kč"))).single()
+        val before=full.copy(card=full.card.copy(lastName="Nomová",tip=null))
+        val zone=CardRecovery.Region(0,300,0)
+        for (amount in listOf(0L,2000L)) {
+            val crop=full.copy(card=full.card.copy(lastName="Nornová",tip=amount,
+                timed=false,window="",completedMinute=null,deliveryDate=null))
+            val fixed=requireNotNull(CardRecovery.combine(zone,before,crop,true))
+            assertEquals(before.card.copy(tip=amount),fixed.card)
+        }
+    }
+
+    @Test fun anRnVariantCropStillNeedsTheSameAddressBagsAndCompatibleAmount() {
+        val full=FrameReader.locate(frame(order(0,51,"09:07","20,00 Kč")),false,start,end).single()
+        val before=full.copy(card=full.card.copy(lastName="Nomová",suggestedTip=null))
+        val crop=full.copy(card=full.card.copy(lastName="Nornová"))
+        val zone=CardRecovery.Region(0,300,0)
+        for (other in listOf(crop.card.copy(address="Pokusná 52, Testov 10110"),
+            crop.card.copy(bags=7),crop.card.copy(bags=-1),crop.card.copy(firstName="Jan"),
+            crop.card.copy(lastName="Novotná"),crop.card.copy(suggestedTip=null))) {
+            assertNull(CardRecovery.combine(zone,before,crop.copy(card=other),false))
+        }
+        assertNull(CardRecovery.combine(zone,before.copy(card=before.card.copy(bags=-1)),crop,false))
+        assertNull(CardRecovery.combine(zone,before.copy(card=before.card.copy(
+            address="kusná 51, Testov 10110")),crop,false))
+        assertNull(CardRecovery.combine(zone,before.copy(card=before.card.copy(suggestedTip=1000L)),crop,false))
+
+        val historyBefore=before.copy(card=before.card.copy(tip=1000L))
+        val historyCrop=crop.copy(card=crop.card.copy(tip=2000L,suggestedTip=null))
+        assertNull(CardRecovery.combine(zone,historyBefore,historyCrop,true))
+    }
 }

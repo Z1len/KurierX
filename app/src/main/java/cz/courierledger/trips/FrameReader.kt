@@ -22,8 +22,8 @@ object FrameReader {
     private val markedTotal = Regex("""=\s*\(?\s*(\d{1,3})(?!\d|\s*\+)""")
     private val floor = Regex("""(?iu)^patro\b\s*[:.]?\s*([^,;]*?)(?=,|;|\bzvonek\b|$)""")
     private val floorValue = Regex("""^(-?\d{1,3})[.]?(?:\s+.*)?$""")
-    private val tipLabel = Regex("""(?iu)\b$TIP(?!\p{L})\s*[:.]?\s*""")
-    private val emptyPrice = Regex("""(?iu)^ce\s*na\s*[:.]?\s*$""")
+    private val tipLabel = Regex("""(?iu)\b$TIP(?!\p{L})\s*[:.;]?\s*""")
+    private val emptyPrice = Regex("""(?iu)^ce\s*na\s*[:.;]?\s*$""")
     private val money = Regex("""(?iu)^(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
     // Android's navigation buttons can appear as isolated OCR glyphs between
     // the tip label and its value. This relaxed rule is for previews only.
@@ -66,7 +66,7 @@ object FrameReader {
     // amount is never an address, even when the price label loses its C.
     // Keep money/suggestedMoney strict: this does not accept a guessed tip.
     private val price = Regex("""(?iu)\d+\s*(?:[.,]\s*\d{1,2})?\s*(?:K\s*[cčeéoо0]|CZK)(?![\p{L}\d])""")
-    private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|ce\s*na|$BAG|$TIP|typ\s*platby)\s*[:.])""")
+    private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|ce\s*na|$BAG|$TIP|typ\s*platby)\s*[:.;])""")
     private val endOfAddress = Regex("""(?iu)\s+(?=(?:patro\b|pl[aá]nov|objedn|\d{1,2}:\d{2}\b))|(?<=\d{5})\s+(?=\p{L})""")
     private val directBags = Regex("""^\d{1,3}$""")
     private val currencyEnd = Regex("""(?iu)(?:^|[\s\d])(?:k\s*[cčeé]|czk)\s*$""")
@@ -390,7 +390,8 @@ internal class ScanVotes {
         return votes.entries.singleOrNull { it.value == most }?.key
     }
 
-    fun cards(observations: List<Card>, history: Boolean, wholeDay: Boolean = false): List<Card> {
+    fun cards(observations: List<Card>, history: Boolean, wholeDay: Boolean = false,
+              existing: List<Stop> = emptyList()): List<Card> {
         // Two crops or differently spelled recipients cannot vote one order
         // in twice. Only complete fingerprints are collapsed.
         val identities = mutableSetOf<Pair<ScanIdentity,Int?>>()
@@ -425,12 +426,24 @@ internal class ScanVotes {
             val name = readings.asReversed().maxByOrNull { it.fullName.length } ?: continue
             if (readings.any { !compatibleName(it,name) }) continue
             val packages = consensus(readings.map { it.bags }.filter { it >= 0 }) ?: UNKNOWN_BAGS
+            val previewAmounts = readings.mapNotNull { it.suggestedTip }
+            val previewTip = consensus(previewAmounts)
+            // A stable clipped street and a bag count can still be the edge
+            // of another order. Retain the observations, but do not save a new
+            // anonymous row until its name or an explicit tip becomes readable.
+            // A unique exact saved address may still receive missing bags;
+            // neither an ambiguous house nor conflicting amounts can grant that exception.
+            if (!history && name.fullName.isBlank() && previewTip == null) {
+                val saved = existing.singleOrNull { it.key == address.key }
+                if (saved == null || previewAmounts.isNotEmpty() ||
+                    saved.bags >= 0 && packages >= 0 && saved.bags != packages) continue
+            }
             // A partial address alone can be a clipped adjacent card; wait for another field.
             if (!history && packages < 0 && name.fullName.isBlank() && peers.size < 2) continue
             accepted.add(c.copy(address = address.address, firstName = name.firstName, lastName = name.lastName,
                 bags = packages, window = consensus(readings.map { it.window }.filter { it.isNotBlank() }).orEmpty(),
                 floor = consensus(readings.map { it.floor }.filter { it.isNotBlank() }).orEmpty(),
-                suggestedTip = consensus(readings.mapNotNull { it.suggestedTip })))
+                suggestedTip = previewTip))
         }
         recent.addLast(frame)
         if (recent.size > 4) recent.removeFirst()

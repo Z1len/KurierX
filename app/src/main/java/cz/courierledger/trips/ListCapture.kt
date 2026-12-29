@@ -122,6 +122,7 @@ internal class ListCapture {
         val h = height.coerceAtLeast(1).toDouble()
         val bands = frame.map { Band(it.box.top/h, it.box.bottom/h) }
         val visible = indices.map { frame[it].card }
+        names.observeRestorations(before,visible)
         val known = RouteCheck.visibleSlots(before, visible, false)
         // Another confirmed card moving vertically is positive evidence of scrolling.
         // Horizontal motion and frames with no readable cards do not clear anchors.
@@ -142,7 +143,7 @@ internal class ListCapture {
             val candidates = before.indices.filter { slot ->
                 if (slot in present) return@filter false
                 val old = before[slot]
-                suspect(old, next, sameBand.any { it.row == old })
+                !names.canRestoreName(old,next) && suspect(old, next, sameBand.any { it.row == old })
             }
             // Two identical saved orders can both fit a noisy reading. Hold it
             // without choosing a slot instead of manufacturing a third delivery.
@@ -152,7 +153,7 @@ internal class ListCapture {
         val usable = indices.filter { it !in held }
         val raw = usable.map { frame[it].card }
         names.observe(raw)
-        val after = RouteCheck.extend(before,votes.cards(raw,false),expected,names)
+        val after = RouteCheck.extend(before,votes.cards(raw,false,existing=before),expected,names)
         val assigned = RouteCheck.visibleSlots(after, raw, false)
         val slots = MutableList<Int?>(frame.size) { null }
         usable.forEachIndexed { pos,i ->

@@ -337,12 +337,48 @@ object RouteCheck {
         private val seen = mutableMapOf<Pair<String,String>, Int>()
         private var current = emptySet<Pair<String,String>>()
         private var preexisting: List<Stop>? = null
+        private val restorations = mutableMapOf<Pair<ScanIdentity,String>, Int>()
+        private var currentRestorations = emptySet<Pair<ScanIdentity,String>>()
 
         fun begin(rows: List<Stop>) {
             if (preexisting == null) preexisting = rows.toList()
         }
 
-        fun canRestoreName(row: Stop) = preexisting.orEmpty().none { matches(it,row) }
+        private fun restorationFields(prior: Stop, next: Stop): Boolean {
+            val complete = next.scanIdentity() ?: return false
+            val priorTip = prior.tip ?: prior.suggestedTip
+            return prior.key == complete.address && prior.bags == complete.bags &&
+                (priorTip == null || priorTip == complete.tip)
+        }
+
+        private fun restorable(prior: Stop, next: Stop): Boolean =
+            restorationFields(prior,next) && !prior.addressEdited && !prior.cancelled && prior.cargo.isEmpty() &&
+                preexisting.orEmpty().none { matches(it,prior) } &&
+                next.personKey.split(' ').count { it.length >= 2 } >= 2 &&
+                next.personKey.length > prior.personKey.length &&
+                next.personKey.replace("rn","m") == prior.personKey.replace("rn","m")
+
+        // A held rn/m variant may supply evidence, but only two independent
+        // complete raw fingerprints may release it. Do not mix bag/tip variants
+        // or count multiple crops of one frame as additional observations.
+        fun observeRestorations(rows: List<Stop>, cards: List<Card>) {
+            begin(rows)
+            currentRestorations = cards.mapNotNull { card ->
+                val next = card.stop()
+                val prior = rows.singleOrNull { restorationFields(it,next) } ?: return@mapNotNull null
+                if (!restorable(prior,next)) return@mapNotNull null
+                next.scanIdentity()!! to next.personKey
+            }.toSet()
+            currentRestorations.forEach { id ->
+                restorations[id] = 1 + (restorations[id] ?: 0).coerceAtMost(1)
+            }
+        }
+
+        fun canRestoreName(prior: Stop, next: Stop): Boolean {
+            if (!restorable(prior,next)) return false
+            val id = next.scanIdentity()!! to next.personKey
+            return id in currentRestorations && restorations[id] == 2
+        }
 
         fun observe(cards: List<Card>) {
             current = cards.map { it.key to it.personKey }.toSet()
@@ -413,15 +449,19 @@ object RouteCheck {
                 // independent pair may restore it on the same complete capture
                 // fingerprint. Never rewrite a preloaded/manual recipient or
                 // accept an arbitrary longer name from another customer.
-                val restoreName = names != null && !prior.addressEdited &&
-                    !prior.cancelled && prior.cargo.isEmpty() &&
-                    names.confirmed(prior) && names.confirmed(next) && names.visible(next) &&
-                    next.personKey.length > prior.personKey.length &&
-                    next.personKey.replace("rn","m") == prior.personKey.replace("rn","m") &&
-                    names.canRestoreName(prior)
-                result[duplicate] = if (restoreName) filled.copy(
+                result[duplicate] = if (names?.canRestoreName(prior,next) == true) filled.copy(
                     firstName = next.firstName, lastName = next.lastName) else filled
                 cursor = maxOf(cursor,duplicate + 1)
+                return@forEachIndexed
+            }
+            // The first accepted spelling may have lacked a preview tip.
+            // Restore only the unique row confirmed by raw complete readings;
+            // a fuzzy name alone still cannot donate fields or add a new order.
+            val restoration = result.indices.singleOrNull { names?.canRestoreName(result[it],next) == true }
+            if (restoration != null) {
+                result[restoration] = fill(result[restoration],next).copy(
+                    firstName = next.firstName, lastName = next.lastName)
+                cursor = maxOf(cursor,restoration + 1)
                 return@forEachIndexed
             }
             val same = result.indices.filter { matches(result[it],next) }

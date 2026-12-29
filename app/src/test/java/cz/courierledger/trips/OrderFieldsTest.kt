@@ -145,4 +145,31 @@ class OrderFieldsTest {
         assertTrue(FrameReader.cards(OcrText(text,.93),true).isEmpty())
     }
 
+    @Test fun semicolonOnTipLabelPreservesInlineAndDetachedAmounts() {
+        for (history in listOf(false,true)) {
+            for ((printed,expected) in listOf("0,00 Kč" to 0L,"12,50 Kč" to 1250L)) {
+                for (detail in listOf("Dýško; $printed","Dýško;\n$printed")) {
+                    val text="Eva Vzorová\nSmyšlená 12/8, Testov 10000\n" +
+                        "Cena: 99,00 Kč\n$detail\nTašky: 6"
+                    val card=FrameReader.cards(OcrText(text,.93),history).single()
+                    assertEquals(detail,expected,if (history) card.tip else card.suggestedTip)
+                }
+            }
+        }
+    }
+
+    @Test fun semicolonNeverMakesANeighbouringPriceBecomeATip() {
+        for (detail in listOf(
+            "Cena;\nDýško;\n899,00 Kč",
+            "Cena;\nDýško;\n899,00 Kč\n20,00 Kč",
+            "Dýško;\n899,00 Kč\n20,00 Kč",
+            "Cena; 99,00 Kč\nDýško;",
+            "Dýško;\nCena: 99,00 Kč"
+        )) {
+            val frame=OcrText("Eva Vzorová\nSmyšlená 12/8, Testov 10000\n$detail\nTašky: 6",.93)
+            assertNull(detail,FrameReader.cards(frame,false).single().suggestedTip)
+            assertTrue(detail,FrameReader.cards(frame,true).isEmpty())
+        }
+    }
+
 }

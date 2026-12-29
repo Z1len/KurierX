@@ -6,6 +6,10 @@ only counts and field names, never customer names, addresses or recognized text.
 Truth format: {"list": [{"address": ..., "bags": 1, "previewTip": 0}],
               "history": [{"address": ..., "bags": 1, "tip": 0}]}
 All amounts are integer halers, including explicit zero. Missing is never zero.
+Each replay frame has a nonnegative integer ``ms`` timestamp, strictly increasing
+within its video. Frame intervals may vary. Duplicate saved rows are checked in
+every frame; raw detections may overlap. Name spelling differences preserve
+diacritics in the summary, separately from the normalized identity checks.
 """
 import argparse
 from collections import Counter
@@ -25,6 +29,10 @@ def identity(row, amount):
     return canonical(row['address']), row.get('bags'), row.get(amount)
 
 
+def name_spelling(value):
+    return ' '.join(unicodedata.normalize('NFC', value.casefold()).split())
+
+
 def check(frames, truth, expected_frames=None):
     errors = []
     summary = {}
@@ -35,6 +43,11 @@ def check(frames, truth, expected_frames=None):
             continue
         if expected_frames and len(samples) != expected_frames[video]:
             errors.append(f'{video}: incomplete replay')
+        timestamps = [sample.get('ms') for sample in samples]
+        if any(type(ms) is not int or ms < 0 for ms in timestamps):
+            errors.append(f'{video}: missing or invalid frame timestamp')
+        elif any(before >= after for before, after in zip(timestamps, timestamps[1:])):
+            errors.append(f'{video}: frame timestamps are repeated or out of order')
         expected = truth[video]
         if not isinstance(expected, list) or not expected:
             raise ValueError('Truth must contain independently transcribed orders')
@@ -52,8 +65,10 @@ def check(frames, truth, expected_frames=None):
         if len(rows) != len(expected):
             errors.append(f'{video}: order count {len(rows)}/{len(expected)}')
         duplicate_count = sum(n - 1 for n in Counter(got).values() if n > 1)
-        if duplicate_count:
-            errors.append(f'{video}: {duplicate_count} duplicate orders')
+        duplicate_frames = sum(any(n > 1 for n in Counter(
+            identity(row, amount) for row in sample['rows']).values()) for sample in samples)
+        if duplicate_frames:
+            errors.append(f'{video}: {duplicate_frames} frames contain duplicate saved orders')
         missing = Counter(want) - Counter(got)
         extra = Counter(got) - Counter(want)
         if missing or extra:
@@ -64,13 +79,19 @@ def check(frames, truth, expected_frames=None):
         # Names are optional in truth, but when supplied they are checked per
         # complete identity instead of comparing totals or accepting a neighbour.
         indexed = {identity(row, amount): row for row in rows}
-        wrong_names = sum('name' in row and identity(row, amount) in indexed and
-                          canonical(row['name']) != canonical(indexed[identity(row, amount)].get('name', ''))
-                          for row in expected)
+        name_pairs = [(row['name'], indexed[identity(row, amount)].get('name', ''))
+                      for row in expected if 'name' in row and identity(row, amount) in indexed]
+        wrong_names = sum(canonical(want_name) != canonical(got_name)
+                          for want_name, got_name in name_pairs)
+        spelling_differences = sum(name_spelling(want_name) != name_spelling(got_name)
+                                  for want_name, got_name in name_pairs)
         if wrong_names:
             errors.append(f'{video}: {wrong_names} incorrect customer names')
         summary[video] = {'frames': len(samples), 'orders': len(rows),
                           'expected': len(expected), 'duplicates': duplicate_count,
+                          'duplicate_frames': duplicate_frames,
+                          'names_checked': len(name_pairs),
+                          'name_spelling_differences': spelling_differences,
                           'matched': sum((Counter(want) & Counter(got)).values())}
     return {'passed': not errors, 'summary': summary, 'errors': errors}
 

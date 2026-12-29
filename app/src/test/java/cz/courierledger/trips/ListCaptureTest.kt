@@ -172,4 +172,65 @@ class ListCaptureTest {
             assertEquals(null,result.uncertain[0])
         }
     }
+
+    @Test fun rnRecoveryDoesNotRequireTwoSightingsOfTheInitialMistake() {
+        val wrong = a.copy(lastName = "Nomová")
+        val clear = wrong.copy(lastName = "Nornová")
+        read(box(wrong))
+        read(box(wrong.copy(firstName = "", lastName = "")))
+        assertEquals(listOf(wrong.stop()), rows)
+
+        read(box(clear))
+        assertEquals(listOf(wrong.stop()), rows)
+        read(box(clear))
+        assertEquals(listOf(clear.stop()), rows)
+    }
+
+    @Test fun rnRecoveryCanCompleteAnEarlierMissingTip() {
+        val wrong = a.copy(lastName = "Nomová", suggestedTip = null)
+        val clear = wrong.copy(lastName = "Nornová", suggestedTip = 1500L)
+        repeat(2) { read(box(wrong)) }
+        assertEquals(listOf(wrong.stop()), rows)
+
+        // Two crops of one camera frame are still only one observation.
+        read(box(clear), box(clear, y = 489, dx = 8))
+        assertEquals(listOf(wrong.stop()), rows)
+        read(box(clear))
+        assertEquals(listOf(clear.stop()), rows)
+        val confirmed = reader.read(rows, listOf(box(clear)), 60, 1080, 1920)
+        assertEquals(listOf(0), confirmed.slots)
+        assertEquals(emptyMap<Int, Int?>(), confirmed.uncertain)
+    }
+
+    @Test fun rnRecoveryNeedsTwoMatchingCompleteFingerprints() {
+        val wrong = a.copy(lastName = "Nomová", suggestedTip = null)
+        val clear = wrong.copy(lastName = "Nornová", suggestedTip = 1500L)
+        repeat(2) { read(box(wrong)) }
+        read(box(clear))
+        read(box(clear.copy(suggestedTip = 2500L)))
+        read(box(clear.copy(bags = a.bags + 1)))
+        assertEquals(listOf(wrong.stop()), rows)
+        repeat(2) { read(box(clear)) }
+        assertEquals(listOf(clear.stop()), rows)
+    }
+
+    @Test fun rnRecoveryNeverChangesLoadedManualOrIncompatibleRows() {
+        val wrong = a.copy(lastName = "Nomová")
+        val clear = wrong.copy(lastName = "Nornová")
+        for (prior in listOf(wrong.stop(), wrong.copy(suggestedTip = null).stop())) {
+            val freshReader = ListCapture()
+            var saved = listOf(prior)
+            repeat(6) { saved = freshReader.read(saved, listOf(box(clear)), 60, 1080, 1920).rows }
+            assertEquals(listOf(prior), saved)
+        }
+
+        for (incompatible in listOf(clear.copy(bags = a.bags + 1),
+                clear.copy(suggestedTip = 2500L), clear.copy(address = a.address.substringBefore(',')))) {
+            val freshReader = ListCapture()
+            var saved = emptyList<Stop>()
+            repeat(2) { saved = freshReader.read(saved, listOf(box(wrong)), 60, 1080, 1920).rows }
+            repeat(6) { saved = freshReader.read(saved, listOf(box(incompatible)), 60, 1080, 1920).rows }
+            assertEquals(listOf(wrong.stop()), saved)
+        }
+    }
 }
