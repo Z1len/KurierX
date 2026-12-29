@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      LAB_ROOT: ${{ runner.temp }}/kx-private-ocr
+      LAB_ROOT: /tmp/kx-private-ocr-${{ github.run_id }}
       SOURCE_SHA: ddd66a96667f8cd68876ac1a41fe87f156f09885
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: OCR-public-key-${{ github.run_id }}
-          path: ${{ runner.temp }}/kx-private-ocr/public.pem
+          path: ${{ env.LAB_ROOT }}/public.pem
           retention-days: 1
       - name: Compile the shipping OCR in an isolated offline app
         run: |
@@ -61,7 +61,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: OCR-encrypted-results-${{ github.run_id }}
-          path: ${{ runner.temp }}/kx-private-ocr/result.sealed.json
+          path: ${{ env.LAB_ROOT }}/result.sealed.json
           if-no-files-found: warn
           retention-days: 1
       - name: Erase temporary plaintext and worker key
