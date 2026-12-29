@@ -1,0 +1,51 @@
+name: Verify OCR regression fixes
+on:
+  push:
+    branches: [fix/ocr-verification]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Configure build-only Firebase and dependency mirror
+        run: |
+          cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"123456789000","project_id":"kurierx-build-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789000:android:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","android_client_info":{"package_name":"cz.courierledger"}},"api_key":[{"current_key":"placeholder-not-for-runtime"}]}],"configuration_version":"1"}
+          JSON
+          sed -i 's|mavenCentral()|maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }; mavenCentral()|g' settings.gradle.kts
+      - name: Compile the complete app and run all unit tests
+        run: |
+          bash gradlew --no-daemon --console=plain testDebugUnitTest assembleDebug
+      - name: Verify the private-replay checker using synthetic inputs
+        run: python3 -m unittest discover -s ci -p test_verify_ocr_replay.py -v
+      - name: Summarise actual test results
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in glob.glob('app/build/test-results/testDebugUnitTest/TEST-*.xml')]
+          assert suites, 'No test results'
+          failures = sum(int(s.get('failures','0')) + int(s.get('errors','0')) + int(s.get('skipped','0')) for s in suites)
+          print(sum(int(s.get('tests','0')) for s in suites), 'app unit tests;', failures, 'failed, errored or skipped')
+          for s in suites:
+              for t in s.findall('testcase'):
+                  for f in t.findall('failure'):
+                      print(t.get('name'), (f.text or '')[:1000])
+          assert failures == 0
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ocr-synthetic-test-results
+          path: app/build/test-results/testDebugUnitTest/
+          retention-days: 7

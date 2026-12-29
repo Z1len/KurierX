@@ -62,7 +62,10 @@ object FrameReader {
 
     private val dateAndTime = Regex("""\d{1,2}[.,]\s*\d{1,2}[.,]\s*\d{4}\s+\d{1,2}:\d{2}""")
     private val section = Regex("""(?iu)^(?:pl[aá]nov|objedn|doru[cč]eno|navigovat|typ\s*platby|placeno\b|zaplatit\b)""")
-    private val price = Regex("""(?iu)\d+\s*(?:[.,]\s*\d{1,2})?\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
+    // Classification only: a blurred č may look like o or 0. Such an
+    // amount is never an address, even when the price label loses its C.
+    // Keep money/suggestedMoney strict: this does not accept a guessed tip.
+    private val price = Regex("""(?iu)\d+\s*(?:[.,]\s*\d{1,2})?\s*(?:K\s*[cčeéoо0]|CZK)(?![\p{L}\d])""")
     private val embeddedField = Regex("""(?iu)\s+(?=(?:patro|ce\s*na|$BAG|$TIP|typ\s*platby)\s*[:.])""")
     private val endOfAddress = Regex("""(?iu)\s+(?=(?:patro\b|pl[aá]nov|objedn|\d{1,2}:\d{2}\b))|(?<=\d{5})\s+(?=\p{L})""")
     private val directBags = Regex("""^\d{1,3}$""")
