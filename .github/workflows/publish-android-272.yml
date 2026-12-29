@@ -1,0 +1,80 @@
+name: Publish verified Android 2.7.2
+on:
+  push:
+    branches: [feature/kurierx-270-capacity]
+    paths: ['.github/workflows/publish-android-272.yml']
+permissions:
+  actions: read
+  contents: write
+concurrency: kurierx-publish-android-272
+jobs:
+  publish:
+    if: >-
+      github.repository == 'Z1len/KurierX' &&
+      github.event.before == 'c4d6605b3b45054f45c7332a5fcaf1a851667ee4' &&
+      startsWith(github.event.head_commit.message, 'Publish verified KurierX v2.7.2 for Android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: Z1len/KurierX
+      SOURCE: c4d6605b3b45054f45c7332a5fcaf1a851667ee4
+      APK: KurierX-2.7.2.apk
+      DIGEST: 2ef0d9750264279a14616afce8f47a245c2e0b98203d7138153b746d4e3c97b9
+    steps:
+      - name: Fetch the exact tested installer
+        run: |
+          set -euo pipefail
+          gh run watch 52605349526 --exit-status --interval 20
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.7.1
+          gh api "repos/$GH_REPO/actions/runs/52605349526" > run.json
+          jq -e --arg sha "$SOURCE" '.head_sha==$sha and .conclusion=="success"' run.json >/dev/null
+          gh api "repos/$GH_REPO/actions/runs/52605349526/jobs" > jobs.json
+          jq -e '([.jobs[] | select(.conclusion=="success") | .name] | contains(["verify","gallery","upgrade"]))' jobs.json >/dev/null
+          gh run download 52605349526 -n KurierX-2.7.2-Android
+          echo "$DIGEST  $APK" | sha256sum --check
+          gh release download v2.7.1 -p KurierX-2.7.1.apk
+          echo '4eda3d665632171edb05a2d5d9fe1ba27216f63c1bd086811cfa2062092b42a2  KurierX-2.7.1.apk' | sha256sum --check
+          signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+          tools=$(dirname "$signer")
+          for file in "$APK" KurierX-2.7.1.apk; do
+            "$signer" verify --verbose "$file"
+            cert=$("$signer" verify --print-certs "$file" | awk 'tolower($0) ~ /certificate sha-256 digest:/ {print tolower($NF)}' | sort -u)
+            test "$cert" = 5231f1b16281b84522a7cd5531bad98879be8ffccd3eac75453db747ea195037
+          done
+          "$tools/aapt" dump badging "$APK" > badging.txt
+          grep "^package: name='cz.courierledger' versionCode='20702' versionName='2.7.2'" badging.txt
+          if grep -q '^application-debuggable' badging.txt; then exit 1; fi
+      - name: Publish verified release
+        run: |
+          set -euo pipefail
+          gh api "repos/$GH_REPO/compare/$SOURCE...$GITHUB_SHA" > changes.json
+          jq -e '.status=="ahead" and .behind_by==0 and .ahead_by==1 and (.files|length)==1 and all(.files[]; .filename==".github/workflows/publish-android-272.yml")' changes.json >/dev/null
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = 6b8377752dc62997059e28693814c3dd0660fdfe
+          test "$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '[.[] | select(.tag_name=="v2.7.2")] | length')" = 0
+          cat > notes.md <<'NOTES'
+          ## KurierX 2.7.2 для Android
+
+          Установи поверх текущей версии. Удалять приложение и очищать данные не нужно.
+
+          - Одинаковые адрес, ташки и чаевые в одной трассе защищены от повторного добавления, даже если OCR по-разному прочитал имя.
+          - Мелкие ошибки в имени и временно не видимые чаевые больше не сбрасывают стабильное чтение адреса и ташек.
+          - Добавлено точечное перечитывание частичного имени и обрезанного начала улицы из той же карточки. Номер дома, город и известные суммы сохраняются.
+          - Снижено число повторных OCR-вызовов на кадр; чтение недостающих полей получает приоритет.
+          - Непрочитанные чаевые не заменяются нулём. Неясные ташки отмечаются отдельно.
+          - Обновлены подсказки сканера и обучение. Пройдены 317 автоматических тестов.
+          NOTES
+          gh release create v2.7.2 "$APK" --draft --target "$GITHUB_SHA" --title 'KurierX v2.7.2' --notes-file notes.md
+          rid=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.tag_name=="v2.7.2" and .draft==true) | .id')
+          [[ "$rid" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/releases/$rid" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" --arg name "$APK" '.target_commitish==$sha and .draft and (.prerelease==false) and (.assets|length)==1 and .assets[0].name==$name and .assets[0].state=="uploaded"' draft.json >/dev/null
+          asset=$(jq -r '.assets[0].id' draft.json)
+          gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$asset" > verified.apk
+          echo "$DIGEST  verified.apk" | sha256sum --check
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = v2.7.1
+          gh api --method PATCH "repos/$GH_REPO/releases/$rid" -F draft=false -F prerelease=false -f make_latest=true --jq .html_url
+          gh api "repos/$GH_REPO/releases/latest" > latest.json
+          jq -e --arg sha "$GITHUB_SHA" --arg digest "sha256:$DIGEST" '.tag_name=="v2.7.2" and .target_commitish==$sha and .draft==false and .prerelease==false and .assets[0].state=="uploaded" and .assets[0].digest==$digest' latest.json >/dev/null
+          jq -r '.assets[0].browser_download_url' latest.json
