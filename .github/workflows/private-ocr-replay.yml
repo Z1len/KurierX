@@ -1,21 +1,18 @@
-name: Private encrypted OCR replay
+name: Build local OCR replay harness
 on:
   push:
     branches: [test/ocr-replay-272]
     paths: ['.github/workflows/private-ocr-replay.yml']
 permissions:
   contents: read
-  actions: read
 jobs:
-  replay:
+  build:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     env:
-      LAB_ROOT: /tmp/kx-private-ocr-${{ github.run_id }}
-      SOURCE_SHA: c4d6605b3b45054f45c7332a5fcaf1a851667ee4
-      GH_TOKEN: ${{ github.token }}
+      LAB_ROOT: /tmp/kx-local-harness-${{ github.run_id }}
+      SOURCE_SHA: a69a7125fc2129911ad724d2656266836146fbee
       GH_REPO: ${{ github.repository }}
-      INPUT_BRANCH: test/ocr-replay-272
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,47 +22,20 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Prepare temporary encryption key
+      - name: Compile shipping OCR with local replay entry point
         run: |
           python3 -m pip install --quiet cryptography==44.0.3
-          python3 ci/private_ocr_lab.py key
-      - uses: actions/upload-artifact@v4
-        with:
-          name: OCR-public-key-${{ github.run_id }}
-          path: ${{ env.LAB_ROOT }}/public.pem
-          retention-days: 1
-      - name: Compile the shipping OCR in an isolated offline app
-        run: |
           python3 ci/private_ocr_lab.py build
           bash gradlew -p "$LAB_ROOT/project" --no-daemon --console=plain :app:assembleDebug
-      - name: Prepare accelerated Android device
-        run: |
-          set -euo pipefail
-          sudo chmod 666 /dev/kvm
-          sdk=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
-          export PATH="$(dirname "$sdk"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          sdkmanager 'platform-tools' 'emulator' 'system-images;android-34;google_apis;x86_64' >/dev/null
-          echo no | avdmanager create avd --force -n private_ocr -k 'system-images;android-34;google_apis;x86_64' >/dev/null
-          emulator -avd private_ocr -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -memory 2048 > "$LAB_ROOT/emulator.log" 2>&1 &
-          echo "$!" > "$LAB_ROOT/emulator.pid"
-          adb wait-for-device
-          for i in $(seq 1 180); do
-            if [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then exit 0; fi
-            sleep 2
-          done
-          exit 1
-      - name: Read authenticated encrypted input and run OCR
-        run: python3 ci/private_ocr_lab.py replay
-      - name: Save encrypted results only
-        if: always()
+          printf '%s\n' "$SOURCE_SHA" > "$LAB_ROOT/source-sha.txt"
+      - name: Save code-only APK for local evaluation
         uses: actions/upload-artifact@v4
         with:
-          name: OCR-encrypted-results-${{ github.run_id }}
-          path: ${{ env.LAB_ROOT }}/result.sealed.json
-          if-no-files-found: warn
+          name: local-ocr-harness
+          path: |
+            ${{ env.LAB_ROOT }}/project/app/build/outputs/apk/debug/app-debug.apk
+            ${{ env.LAB_ROOT }}/source-sha.txt
           retention-days: 1
-      - name: Erase temporary plaintext and worker key
+      - name: Remove temporary build
         if: always()
-        run: |
-          if [[ -f "$LAB_ROOT/emulator.pid" ]]; then kill "$(cat "$LAB_ROOT/emulator.pid")" || true; fi
-          rm -rf "$LAB_ROOT"
+        run: rm -rf "$LAB_ROOT"
