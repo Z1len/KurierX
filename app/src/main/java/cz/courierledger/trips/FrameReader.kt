@@ -382,8 +382,10 @@ internal class ScanVotes {
     fun cards(observations: List<Card>, history: Boolean): List<Card> {
         // Two crops or differently spelled recipients cannot vote one order
         // in twice. Only complete fingerprints are collapsed.
-        val identities = mutableSetOf<ScanIdentity>()
-        val frame = observations.filter { it.scanIdentity()?.let(identities::add) ?: true }
+        val identities = mutableSetOf<Pair<ScanIdentity,Int?>>()
+        val frame = observations.filter { card -> card.scanIdentity()?.let {
+            identities.add(it to if(history) card.completedMinute else null)
+        } ?: true }
         val accepted = mutableListOf<Card>()
         for ((i,c) in frame.withIndex()) {
             if (c.key.isBlank()) continue
@@ -402,7 +404,8 @@ internal class ScanVotes {
                 // complete addresses that have since resolved to different towns.
                 !((other.key.length < c.key.length) && recent.any { old ->
                     old.any { known -> sameAddress(known,other) && !sameAddress(known,c) }
-                }) && compatibleName(c,other) && (!history || other.tip == c.tip && other.timed == c.timed)
+                }) && compatibleName(c,other) && (!history || other.tip == c.tip && other.timed == c.timed &&
+                    (c.completedMinute == null || other.completedMinute == null || c.completedMinute == other.completedMinute))
             }
             if (peers.isEmpty()) continue
             val readings = peers + c

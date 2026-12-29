@@ -73,6 +73,17 @@ class ScanIdentityTest {
         assertTrue(votes.cards(listOf(typo.copy(tip=3000L)),true).isEmpty())
     }
 
+    @Test fun wholeDayVotingPreservesSeparateCompletionTimes() {
+        val early=a.copy(tip=2000L,suggestedTip=null,timed=true,completedMinute=600)
+        val late=early.copy(completedMinute=900)
+        val votes=ScanVotes()
+        assertTrue(votes.cards(listOf(early,late),true).isEmpty())
+        assertEquals(listOf(600,900),votes.cards(listOf(early,late),true).map { it.completedMinute })
+        val changed=ScanVotes()
+        changed.cards(listOf(early),true)
+        assertTrue(changed.cards(listOf(late),true).isEmpty())
+    }
+
     @Test fun dailyOverlapIgnoresNameButPreservesSeparateRunsAndManualCorrections() {
         val first=a.copy(tip=2000L,suggestedTip=null,completedMinute=600)
         val second=typo.copy(tip=2000L,suggestedTip=null,completedMinute=600)

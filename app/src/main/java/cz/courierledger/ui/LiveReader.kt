@@ -169,12 +169,12 @@ internal fun TripScanner(input: TripInput, startedAt: Long, earlier: Set<String>
                 conflict && history -> "Сверь клиента и карго вручную. Данные не совпали."
                 conflict -> "Один адрес? Покажи обе карточки вместе или проверь заказ вручную."
                 active != null && complete -> "Список заполнен. Проверь заказ без галочки."
-                complete && history -> "Сверка окончена. Проверь суммы и карго."
                 complete && after.any { !it.cancelled && it.bags < 0 } ->
-                    "Не все пакеты видны. Покажи Tašky целиком или впиши количество вручную."
+                    "Уточни Tašky у ${after.count { !it.cancelled && it.bags < 0 }} заказов. Остальные уже учтены."
                 complete && after.any { !it.cancelled && it.fullName.isBlank() } ->
                     "Покажи имя над адресом или выбери «Добавить имя» в списке."
-                complete -> "Готово. Проверь имена, пакеты, чаевые и адреса."
+                complete && history -> "Готово. Чаевые всех заказов считаны."
+                complete -> "Готово. Все заказы учтены."
                 cards.isEmpty() -> if (history) "Покажи всю строку Dýško с суммой и адрес выше." else "Покажи имя, адрес с номером дома и строку Tašky."
                 active != null && noChange > 12 -> if (history) "Неоднозначное совпадение. Проверь вручную." else "Останови прокрутку. Дождись зелёной рамки."
                 active != null -> "Считываю заказ. Дождись зелёной рамки с галочкой."
