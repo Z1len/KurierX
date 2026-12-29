@@ -55,3 +55,5 @@ jobs:
         run: |
           if [[ -f "$LAB_ROOT/emulator.pid" ]]; then kill "$(cat "$LAB_ROOT/emulator.pid")" || true; fi
           rm -rf "$LAB_ROOT"
+
+# Grant accelerator access through the hosted runner sudo facility.

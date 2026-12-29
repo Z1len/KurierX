@@ -2,7 +2,7 @@
 import hashlib, os, pathlib, shutil, subprocess, time, urllib.request, zipfile
 root=pathlib.Path(os.environ['LAB_ROOT']);sdk=pathlib.Path(os.environ['ANDROID_HOME'])
 if not pathlib.Path('/dev/kvm').exists():raise RuntimeError('KVM is required for this replay')
-os.chmod('/dev/kvm',0o666)
+subprocess.run(['sudo','chmod','666','/dev/kvm'],check=True,capture_output=True,timeout=20)
 def unpack(url,wanted,target):
     archive=root/(target.name+'.zip');urllib.request.urlretrieve(url,archive)
     assert hashlib.sha1(archive.read_bytes()).hexdigest()==wanted
