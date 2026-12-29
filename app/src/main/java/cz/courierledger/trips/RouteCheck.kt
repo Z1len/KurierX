@@ -336,6 +336,13 @@ object RouteCheck {
     internal class NameEvidence {
         private val seen = mutableMapOf<Pair<String,String>, Int>()
         private var current = emptySet<Pair<String,String>>()
+        private var preexisting: List<Stop>? = null
+
+        fun begin(rows: List<Stop>) {
+            if (preexisting == null) preexisting = rows.toList()
+        }
+
+        fun canRestoreName(row: Stop) = preexisting.orEmpty().none { matches(it,row) }
 
         fun observe(cards: List<Card>) {
             current = cards.map { it.key to it.personKey }.toSet()
@@ -390,6 +397,7 @@ object RouteCheck {
     /** Combine only observations of the same customer. Separate scans at one
      * house require two independent sightings of each distinctly different name. */
     internal fun extend(old: List<Stop>, frame: List<Card>, expected: Int, names: NameEvidence?): List<Stop> {
+        names?.begin(old)
         val incoming = frame.filter { it.key.isNotBlank() }.map { it.stop() }
         if (incoming.isEmpty() || old.size > expected) return old
         val result = old.toMutableList()
@@ -399,7 +407,20 @@ object RouteCheck {
             // A repeated recipient spelling must never manufacture another slot.
             val duplicate = result.indices.singleOrNull { sameScan(result[it],next) }
             if (duplicate != null) {
-                result[duplicate] = fill(result[duplicate], next)
+                val prior = result[duplicate]
+                val filled = fill(prior, next)
+                // rn often collapses to m in the first blurred view. A later
+                // independent pair may restore it on the same complete capture
+                // fingerprint. Never rewrite a preloaded/manual recipient or
+                // accept an arbitrary longer name from another customer.
+                val restoreName = names != null && !prior.addressEdited &&
+                    !prior.cancelled && prior.cargo.isEmpty() &&
+                    names.confirmed(prior) && names.confirmed(next) && names.visible(next) &&
+                    next.personKey.length > prior.personKey.length &&
+                    next.personKey.replace("rn","m") == prior.personKey.replace("rn","m") &&
+                    names.canRestoreName(prior)
+                result[duplicate] = if (restoreName) filled.copy(
+                    firstName = next.firstName, lastName = next.lastName) else filled
                 cursor = maxOf(cursor,duplicate + 1)
                 return@forEachIndexed
             }

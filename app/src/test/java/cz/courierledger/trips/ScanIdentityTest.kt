@@ -113,4 +113,46 @@ class ScanIdentityTest {
         assertEquals(first.fullName,accepted.fullName)
         assertEquals(first.suggestedTip,accepted.suggestedTip)
     }
+
+    @Test fun twoIndependentRnReadingsCanRepairAnEarlierMName() {
+        val misread=a.copy(lastName="Nomová")
+        val clear=a.copy(lastName="Nornová")
+        val capture=ListCapture()
+        var rows=emptyList<Stop>()
+        repeat(2) { rows=capture.read(rows,listOf(box(misread)),20,1080,1920).rows }
+        assertEquals(misread.fullName,rows.single().fullName)
+        rows=capture.read(rows,listOf(box(clear)),20,1080,1920).rows
+        assertEquals(misread.fullName,rows.single().fullName)
+        rows=capture.read(rows,listOf(box(clear)),20,1080,1920).rows
+        assertEquals(clear.fullName,rows.single().fullName)
+        assertEquals(a.bags,rows.single().bags)
+        assertEquals(a.suggestedTip,rows.single().suggestedTip)
+        repeat(6) { rows=capture.read(rows,listOf(box(misread)),20,1080,1920).rows }
+        assertEquals(clear.fullName,rows.single().fullName)
+        assertEquals(1,rows.size)
+    }
+
+    @Test fun rnRepairDoesNotOverwriteAPreexistingManualName() {
+        val manual=a.copy(lastName="Nomová").stop()
+        val clear=a.copy(lastName="Nornová")
+        for (row in listOf(manual,manual.copy(addressEdited=true))) {
+            val capture=ListCapture()
+            var rows=listOf(row)
+            // Even two matching camera reads must not turn a loaded/manual
+            // recipient into an editable capture-created name.
+            repeat(2) { rows=capture.read(rows,listOf(box(a.copy(lastName="Nomová"))),20,1080,1920).rows }
+            repeat(8) { rows=capture.read(rows,listOf(box(clear)),20,1080,1920).rows }
+            assertEquals(listOf(row),rows)
+        }
+    }
+
+    @Test fun aLongerDifferentNameIsNotACosmeticRnRepair() {
+        val capture=ListCapture()
+        var rows=emptyList<Stop>()
+        repeat(2) { rows=capture.read(rows,listOf(box(a)),20,1080,1920).rows }
+        val other=a.copy(firstName="Jana",lastName="Modelová")
+        repeat(8) { rows=capture.read(rows,listOf(box(other)),20,1080,1920).rows }
+        assertEquals(listOf(a.stop()),rows)
+    }
+
 }
