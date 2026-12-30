@@ -196,7 +196,7 @@ def visible(path, check_phase, deadline, seconds=35):
 def launch(arguments, foreground=False, control=False, deadline=None):
     note("Requesting foreground for the same live app" if foreground else f"Launching {phase}")
     options = ["--terminate-running-process"] if control else []
-    result = run(["xcrun", "simctl", "launch", *options, device_id, bundle, *arguments], 45,
+    result = run(["xcrun", "simctl", "launch", *options, device_id, bundle, *arguments], 90,
                  artifact=out / f"{phase}-launch.log", append=foreground, deadline=deadline)
     require(result, "simctl launch")
     match = re.search(re.escape(bundle) + r":\s*(\d+)\b", result.stdout)
@@ -301,16 +301,11 @@ try:
         require(run(["xcrun", "simctl", "boot", device_id], 20), "Simulator boot")
         booted_here = True
     require(run(["xcrun", "simctl", "bootstatus", device_id, "-b"], 390), "Simulator boot readiness")
-    # A home-screen image is useful evidence, not an additional app test gate.
-    if not capture("simulator-springboard", min(work_deadline, time.monotonic() + 20), seconds=20):
-        note("SpringBoard snapshot unavailable; proceeding to the required app UI checks.")
-    note("Removing only a previous KurierX app installation before the fresh launch.")
-    removed = run(["xcrun", "simctl", "uninstall", device_id, bundle], 30)
-    absent = any(message in removed.stdout.lower() for message in ("not installed", "no such file or directory"))
-    if removed.returncode != 0 and (removed.returncode in (124, 125) or not absent):
-        require(removed, "Fresh KurierX installation cleanup")
+    # This hosted VM is fresh and no step installs this app before us. Avoid
+    # unrelated screenshot/uninstall RPCs while SpringBoard finishes warming.
+    # The required first-launch tutorial check also verifies the fresh app state.
     note("Installing the built application.")
-    require(run(["xcrun", "simctl", "install", device_id, str(app)], 150), "Application installation")
+    require(run(["xcrun", "simctl", "install", device_id, str(app)], 180), "Application installation")
     for check_phase, arguments, wait_seconds in (
         ("first-launch", [], 150),
         ("shift", ["-kxGuideSeen", "YES", "-kxSplash", "NO"], 90),

@@ -18,7 +18,7 @@ jobs:
       - run: find ios/App ios/Shared ios/Broadcast -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse
       - run: bash ios/Checks/Domain/run.sh
   xcode:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     defaults:
       run:
