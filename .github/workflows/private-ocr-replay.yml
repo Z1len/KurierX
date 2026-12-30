@@ -9,7 +9,7 @@ permissions:
 jobs:
   replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       LAB_ROOT: /tmp/kx-private-ocr-${{ github.run_id }}
       SOURCE_SHA: 8443a29a002a457cd8ef5887f62ee0d34424c2f4
