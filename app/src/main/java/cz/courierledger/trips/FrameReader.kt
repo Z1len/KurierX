@@ -8,7 +8,7 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
 
-internal data class LocatedCard(val card: Card, val box: OcrLine)
+internal data class LocatedCard(val card: Card, val box: OcrLine, val lowLight: Boolean = false)
 
 object FrameReader {
     private val address = Regex("""(?iu)^[\p{L}\d][\p{L}\d .’'/-]{0,70}\s+\d{1,5}[a-z]?(?:/\d{1,5}[a-z]?)?(?:\s*,.*|\s+\p{L}.*\d{3}\s?\d{2})?$""")
