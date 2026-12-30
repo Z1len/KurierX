@@ -379,10 +379,12 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
             }
             // Keep the address anchor of a history card whose Dýško was
             // unreadable. The full-frame time restriction is still applied.
-            val anchors=if(wantList) FrameReader.locate(raw,history,startedAt,
-                includeMissingTips=history) else emptyList()
+            val anchors=if (raw.lines == base.lines) initial else FrameReader.locate(raw,history,startedAt,
+                includeMissingTips=history)
             val found=anchors.toMutableList()
-            if(wantList) {
+            // Interleave recovery with fresh full frames when several cards are already readable.
+            val recoveryTurn = !lowLightFrame || anchors.size < 2 || frameNumber % 2 == 0
+            if(wantList && recoveryTurn) {
                 val regions=CardRecovery.regions(raw,anchors,bitmap.height,history)
                 if (regions.isNotEmpty()) {
                     // Avoid starving a lower card behind two permanently clipped ones.
