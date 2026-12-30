@@ -176,6 +176,23 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
         ))
     }
 
+    // Sample the surroundings on the unrectified frame. A dark-themed phone
+    // viewed in daylight should still follow the normal recognition path.
+    private fun dimSurroundings(frame: Bitmap): Boolean {
+        var dark = 0
+        for (i in 1..16) {
+            val x = frame.width * i / 17
+            val y = frame.height * i / 17
+            for (pixel in intArrayOf(frame.getPixel(x, 0), frame.getPixel(x, frame.height - 1),
+                    frame.getPixel(0, y), frame.getPixel(frame.width - 1, y))) {
+                if (max(Color.red(pixel), max(Color.green(pixel), Color.blue(pixel))) < 70) dark++
+            }
+        }
+        return dark >= 52
+    }
+
+    private var lowLightFrame = false
+
     private fun darkDisplay(bitmap: Bitmap): Boolean {
         var dark = 0
         var bright = 0
@@ -189,7 +206,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     }
 
     private fun recognize(bitmap:Bitmap,originalFrame:Bitmap=bitmap, sheet:Sheet?=null):OcrText {
-        val input = if (darkDisplay(bitmap)) {
+        val input = if (lowLightFrame && darkDisplay(bitmap)) {
             Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also {
                 Canvas(it).drawBitmap(bitmap, 0f, 0f, lightPaper)
             }
@@ -322,6 +339,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
 
     fun read(source:Bitmap, wantList:Boolean, history:Boolean=false, startedAt:Long=0L,
              wantCounter:Boolean=!wantList):ScreenRead {
+        lowLightFrame = wantList && dimSurroundings(source)
         val geometry=measure(source)
         val page=rectify(source,geometry)
         val sheet=if(wantList) maskBadges(page,source) else page
@@ -385,7 +403,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                     }
                 }
             }
-            val cards=found.filter { !history || it.card.tip!=null }.sortedBy{it.box.centerY}.map{it.copy(box=sheet.overlay(it.box))}
+            val cards=found.filter { !history || it.card.tip!=null }.sortedBy{it.box.centerY}.map{it.copy(box=sheet.overlay(it.box), lowLight=lowLightFrame)}
             val box=if(counter==null) null else countFrame.elements.filter{it.text.trim()==counter.toString()}
                 .minByOrNull{it.left}?.let(sheet::overlay)
             return ScreenRead(raw,cards,counter,box,geometry.glare.map{patch(it,geometry,source)},geometry,retries,remainingKm)
