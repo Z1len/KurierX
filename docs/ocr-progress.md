@@ -11,3 +11,6 @@ Android replay pending for all five. Prior working counts 12 and 26 need indepen
 ## Manual review and replay 52696898581
 Rebuilt 125 original PNGs and verified all five cached batches on second pass. Manually counted 12 list orders (41 frames, short clip) and 26 history orders (84 frames, long clip). Final history clip includes the queue page. These are expected counts, not scanner results.
 Run 52696898581 targets 8443a29. Input transfer started. The runner's truth.json only supplies list length. Use independently annotated private truth for comparison. Never publish encrypted results, media, private annotations or device logs in this document. Release pending actual replay verification.
+
+## Night replay, frames 6–10 per clip
+Revision ed7fab5489f17c4c9e7c3b1b5cb8a942158c1499, Android replay 52776704983. On 10 frames with fresh state per clip, list saved 4 of 6 visible orders (baseline 1), history saved 2 of 5 (baseline 2). No duplicate saved rows. The history order with 50 CZK tip was still missed. Median time per list frame 5.738 s and per history frame 9.434 s on emulator. Aggregate median 9.346 s. Counts measure saved orders, not exact field accuracy. Test branch only.
