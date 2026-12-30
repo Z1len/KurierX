@@ -373,11 +373,28 @@ internal class ScanVotes {
             return (suffix.length == 5 && suffix.all(Char::isDigit)) ||
                 (',' in full.address && AddressHints.canonical(full.address.substringBefore(',')) == short.key)
         }
-        return truncated(a,b) || truncated(b,a)
+        return truncated(a,b) || truncated(b,a) || corroboratedStreet(a,b)
+    }
+
+    // Two independent frames can disagree on a single street letter. Require
+    // the same full house number, locality, two-part recipient and bag count.
+    private val numberedAddress = Regex("""^(.{5,}?) (\d+ [0-9]+[a-z]?) (.+ \d{5})$""")
+
+    private fun corroboratedStreet(a: Card, b: Card): Boolean {
+        if (a.bags < 0 || a.bags != b.bags || a.lastName.isBlank() || b.lastName.isBlank()) return false
+        if (RouteCheck.distinctPeople(a.stop(), b.stop())) return false
+        val left = numberedAddress.matchEntire(a.key)?.groupValues ?: return false
+        val right = numberedAddress.matchEntire(b.key)?.groupValues ?: return false
+        if (left[2] != right[2] || left[3] != right[3]) return false
+        val x = left[1]
+        val y = right[1]
+        val prefix = x.commonPrefixWith(y).length
+        val suffix = x.drop(prefix).commonSuffixWith(y.drop(prefix)).length
+        return maxOf(x.length, y.length) - prefix - suffix <= 1
     }
 
     private fun compatibleName(a: Card,b: Card): Boolean {
-        if (sameScan(a,b)) return true
+        if (sameScan(a,b) || corroboratedStreet(a,b)) return true
         if (a.fullName.isBlank() || b.fullName.isBlank()) return true
         val left = a.personKey
         val right = b.personKey
@@ -387,7 +404,8 @@ internal class ScanVotes {
         // temporal association only; it is not the complete duplicate rule.
         val amountA = a.tip ?: a.suggestedTip
         val amountB = b.tip ?: b.suggestedTip
-        if (a.key == b.key && a.bags >= 0 && a.bags == b.bags &&
+        if (a.key == b.key && (a.bags == b.bags && a.bags >= 0 ||
+                amountA != null && amountA == amountB && (a.bags < 0 || b.bags < 0)) &&
             (amountA == null || amountB == null || amountA == amountB) &&
             !RouteCheck.distinctPeople(a.stop(),b.stop())) return true
         return (' ' !in left && (right.startsWith("$left ") || right.endsWith(" $left"))) ||
