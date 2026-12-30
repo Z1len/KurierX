@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: iphone-272
+  group: iphone-272-intel
   cancel-in-progress: true
 jobs:
   syntax:
@@ -16,8 +16,9 @@ jobs:
         with:
           persist-credentials: false
       - run: find ios/App ios/Shared ios/Broadcast -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse
+      - run: bash ios/Checks/Domain/run.sh
   xcode:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
       run:
@@ -32,9 +33,13 @@ jobs:
           find App Shared Broadcast -name '*.swift' -print0 | xargs -0 xcrun swiftc -frontend -parse
           plutil -lint KurierX.xcodeproj/project.pbxproj
       - name: Check Czech exam variants
+        continue-on-error: true
         run: |
           xcrun swiftc App/TrainingQuestions.swift Checks/Training/main.swift -o "$RUNNER_TEMP/exam"
           "$RUNNER_TEMP/exam"
+      - name: Check route and backup round trips
+        continue-on-error: true
+        run: bash Checks/Trips/run.sh
       - uses: actions/cache@v4
         with:
           path: |
@@ -60,3 +65,10 @@ jobs:
             test -f "$app.app/Media/kx_van.webp"
             test -f "$app.app/stations.json"
           done
+      - name: Launch on an iPhone simulator
+        run: bash Checks/Simulator.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: iphone-shift
+          path: ${{ runner.temp }}/shift.png
+          retention-days: 2

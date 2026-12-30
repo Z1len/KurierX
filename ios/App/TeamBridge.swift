@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import SwiftData
 import FirebaseFirestore
@@ -17,6 +18,7 @@ struct TeamBridge: ViewModifier {
     @Environment(\.modelContext) private var context
     @State private var listeners:[ListenerRegistration] = []
     @State private var generation = UUID()
+    @State private var revision = 0
     private var activeID:String { phase == .active && !session.isOwner ? session.uid ?? "" : "" }
     func body(content: Content) -> some View {
         Group {
@@ -26,18 +28,31 @@ struct TeamBridge: ViewModifier {
         }
         .onChange(of:activeID,initial:true) { _, uid in listen(uid) }
         .onDisappear { detach() }
+        .onReceive(NotificationCenter.default.publisher(for:ModelContext.didSave).receive(on:RunLoop.main)) { _ in
+            if !activeID.isEmpty && session.teamSync { revision &+= 1 }
+        }
+        .onChange(of:session.pendingRequest) { _, _ in revision &+= 1 }
         .task(id:activeID + String(session.teamSync)) {
             let uid = activeID
             guard !uid.isEmpty, session.teamSync else { return }
             // Single writer: retries and new snapshots never race an outstanding commit.
+            var synced = -1
+            var refresh = Date.distantPast
             while !Task.isCancelled && session.uid == uid && session.teamSync {
-                var delay = 8
+                var delay = 2
                 do {
-                    try await TeamSender.sync(uid:uid,context:context,session:session)
-                    if session.uid == uid { session.teamStatus = "Рабочие данные синхронизированы" }
+                    if synced != revision || Date() >= refresh {
+                        let current = revision
+                        try await TeamSender.sync(uid:uid,context:context,session:session)
+                        synced = current
+                        refresh = Date().addingTimeInterval(300)
+                        if session.uid == uid && session.teamSync { session.teamStatus = "Рабочие данные синхронизированы" }
+                    }
                 } catch {
                     delay = 30
-                    if session.uid == uid { session.teamStatus = "Повторим через 30 секунд. " + error.localizedDescription }
+                    if !Task.isCancelled && session.uid == uid && session.teamSync {
+                        session.teamStatus = "Повторим через 30 секунд. " + error.localizedDescription
+                    }
                 }
                 try? await Task.sleep(for:.seconds(delay))
             }

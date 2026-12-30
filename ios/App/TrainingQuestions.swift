@@ -15,7 +15,8 @@ struct TrainingQuestion {
     func correct(_ answer:String) -> Bool {
         guard let pattern else { return example == answer }
         if answer.range(of:"[-−] *[0-9]",options:.regularExpression) != nil { return false }
-        let plain = answer.lowercased().folding(options:.diacriticInsensitive,locale:Locale(identifier:"cs_CZ"))
+        let plain = answer.lowercased().decomposedStringWithCanonicalMapping
+            .replacingOccurrences(of:#"\p{M}+"#,with:"",options:.regularExpression)
             .replacingOccurrences(of:"[^a-z0-9]+",with:" ",options:.regularExpression)
             .trimmingCharacters(in:.whitespaces)
         return !plain.isEmpty && plain.range(of:"^(?:\(pattern))$",options:.regularExpression) != nil

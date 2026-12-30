@@ -164,14 +164,14 @@ struct FinancialEditorSheet: View {
   }
 
   private func save() {
-    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0 else {
+    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0, value < 100_000_000 else {
       errorMessage = "Введите корректную сумму."
       return
     }
     if let entry {
       entry.kind = kind
       entry.date = date.startOfDay
-      entry.amountHellers = Int64(value * 100)
+      entry.amountHellers = Int64((value * 100).rounded())
       entry.note = note
       entry.source = DataSource.correction.rawValue
       audit(
@@ -181,7 +181,7 @@ struct FinancialEditorSheet: View {
       let newEntry = FinancialEntry(
         date: date.startOfDay,
         kind: kind,
-        amountHellers: Int64(value * 100),
+        amountHellers: Int64((value * 100).rounded()),
         note: note,
         source: DataSource.manual.rawValue
       )
@@ -300,14 +300,14 @@ struct FinanceOCRImportSheet: View {
   }
 
   private func save() {
-    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0 else {
+    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0, value < 100_000_000 else {
       errorMessage = "Введите корректную сумму."
       return
     }
     let entry = FinancialEntry(
       date: date.startOfDay,
       kind: kind,
-      amountHellers: Int64(value * 100),
+      amountHellers: Int64((value * 100).rounded()),
       note: note,
       source: DataSource.ocr.rawValue
     )
@@ -492,7 +492,7 @@ struct AutoExpenseEditorSheet: View {
 
   private func save() {
     errorMessage = ""
-    guard let amountValue = Double(amount.replacingOccurrences(of: ",", with: ".")), amountValue > 0
+    guard let amountValue = Double(amount.replacingOccurrences(of: ",", with: ".")), amountValue > 0, amountValue < 100_000_000
     else {
       errorMessage = "Введите корректную сумму."
       return
@@ -505,10 +505,11 @@ struct AutoExpenseEditorSheet: View {
     let distanceValue = Double(distanceKm.replacingOccurrences(of: ",", with: ".")) ?? 0
     let odometerValue = Double(odometer.replacingOccurrences(of: ",", with: "."))
 
+    guard (0...1_000_000).contains(litersValue), (0...100_000_000).contains(distanceValue), (0...100_000_000).contains(odometerValue ?? 0) else { errorMessage = "Проверь литры и километраж."; return }
     if let entry {
       entry.kind = kind
       entry.date = date.startOfDay
-      entry.amountHellers = Int64(amountValue * 100)
+      entry.amountHellers = Int64((amountValue * 100).rounded())
       entry.liters = litersValue
       entry.distanceKm = distanceValue
       entry.odometer = odometerValue
@@ -519,7 +520,7 @@ struct AutoExpenseEditorSheet: View {
     } else {
       let newEntry = FuelEntry(
         date: date.startOfDay,
-        amountHellers: Int64(amountValue * 100),
+        amountHellers: Int64((amountValue * 100).rounded()),
         liters: litersValue,
         distanceKm: distanceValue,
         odometer: odometerValue,
@@ -646,17 +647,17 @@ struct AdvanceEditorSheet: View {
   }
 
   private func save() {
-    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0 else {
+    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0, value < 100_000_000 else {
       errorMessage = "Введите корректную сумму."
       return
     }
     if let entry {
       entry.date = date.startOfDay
-      entry.amountHellers = Int64(value * 100)
+      entry.amountHellers = Int64((value * 100).rounded())
       entry.note = note
     } else {
       context.insert(
-        AdvanceEntry(date: date.startOfDay, amountHellers: Int64(value * 100), note: note))
+        AdvanceEntry(date: date.startOfDay, amountHellers: Int64((value * 100).rounded()), note: note))
     }
     do {
       try context.save()
@@ -821,7 +822,7 @@ struct SalaryPaymentEditorSheet: View {
       errorMessage = "Конец периода не может быть раньше начала."
       return
     }
-    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0 else {
+    guard let value = Double(amount.replacingOccurrences(of: ",", with: ".")), value > 0, value < 100_000_000 else {
       errorMessage = "Введите корректную сумму."
       return
     }
@@ -829,13 +830,13 @@ struct SalaryPaymentEditorSheet: View {
       payment.receivedDate = receivedDate.startOfDay
       payment.periodStart = periodStart.startOfDay
       payment.periodEnd = periodEnd.startOfDay
-      payment.amountHellers = Int64(value * 100)
+      payment.amountHellers = Int64((value * 100).rounded())
       payment.note = note
     } else {
       context.insert(
         SalaryPayment(
           receivedDate: receivedDate.startOfDay,
-          amountHellers: Int64(value * 100),
+          amountHellers: Int64((value * 100).rounded()),
           periodStart: periodStart.startOfDay,
           periodEnd: periodEnd.startOfDay,
           note: note
@@ -965,13 +966,14 @@ struct GoalEditorSheet: View {
       return
     }
     let money = Double(targetMoney.replacingOccurrences(of: ",", with: ".")) ?? 0
+    guard money >= 0 && money < 100_000_000 && orders <= 100_000_000 else { errorMessage = "Проверь цель."; return }
     let key = monthDate.monthKey
     if let goal {
       goal.month = key
       goal.targetOrders = orders
-      goal.targetHellers = Int64(money * 100)
+      goal.targetHellers = Int64((money * 100).rounded())
     } else {
-      context.insert(Goal(month: key, targetOrders: orders, targetHellers: Int64(money * 100)))
+      context.insert(Goal(month: key, targetOrders: orders, targetHellers: Int64((money * 100).rounded())))
     }
     do {
       try context.save()

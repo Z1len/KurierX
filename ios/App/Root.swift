@@ -30,7 +30,7 @@ struct RootView: View {
       case .needsFirebase:
         KXBlockedView(
           title: "Firebase не настроен",
-          message: "Оставьте GoogleService-Info.plist в папке Resources и пересоберите приложение.",
+          message: "Добавь GoogleService-Info.plist в ресурсы выбранной схемы и пересобери приложение.",
           icon: "flame.fill"
         )
       case .registration:

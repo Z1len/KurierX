@@ -80,10 +80,11 @@ extension EarningsCalculator {
   ) -> RouteMoney {
     let weekday = Calendar.current.component(.weekday, from: date)
     let highRate = weekday == 1 || weekday == 6 || weekday == 7
-    let rate = highRate ? weekendRate : weekdayRate
+    let rates = KXRate.at(date)
+    let rate = highRate ? rates.weekend : rates.weekday
     return RouteMoney(
       base: Int64(max(0, orders)) * rate,
-      regionBonus: type == .region ? regionBonus : 0,
+      regionBonus: type == .region ? rates.region : 0,
       tips: tips
     )
   }
@@ -316,11 +317,13 @@ struct RouteDetailSheet: View {
   @State private var note = ""
   @State private var errorMessage = ""
   @State private var selectedCustomer: Customer?
+  @State private var editTimes = false
+  @State private var unlock = false
   @State private var confirmDelete = false
 
   private var routeCustomers: [Customer] {
     allCustomers
-      .filter { $0.deletedAt == nil && $0.routeID == route.id }
+      .filter { !$0.cancelled && $0.deletedAt == nil && $0.routeID == route.id }
       .sorted {
         if $0.photoOrder != $1.photoOrder { return $0.photoOrder < $1.photoOrder }
         return $0.position < $1.position
@@ -391,9 +394,15 @@ struct RouteDetailSheet: View {
             }
           }
 
+          if route.confirmed {
+            Button { editTimes = true } label: {
+              KXSectionRow(title: "Время трассы", subtitle: "Очередь, рампа, выезд, возврат, закрытие", icon: "clock")
+            }.buttonStyle(.plain)
+          }
+
           if !routeCustomers.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-              Text("Заказники")
+              Text("Заказы")
                 .font(.title2.bold())
               ForEach(routeCustomers) { customer in
                 Button {
@@ -401,17 +410,7 @@ struct RouteDetailSheet: View {
                 } label: {
                   KXCard {
                     HStack {
-                      VStack(alignment: .leading, spacing: 4) {
-                        Text(customer.displayName).bold()
-                        Text(customer.address)
-                          .font(.caption)
-                          .foregroundStyle(.secondary)
-                        Text(
-                          "Пакеты: \(customer.bags) · чаевые \(KXFormat.money(customer.tipValue))"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(Color.kxGreen)
-                      }
+                      TripOrderSummary(row: customer)
                       Spacer()
                       Image(systemName: "chevron.right")
                         .foregroundStyle(.secondary)
@@ -432,13 +431,7 @@ struct RouteDetailSheet: View {
               confirmDelete = true
             }
           } else {
-            KXCard {
-              Label(
-                "Для изменения закрытой трассы разблокируйте Developer Mode в разделе «Ещё».",
-                systemImage: "lock.fill"
-              )
-              .foregroundStyle(.secondary)
-            }
+            KXSecondaryButton(title: "Разблокировать правки", icon: "lock.open") { unlock = true }
           }
         }
         .padding(18)
@@ -458,11 +451,15 @@ struct RouteDetailSheet: View {
         distanceKm = route.distanceKm.map { KXFormat.number($0) } ?? ""
         note = route.note
       }
+      .onChange(of: route.factualOrders) { _, value in factualOrders = String(value) }
+      .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
+      .sheet(isPresented: $editTimes) { RoutePhaseEditor(route: route) }
       .sheet(item: $selectedCustomer) { customer in
         CustomerEditorSheet(customer: customer, preferredRouteID: route.id)
       }
       .alert("Удалить трассу?", isPresented: $confirmDelete) {
         Button("Удалить", role: .destructive) {
+          guard developerAccess.isUnlocked else { unlock = true; return }
           let deletionDate = Date.now
           DataIntegrityService.softDeleteRoute(
             route,
@@ -476,8 +473,8 @@ struct RouteDetailSheet: View {
             entityID: route.id.uuidString,
             details: "Трасса и связанные клиенты перемещены в корзину"
           )
-          try? context.save()
-          dismiss()
+          do { try context.save(); dismiss() }
+          catch { context.rollback(); errorMessage = error.localizedDescription }
         }
         Button("Отмена", role: .cancel) {}
       }
@@ -486,15 +483,18 @@ struct RouteDetailSheet: View {
 
   private func save() {
     errorMessage = ""
-    guard let orders = Int(factualOrders), orders >= 0 else {
-      errorMessage = "Введите корректное количество заказов."
+    guard developerAccess.isUnlocked, route.confirmed, route.deletedAt == nil else { return }
+    guard let orders = Int(factualOrders), (0...999).contains(orders), orders >= routeCustomers.count else {
+      errorMessage = "Проверь число заказов. В списке уже \(routeCustomers.count)."
       return
     }
-    guard let km = Double(distanceKm.replacingOccurrences(of: ",", with: ".")), km >= 0 else {
+    let km = Double(distanceKm.replacingOccurrences(of: ",", with: "."))
+    guard distanceKm.isEmpty || (0...5000).contains(km ?? -1) else {
       errorMessage = "Введите корректный километраж."
       return
     }
     route.type = routeType
+    for customer in routeCustomers { customer.routeType = routeType }
     route.factualOrders = orders
     route.distanceKm = km
     route.note = note
@@ -504,12 +504,13 @@ struct RouteDetailSheet: View {
       action: "edit",
       entityType: "route",
       entityID: route.id.uuidString,
-      details: "\(routeType.rawValue), \(orders) заказов, \(km) км"
+      details: "\(routeType.rawValue), \(orders) заказов, \(km.map { KXFormat.number($0) + " км" } ?? "без километража")"
     )
     do {
       try context.save()
       dismiss()
     } catch {
+      context.rollback()
       errorMessage = "Не удалось сохранить: \(error.localizedDescription)"
     }
   }

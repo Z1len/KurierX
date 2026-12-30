@@ -30,9 +30,10 @@ struct ClientsView: View {
   }
 
   private var visibleCustomers: [Customer] {
-    customers.filter { customer in
-      guard customer.deletedAt == nil else { return false }
-      if let routeID = customer.routeID, !visibleRouteIDs.contains(routeID) { return false }
+    let allowed = visibleRouteIDs
+    return customers.filter { customer in
+      guard !customer.cancelled, customer.deletedAt == nil else { return false }
+      if let routeID = customer.routeID, !allowed.contains(routeID) { return false }
       if searchText.isEmpty { return true }
       return (customer.displayName + " " + customer.address)
         .localizedCaseInsensitiveContains(searchText)
@@ -41,7 +42,7 @@ struct ClientsView: View {
 
   var body: some View {
     ScrollView {
-      VStack(spacing: 12) {
+      LazyVStack(spacing: 12) {
         KXHeader(
           title: "Клиенты",
           subtitle: "Адреса проверяются через RÚIAN"
@@ -52,14 +53,15 @@ struct ClientsView: View {
           showAdd = true
         }
 
-        if visibleCustomers.isEmpty {
+        let filtered = visibleCustomers
+        if filtered.isEmpty {
           KXCard {
             Text("Клиенты не найдены.")
               .foregroundStyle(.secondary)
           }
         }
 
-        ForEach(visibleCustomers) { customer in
+        ForEach(filtered) { customer in
           Button {
             selectedCustomer = customer
           } label: {
@@ -111,6 +113,15 @@ struct CustomerEditorSheet: View {
 
   @Query(sort: \Route.date, order: .reverse) private var routes: [Route]
 
+  @EnvironmentObject private var developerAccess: DeveloperAccess
+  @State private var unlock = false
+  @State private var initialized = false
+  @State private var verifiedText = ""
+  @State private var tagging = false
+  @State private var moveMarks = false
+  @State private var cargo = ""
+  @State private var window = ""
+  @State private var floor = ""
   let customer: Customer?
   let preferredRouteID: UUID?
 
@@ -129,7 +140,12 @@ struct CustomerEditorSheet: View {
   @State private var confirmDelete = false
 
   private var availableRoutes: [Route] {
-    routes.filter { $0.deletedAt == nil }.prefix(30).map { $0 }
+    let all = routes.filter { $0.confirmed && $0.deletedAt == nil }
+    var result = Array(all.prefix(30))
+    if let current = all.first(where: { $0.id == customer?.routeID }), !result.contains(where: { $0.id == current.id }) {
+      result.append(current)
+    }
+    return result
   }
 
   var body: some View {
@@ -156,6 +172,7 @@ struct CustomerEditorSheet: View {
               ForEach(suggestions) { suggestion in
                 Button {
                   address = suggestion.text
+                  verifiedText = suggestion.text
                   selectedMagicKey = suggestion.magicKey
                   addressVerified = true
                   suggestions = []
@@ -203,6 +220,14 @@ struct CustomerEditorSheet: View {
                 keyboard: .numberPad
               )
               KXInput(title: "Чаевые Kč", text: $tips, keyboard: .decimalPad)
+              KXInput(title: "Карго", text: $cargo)
+              KXInput(title: "Этаж", text: $floor)
+              KXInput(title: "Интервал доставки", text: $window)
+              if let customer, customer.tripAddressKey != AddressMark.canonical(address) {
+                Toggle("Перенести мои личные метки", isOn: $moveMarks)
+              } else if customer != nil {
+                Button("Метки и точки адреса") { tagging = true }
+              }
 
               if !availableRoutes.isEmpty {
                 HStack {
@@ -211,7 +236,7 @@ struct CustomerEditorSheet: View {
                   Picker("Трасса", selection: $selectedRouteID) {
                     Text("Без трассы").tag(Optional<UUID>.none)
                     ForEach(availableRoutes) { route in
-                      Text("#\(route.sequence) · \(route.type.rawValue)")
+                      Text(KXFormat.shortDate(route.date) + " · №\(route.sequence) · \(route.type.rawValue)")
                         .tag(Optional(route.id))
                     }
                   }
@@ -226,11 +251,12 @@ struct CustomerEditorSheet: View {
             icon: "checkmark",
             disabled: saving
           ) {
-            Task { await save() }
+            if (customer?.routeID != nil || selectedRouteID != nil) && !developerAccess.isUnlocked { unlock = true }
+            else { Task { await save() } }
           }
           if customer != nil {
             KXSecondaryButton(title: "Удалить клиента", icon: "trash", destructive: true) {
-              confirmDelete = true
+              if developerAccess.isUnlocked { confirmDelete = true } else { unlock = true }
             }
           }
           KXSecondaryButton(title: "Отмена") { dismiss() }
@@ -242,7 +268,11 @@ struct CustomerEditorSheet: View {
       .kxPageBackground()
       .navigationBarHidden(true)
       .toolbar { KeyboardDoneToolbar() }
+      .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
+      .sheet(isPresented: $tagging) { TripAddressEditor(address: address, position: customer?.tripCoordinate) }
       .onAppear {
+        guard !initialized else { return }
+        initialized = true
         firstName = customer?.firstName ?? ""
         lastName = customer?.lastName ?? ""
         address = customer?.address ?? ""
@@ -250,24 +280,34 @@ struct CustomerEditorSheet: View {
         tips = customer.map { String(Double($0.tipValue) / 100) } ?? ""
         selectedRouteID = customer?.routeID ?? preferredRouteID
         addressVerified = customer?.addressVerified ?? false
+        verifiedText = addressVerified ? address : ""
+        cargo = customer?.cargo ?? ""
+        floor = customer?.deliveryFloor ?? ""
+        window = customer?.deliveryWindow ?? ""
       }
       .task(id: address) {
-        guard !addressVerified, address.count >= 3 else { return }
+        if address != verifiedText { addressVerified = false; selectedMagicKey = nil }
+        suggestions = []
+        searching = false
+        guard !addressVerified, address.count >= 3, address != customer?.address else { return }
         try? await Task.sleep(for: .milliseconds(350))
         guard !Task.isCancelled else { return }
         searching = true
-        suggestions = (try? await RuianAddressService.shared.suggest(address)) ?? []
+        let items = (try? await RuianAddressService.shared.suggest(address)) ?? []
+        guard !Task.isCancelled else { return }
+        suggestions = items
         searching = false
       }
       .alert("Удалить клиента?", isPresented: $confirmDelete) {
         Button("Удалить", role: .destructive) {
-          guard let customer else { return }
-          customer.deletedAt = Date.now
-          audit(
-            context, action: "delete", entityType: "customer", entityID: customer.id.uuidString,
-            details: customer.displayName)
-          try? context.save()
-          dismiss()
+          guard let customer, developerAccess.isUnlocked, !saving else { return }
+          do {
+            try DataIntegrityService.changeOrder(customer, routes: routes, restore: false)
+            audit(context, action: "delete", entityType: "customer", entityID: customer.id.uuidString,
+                  details: "Заказ перенесён в корзину")
+            try context.save()
+            dismiss()
+          } catch { context.rollback(); errorMessage = error.localizedDescription }
         }
         Button("Отмена", role: .cancel) {}
       }
@@ -287,13 +327,14 @@ struct CustomerEditorSheet: View {
       return
     }
 
+    guard !saving else { return }
     saving = true
     defer { saving = false }
 
     var storedAddress = enteredAddress
-    var storedAddressVerified = false
+    var storedAddressVerified = addressVerified
     do {
-      if let result = try await RuianAddressService.shared.validate(
+      if selectedMagicKey != nil, let result = try await RuianAddressService.shared.validate(
         enteredAddress, magicKey: selectedMagicKey)
       {
         storedAddress = result
@@ -303,10 +344,30 @@ struct CustomerEditorSheet: View {
       // A temporary RÚIAN/network failure must never block adding a client.
     }
 
-    let tipHellers = Int64((Double(tips.replacingOccurrences(of: ",", with: ".")) ?? 0) * 100)
+    guard customer?.deletedAt == nil, customer?.cancelled != true, address.trimmingCharacters(in: .whitespacesAndNewlines) == enteredAddress else {
+      errorMessage = "Запись изменилась. Проверь данные."; return
+    }
+    let amount = tips.isEmpty ? 0 : Double(tips.replacingOccurrences(of: ",", with: ".")) ?? -1
+    guard (0...999_999.99).contains(amount) else { errorMessage = "Проверь сумму чаевых."; return }
+    let tipHellers = Int64((amount * 100).rounded())
     let route = availableRoutes.first { $0.id == selectedRouteID }
-
+    if (customer?.routeID != nil || selectedRouteID != nil) && !developerAccess.isUnlocked { unlock = true; return }
+    if selectedRouteID != nil && route == nil { errorMessage = "Выбранная трасса больше недоступна."; return }
+    let previous = customer?.routeID
+    if let previous, !availableRoutes.contains(where: { $0.id == previous }) { errorMessage = "Исходная трасса больше недоступна."; return }
+    if let customer, moveMarks {
+      do { try AddressMark.transfer(from: customer.address, to: storedAddress, context: context) }
+      catch { context.rollback(); errorMessage = error.localizedDescription; return }
+    }
+    if previous != route?.id {
+      if let from = availableRoutes.first(where: { $0.id == previous }) {
+        from.factualOrders = max(0, from.factualOrders - 1)
+      }
+      if let route { route.factualOrders += 1 }
+    }
     if let customer {
+      if customer.address != storedAddress { customer.latitude = nil; customer.longitude = nil; customer.geocodedAddress = nil }
+      customer.cargo = cargo; customer.deliveryWindow = window; customer.deliveryFloor = floor
       customer.firstName = first
       customer.lastName = lastName.trimmingCharacters(in: .whitespacesAndNewlines)
       customer.address = storedAddress
@@ -341,6 +402,7 @@ struct CustomerEditorSheet: View {
         tipsHellers: tipHellers,
         source: .manual
       )
+      newCustomer.cargo = cargo; newCustomer.deliveryWindow = window; newCustomer.deliveryFloor = floor
       context.insert(newCustomer)
       audit(
         context, action: "create", entityType: "customer", entityID: newCustomer.id.uuidString,
@@ -351,6 +413,7 @@ struct CustomerEditorSheet: View {
       try context.save()
       dismiss()
     } catch {
+      context.rollback()
       errorMessage = "Не удалось сохранить клиента: \(error.localizedDescription)"
     }
   }
@@ -446,6 +509,10 @@ struct ShiftDetailSheet: View {
 
   let shift: Shift
 
+  @State private var unlock = false
+  @State private var initialized = false
+  @State private var begin: Date = .now
+  @State private var finish: Date = .now
   @State private var date = Date.now
   @State private var warehouse: Warehouse = .liboc
   @State private var plannedRings = 4
@@ -471,7 +538,11 @@ struct ShiftDetailSheet: View {
           KXCard {
             VStack(spacing: 14) {
               DatePicker("Дата", selection: $date, displayedComponents: .date)
-                .disabled(!mayEdit)
+                .disabled(!mayEdit || shift.status == .active)
+              if developerAccess.isUnlocked, shift.endedAt != nil {
+                DatePicker("Начало", selection: $begin, displayedComponents: [.date, .hourAndMinute])
+                DatePicker("Окончание", selection: $finish, displayedComponents: [.date, .hourAndMinute])
+              }
               HStack {
                 Text("Склад")
                 Spacer()
@@ -484,10 +555,10 @@ struct ShiftDetailSheet: View {
                 .disabled(!mayEdit)
               KXInput(title: "Комментарий", text: $note, disabled: !mayEdit)
               LabeledContent("Статус", value: shift.status.displayName)
-              if let start = shift.startedAt {
+              if let start = shift.startedAt, !developerAccess.isUnlocked || shift.endedAt == nil {
                 LabeledContent("Начало", value: KXFormat.time(start))
               }
-              if let end = shift.endedAt {
+              if let end = shift.endedAt, !developerAccess.isUnlocked {
                 LabeledContent("Окончание", value: KXFormat.time(end))
               }
               if !shift.closeReason.isEmpty {
@@ -520,23 +591,11 @@ struct ShiftDetailSheet: View {
             }
           }
 
-          if mayEdit {
-            KXErrorText(text: errorMessage)
-            KXPrimaryButton(title: "Сохранить смену", icon: "checkmark") { save() }
-          } else {
-            KXCard {
-              Label(
-                "Завершённую смену можно изменять после разблокировки Расширенный режим.",
-                systemImage: "lock.fill"
-              )
-              .foregroundStyle(.secondary)
-            }
-          }
-
-          if developerAccess.isUnlocked || shift.status != .complete {
-            KXSecondaryButton(title: "Удалить смену", icon: "trash", destructive: true) {
-              confirmDelete = true
-            }
+          KXErrorText(text: errorMessage)
+          if mayEdit { KXPrimaryButton(title: "Сохранить смену", icon: "checkmark") { save() } }
+          else { KXPrimaryButton(title: "Разблокировать правки", icon: "lock.open") { unlock = true } }
+          KXSecondaryButton(title: "Удалить смену", icon: "trash", destructive: true) {
+            if developerAccess.isUnlocked { confirmDelete = true } else { unlock = true }
           }
         }
         .padding(18)
@@ -550,7 +609,12 @@ struct ShiftDetailSheet: View {
           Button("Закрыть") { dismiss() }
         }
       }
+      .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
       .onAppear {
+        guard !initialized else { return }
+        initialized = true
+        begin = shift.startedAt ?? shift.date
+        finish = shift.endedAt ?? .now
         date = shift.date
         warehouse = shift.warehouse
         plannedRings = shift.plannedRings
@@ -561,6 +625,10 @@ struct ShiftDetailSheet: View {
       }
       .alert("Удалить смену?", isPresented: $confirmDelete) {
         Button("Удалить", role: .destructive) {
+          guard developerAccess.isUnlocked else { unlock = true; return }
+          if allRoutes.contains(where: { $0.shiftID == shift.id && $0.deletedAt == nil && !$0.confirmed }) {
+            errorMessage = "Сначала заверши открытую трассу или убери её в корзину."; return
+          }
           let deletionDate = Date.now
           DataIntegrityService.softDeleteShift(
             shift,
@@ -571,8 +639,8 @@ struct ShiftDetailSheet: View {
           audit(
             context, action: "delete", entityType: "shift", entityID: shift.id.uuidString,
             details: "\(KXFormat.date(shift.date)); вместе с трассами и клиентами")
-          try? context.save()
-          dismiss()
+          do { try context.save(); dismiss() }
+          catch { context.rollback(); errorMessage = error.localizedDescription }
         }
         Button("Отмена", role: .cancel) {}
       }
@@ -580,6 +648,21 @@ struct ShiftDetailSheet: View {
   }
 
   private func save() {
+    guard mayEdit, shift.deletedAt == nil else { return }
+    if developerAccess.isUnlocked, shift.endedAt != nil {
+      let earliest = routes.compactMap { $0.queuedAt ?? $0.startedAt }.min()
+      let latest = routes.compactMap { $0.returnedAt ?? $0.startedAt }.max()
+      guard begin <= finish, finish <= .now, begin <= (earliest ?? finish), finish >= (latest ?? begin) else {
+        errorMessage = "Проверь время смены и границы трасс."; return
+      }
+      shift.startedAt = begin; shift.endedAt = finish
+    }
+    if !shift.date.sameDay(as: date) {
+      let linked = allRoutes.filter { $0.shiftID == shift.id }
+      let ids = Set(linked.map(\.id))
+      for item in linked { item.date = date.startOfDay }
+      for row in customers where row.routeID.map(ids.contains) == true { row.date = date.startOfDay }
+    }
     shift.date = date.startOfDay
     shift.warehouse = warehouse
     shift.plannedRings = plannedRings
@@ -591,6 +674,7 @@ struct ShiftDetailSheet: View {
       try context.save()
       dismiss()
     } catch {
+      context.rollback()
       errorMessage = "Не удалось сохранить смену: \(error.localizedDescription)"
     }
   }

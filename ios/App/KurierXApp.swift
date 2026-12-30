@@ -718,7 +718,7 @@ enum EarningsCalculator {
     let rate = highRate ? rates.weekend : rates.weekday
     let tips =
       customers
-      .filter { $0.deletedAt == nil && $0.routeID == route.id }
+      .filter { !$0.cancelled && $0.deletedAt == nil && $0.routeID == route.id }
       .reduce(Int64(0)) { $0 + $1.tipValue }
     return RouteMoney(
       base: Int64(max(0, route.factualOrders)) * rate,
@@ -747,49 +747,48 @@ func audit(
 
 @MainActor
 enum DataIntegrityService {
-  static func softDeleteRoute(
-    _ route: Route,
-    customers: [Customer],
-    at deletionDate: Date = Date.now
-  ) {
-    if route.deletedAt == nil { route.deletedAt = deletionDate }
-    for customer in customers where customer.routeID == route.id && customer.deletedAt == nil {
-      customer.deletedAt = deletionDate
+  static func softDeleteRoute(_ route: Route, customers: [Customer], at deletionDate: Date = .now) {
+    guard route.deletedAt == nil else { return }
+    route.deletedAt = deletionDate
+    for row in customers where row.routeID == route.id && row.deletedAt == nil && !row.cancelled {
+      row.deletedAt = deletionDate
     }
   }
 
-  static func softDeleteShift(
-    _ shift: Shift,
-    routes: [Route],
-    customers: [Customer],
-    at deletionDate: Date = Date.now
-  ) {
-    if shift.deletedAt == nil { shift.deletedAt = deletionDate }
-    let linkedRoutes = routes.filter { $0.shiftID == shift.id }
-    let linkedRouteIDs = Set(linkedRoutes.map(\.id))
-
-    for route in linkedRoutes where route.deletedAt == nil {
-      route.deletedAt = deletionDate
-    }
-    for customer in customers
-    where customer.routeID.map(linkedRouteIDs.contains) == true && customer.deletedAt == nil
-    {
-      customer.deletedAt = deletionDate
+  static func softDeleteShift(_ shift: Shift, routes: [Route], customers: [Customer], at deletionDate: Date = .now) {
+    guard shift.deletedAt == nil else { return }
+    shift.deletedAt = deletionDate
+    for route in routes where route.shiftID == shift.id && route.deletedAt == nil {
+      softDeleteRoute(route, customers: customers, at: deletionDate)
     }
   }
 
-  static func restoreShift(
-    _ shift: Shift,
-    routes: [Route],
-    customers: [Customer]
-  ) {
-    let linkedRoutes = routes.filter { $0.shiftID == shift.id }
-    let linkedRouteIDs = Set(linkedRoutes.map(\.id))
+  static func restoreRoute(_ route: Route, customers: [Customer]) {
+    guard let stamp = route.deletedAt else { return }
+    route.deletedAt = nil
+    // Restore only the records removed together. Keep earlier manual deletions and cancellations intact.
+    for row in customers where row.routeID == route.id && row.deletedAt == stamp && !row.cancelled {
+      row.deletedAt = nil
+    }
+  }
+
+  static func restoreShift(_ shift: Shift, routes: [Route], customers: [Customer]) {
+    guard let stamp = shift.deletedAt else { return }
     shift.deletedAt = nil
-    for route in linkedRoutes { route.deletedAt = nil }
-    for customer in customers where customer.routeID.map(linkedRouteIDs.contains) == true {
-      customer.deletedAt = nil
+    for route in routes where route.shiftID == shift.id && route.deletedAt == stamp {
+      restoreRoute(route, customers: customers)
     }
+  }
+
+  static func changeOrder(_ row: Customer, routes: [Route], restore: Bool) throws {
+    guard !row.cancelled, restore == (row.deletedAt != nil) else { throw TripIssue("Состояние заказа изменилось.") }
+    if let id = row.routeID {
+      guard let route = routes.first(where: { $0.id == id && $0.deletedAt == nil && $0.confirmed }) else {
+        throw TripIssue("Сначала восстанови трассу и смену.")
+      }
+      route.factualOrders = max(0, route.factualOrders + (restore ? 1 : -1))
+    }
+    row.deletedAt = restore ? nil : Date.now
   }
 
   static func repairSoftDeleteCascades(in context: ModelContext) {

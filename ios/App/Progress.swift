@@ -24,7 +24,7 @@ private struct KXProgress {
         let scope = AddressMark.scope
         let tags = Dictionary(grouping:marks.filter { $0.key.hasPrefix(scope) },by:{AddressMark.canonical($0.address)})
         for c in customers where c.deletedAt == nil && !c.cancelled && c.routeID.map(ids.contains) == true {
-            scores["BAGS",default:0] += c.bags
+            scores["BAGS",default:0] += max(0,c.bags)
             if c.tipValue > 0 { scores["TIPPED",default:0] += 1; tips.insert(c.date.startOfDay) }
             let name = AddressMark.canonical(c.address)
             guard !name.isEmpty else { continue }

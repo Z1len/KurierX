@@ -146,6 +146,12 @@ private struct KXHistoryChart: View {
     let metric: KXReportMetric
     var monthly = false
     @State private var selected: Int?
+    init(lanes: [KXReportLane], metric: KXReportMetric, monthly: Bool = false) {
+        self.lanes = lanes
+        self.metric = metric
+        self.monthly = monthly
+    }
+
     private var colors: [Color] {
         let series: [Color] = [.kxGreen, reportMint, .cyan, .purple, .yellow, .pink, .indigo]
         return lanes.indices.map { series[$0 % series.count] }
@@ -197,10 +203,20 @@ struct ReportHeader: View {
     var period: StatisticsView.Period = .month
     var customStart: Date = .now
     var customEnd: Date = .now
-    @Query private var shifts: [Shift]
-    @Query private var allRoutes: [Route]
+    @SwiftData.Query private var shifts: [Shift]
+    @SwiftData.Query private var allRoutes: [Route]
     @State private var metric = KXReportMetric.income
     @State private var compare = true
+
+    init(payout: Int64, routes: [Route], customers: [Customer], period: StatisticsView.Period = .month,
+         customStart: Date = .now, customEnd: Date = .now) {
+        self.payout = payout
+        self.routes = routes
+        self.customers = customers
+        self.period = period
+        self.customStart = customStart
+        self.customEnd = customEnd
+    }
 
     private struct Window {
         let start: Date
@@ -281,7 +297,7 @@ struct ReportHeader: View {
                 action("Куда ушло время", "clock")
             }
             NavigationLink { PortalImportView() } label: { action("Сверка с порталом", "checkmark.seal") }
-            PortalComparisonCard()
+            PortalComparisonCard(from: window.start, through: window.end)
         }
     }
 
@@ -300,10 +316,11 @@ private enum ArchivePair: String, CaseIterable, Identifiable {
 }
 
 struct MonthlyArchiveView: View {
-    @Query private var shifts: [Shift]
-    @Query private var routes: [Route]
-    @Query private var customers: [Customer]
-    @Query private var marks: [AddressMark]
+    @SwiftData.Query private var shifts: [Shift]
+    @SwiftData.Query private var routes: [Route]
+    @SwiftData.Query private var customers: [Customer]
+    @SwiftData.Query private var marks: [AddressMark]
+    @SwiftData.Query private var preferences: [AppPreference]
     @State private var focus: Date?
     @State private var other: Date?
     @State private var pair = ArchivePair.pair
@@ -383,6 +400,20 @@ struct MonthlyArchiveView: View {
         }
     }
 
+    private func honors(_ data: KXReportData, month: Date, count: Int64) -> some View {
+        let level = max(1, min(22, Int(count / 50)))
+        let baseline = Int64(preferences.first(where: { $0.key == "ordersBaseline" })?.value ?? "") ?? 0
+        let earlier = data.days.filter { $0.date < month }.reduce(max(0, min(baseline, 999_999_999))) { $0 + $1.deliveries }
+        let awards = KXCatalog.ranks.filter { Int64($0.0) > earlier && Int64($0.0) <= earlier + count }.map { $0.1 }
+        return KXCard {
+            VStack(alignment: .leading, spacing: 9) {
+                LabeledContent("Горилла месяца", value: "\(level) / 22").font(.headline)
+                Text(KXCatalog.forms[level - 1].0).font(.subheadline)
+                Text(awards.isEmpty ? "Новых званий нет" : awards.joined(separator: " · ")).font(.footnote).foregroundStyle(reportMint)
+            }
+        }
+    }
+
     private func details(_ data: KXReportData, month: Date) -> some View {
         let trips = data.routes.filter { $0.date.monthKey == month.monthKey }
         let orders = trips.flatMap { data.orders[$0.id] ?? [] }
@@ -418,7 +449,6 @@ struct MonthlyArchiveView: View {
                     LabeledContent("Без числа ташек", value: String(orders.filter { $0.bags < 0 }.count))
                     LabeledContent("Без лифта", value: String(stairs))
                     LabeledContent("Частый район", value: mainArea ?? "—")
-                    LabeledContent("Горилла месяца", value: "\(max(1, min(22, count / 50))) / 22")
                 }
             }
             KXCard {
@@ -437,6 +467,7 @@ struct MonthlyArchiveView: View {
                     if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.orange) }
                 }
             }
+            honors(data, month: month, count: count)
             Text("Дни месяца").font(.headline)
             ForEach(days.reversed()) { day in
                 NavigationLink { PhaseArchiveView(initial: day.date) } label: {
@@ -512,9 +543,9 @@ private struct KXPhase: Identifiable {
 }
 
 private struct PhaseArchiveView: View {
-    @Query private var shifts: [Shift]
-    @Query private var routes: [Route]
-    @Query private var customers: [Customer]
+    @SwiftData.Query private var shifts: [Shift]
+    @SwiftData.Query private var routes: [Route]
+    @SwiftData.Query private var customers: [Customer]
     @State private var date: Date
     @State private var edit: Route?
     @State private var details: Route?
@@ -596,8 +627,8 @@ struct RoutePhaseEditor: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var access: DeveloperAccess
-    @Query private var shifts: [Shift]
-    @Query private var routes: [Route]
+    @SwiftData.Query private var shifts: [Shift]
+    @SwiftData.Query private var routes: [Route]
     let route: Route
     @State private var marks: [Date?]
     @State private var problem = ""
@@ -740,13 +771,16 @@ private struct KXDistrict: Identifiable {
         return "Зона \(KXFormat.number(coarse.lat, digits: 2)) · \(KXFormat.number(coarse.lon, digits: 2))"
     }
 
-    static func personal(days: Int, report: KXReportData, marks: [AddressMark]) -> [KXDistrict] {
+    static func personal(days: Int, report: KXReportData, marks: [AddressMark], preferences: [AppPreference]) -> [KXDistrict] {
         let start = Date.now.startOfDay.adding(days: 1 - days)
         var areas: [String: KXDistrict] = [:]
+        let durations = Dictionary(preferences.map { ($0.key, $0.value) }, uniquingKeysWith: { first, _ in first })
+        var dwell: [String: [Double]] = [:]
         let tags = Dictionary(marks.map { ($0.key, $0.flags) }, uniquingKeysWith: { first, _ in first })
         for trip in report.routes where trip.date >= start && trip.date <= .now {
             let customers = report.orders[trip.id] ?? []
             var zones = Set<String?>()
+            var visited = Set<String>()
             for item in customers {
                 let name = label(item)
                 zones.insert(name)
@@ -756,7 +790,12 @@ private struct KXDistrict: Identifiable {
                 area.orders += 1
                 area.tips += item.tipValue
                 if item.tipValue > 0 { area.tipped += 1 }
-                let flags = tags[AddressMark.keyFor(item.address)] ?? []
+                let key = AddressMark.keyFor(item.address)
+                if let value = durations["kxVisit." + item.id.uuidString], let elapsed = Double(value),
+                   elapsed > 0, elapsed <= 86400, visited.insert(key).inserted {
+                    dwell[name, default: []].append(elapsed)
+                }
+                let flags = tags[key] ?? []
                 if !flags.isDisjoint(with: [.lift, .noLift, .parking]) {
                     area.marked += 1
                     if flags.contains(.noLift) || flags.contains(.parking) { area.difficult += 1 }
@@ -770,6 +809,11 @@ private struct KXDistrict: Identifiable {
             guard timestamps == timestamps.sorted() else { continue }
             areas[name]?.gross += EarningsCalculator.route(trip, customers: customers).gross
             areas[name]?.seconds += returned.timeIntervalSince(began)
+        }
+        for (name, times) in dwell {
+            let sorted = times.sorted()
+            let median = (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
+            areas[name]?.median = max(1, Int((median / 60).rounded()))
         }
         return areas.values.sorted { $0.orders > $1.orders }
     }
@@ -820,10 +864,11 @@ private struct KXDistrict: Identifiable {
 }
 
 private struct DistrictArchiveView: View {
-    @Query private var routes: [Route]
-    @Query private var customers: [Customer]
-    @Query private var shifts: [Shift]
-    @Query private var marks: [AddressMark]
+    @SwiftData.Query private var routes: [Route]
+    @SwiftData.Query private var customers: [Customer]
+    @SwiftData.Query private var shifts: [Shift]
+    @SwiftData.Query private var marks: [AddressMark]
+    @SwiftData.Query private var preferences: [AppPreference]
     @AppStorage("kxRouteMaps") private var maps = true
     @AppStorage("kxDefaultWarehouse") private var depot = Warehouse.liboc.rawValue
     @State private var days = 30
@@ -850,7 +895,7 @@ private struct DistrictArchiveView: View {
         if shared { areas = aggregated }
         else {
             let report = KXReportData(shifts: shifts, trips: routes, customers: customers)
-            areas = KXDistrict.personal(days: days, report: report, marks: marks)
+            areas = KXDistrict.personal(days: days, report: report, marks: marks, preferences: preferences)
         }
         return areas.filter { country || ($0.center?.meters(anchor) ?? 0) < 40_000 }
     }
@@ -943,7 +988,7 @@ private struct DistrictArchiveView: View {
                 case .tips: LabeledContent("С чаевыми", value: "\(100 * area.tipped / max(1, area.orders))%")
                 case .difficulty: LabeledContent("С метками", value: "\(100 * area.marked / max(1, area.orders))%")
                 case .visit:
-                    Text(area.median == nil ? "Нет надёжных отметок прибытия и отъезда." : "Медиана времени у дома по общей сводке.")
+                    Text(area.median == nil ? "Нет надёжных отметок прибытия и отъезда." : "Медиана времени у дома. Несколько заказов за визит считаются один раз.")
                         .font(.footnote).foregroundStyle(.secondary)
                 case .hourly:
                     Text("Только трассы в одном районе с полным временем от очереди до возврата.")

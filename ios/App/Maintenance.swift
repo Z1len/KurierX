@@ -47,7 +47,6 @@ struct AuditLogView: View {
 struct TrashView: View {
   @Environment(\.modelContext) private var context
   @EnvironmentObject private var developerAccess: DeveloperAccess
-
   @Query private var shifts: [Shift]
   @Query private var routes: [Route]
   @Query private var customers: [Customer]
@@ -55,110 +54,115 @@ struct TrashView: View {
   @Query private var expenses: [FuelEntry]
   @Query private var advances: [AdvanceEntry]
   @Query private var goals: [Goal]
+  @Query private var salary: [SalaryPayment]
+  @Query private var plans: [CalendarPlan]
+  @State private var problem = ""
+  @State private var unlock = false
+
+  private var removedOrders: [Customer] {
+    let ids = Set(routes.filter { $0.confirmed && $0.deletedAt == nil }.map(\.id))
+    return customers.filter { $0.deletedAt != nil && !$0.cancelled && ($0.routeID.map(ids.contains) ?? true) }
+  }
+  private var removedRoutes: [Route] {
+    let ids = Set(shifts.filter { $0.deletedAt == nil }.map(\.id))
+    return routes.filter { $0.deletedAt != nil && ids.contains($0.shiftID) }
+  }
 
   var body: some View {
     ScrollView {
-      VStack(spacing: 12) {
-        KXHeader(title: "Корзина", subtitle: "Удалённые объекты не участвуют в расчётах")
-        trashSection(title: "Трассы", count: routes.filter { $0.deletedAt != nil }.count) {
-          ForEach(routes.filter { $0.deletedAt != nil }) { route in
-            restoreRow("Трасса #\(route.sequence) · \(route.type.rawValue)") {
-              route.deletedAt = nil
-              try? context.save()
-            }
-          }
+      LazyVStack(alignment: .leading, spacing: 12) {
+        Text("Удалённые записи не участвуют в расчётах. Восстановление смены вернёт и удалённые вместе с ней трассы.").font(.footnote).foregroundStyle(.secondary)
+        if !problem.isEmpty { KXErrorText(text: problem) }
+        if !developerAccess.isUnlocked { Button("Включить расширенный режим") { unlock = true } }
+        routesAndOrders
+        money
+        trash("Цели", goals.filter { $0.deletedAt != nil }) { item in
+          restore(item.month, item.id) { item.deletedAt = nil }
         }
-        trashSection(title: "Клиенты", count: customers.filter { $0.deletedAt != nil }.count) {
-          ForEach(customers.filter { $0.deletedAt != nil }) { customer in
-            restoreRow(customer.displayName) {
-              customer.deletedAt = nil
-              try? context.save()
-            }
-          }
+        trash("Календарь", plans.filter { $0.deletedAt != nil }) { item in
+          restore(KXFormat.shortDate(item.date), item.id) { item.deletedAt = nil }
         }
-        trashSection(title: "Смены", count: shifts.filter { $0.deletedAt != nil }.count) {
-          ForEach(shifts.filter { $0.deletedAt != nil }) { shift in
-            restoreRow(KXFormat.date(shift.date)) {
-              DataIntegrityService.restoreShift(
-                shift,
-                routes: routes,
-                customers: customers
-              )
-              try? context.save()
-            }
-          }
-        }
-        trashSection(title: "Финансы", count: finances.filter { $0.deletedAt != nil }.count) {
-          ForEach(finances.filter { $0.deletedAt != nil }) { entry in
-            restoreRow("\(entry.kind.rawValue) · \(KXFormat.money(entry.amountHellers))") {
-              entry.deletedAt = nil
-              try? context.save()
-            }
-          }
-        }
-        trashSection(title: "Авторасходы", count: expenses.filter { $0.deletedAt != nil }.count) {
-          ForEach(expenses.filter { $0.deletedAt != nil }) { entry in
-            restoreRow("\(entry.kind.rawValue) · \(KXFormat.money(entry.amountHellers))") {
-              entry.deletedAt = nil
-              try? context.save()
-            }
-          }
-        }
-        trashSection(title: "Авансы", count: advances.filter { $0.deletedAt != nil }.count) {
-          ForEach(advances.filter { $0.deletedAt != nil }) { entry in
-            restoreRow(KXFormat.money(entry.amountHellers)) {
-              entry.deletedAt = nil
-              try? context.save()
-            }
-          }
-        }
-        trashSection(title: "Цели", count: goals.filter { $0.deletedAt != nil }.count) {
-          ForEach(goals.filter { $0.deletedAt != nil }) { goal in
-            restoreRow("\(goal.month) · \(goal.targetOrders) заказов") {
-              goal.deletedAt = nil
-              try? context.save()
-            }
-          }
-        }
-        if developerAccess.isUnlocked {
-          KXCard {
-            Text("Окончательное удаление рекомендуется выполнять только после резервной копии.")
-              .font(.caption)
-              .foregroundStyle(.orange)
-          }
-        }
-      }
-      .padding(18)
+      }.padding(16)
     }
     .navigationTitle("Корзина")
     .navigationBarTitleDisplayMode(.inline)
     .kxPageBackground()
+    .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
   }
-
-  private func trashSection<Content: View>(
-    title: String,
-    count: Int,
-    @ViewBuilder content: () -> Content
-  ) -> some View {
-    Group {
-      if count > 0 {
-        VStack(alignment: .leading, spacing: 8) {
-          Text("\(title) · \(count)").font(.title3.bold())
-          content()
+  @ViewBuilder private var routesAndOrders: some View {
+    trash("Смены", shifts.filter { $0.deletedAt != nil }) { shift in
+      restore(KXFormat.date(shift.date), shift.id) {
+        if shift.status == .active && shifts.contains(where: { $0.deletedAt == nil && $0.status == .active }) {
+          throw TripIssue("Сначала закрой текущую смену.")
         }
+        DataIntegrityService.restoreShift(shift, routes: routes, customers: customers)
+      }
+    }
+    trash("Трассы", removedRoutes) { route in
+      restore((route.confirmed ? "Трасса" : "Черновик") + " №\(route.sequence) · " + KXFormat.shortDate(route.date), route.id) {
+        if !route.confirmed {
+          guard shifts.contains(where: { $0.id == route.shiftID && $0.status == .active && $0.deletedAt == nil }),
+            !routes.contains(where: { $0.shiftID == route.shiftID && !$0.confirmed && $0.deletedAt == nil }) else {
+            throw TripIssue("Черновик можно вернуть только в активную смену без открытой трассы.")
+          }
+        }
+        DataIntegrityService.restoreRoute(route, customers: customers)
+      }
+    }
+    trash("Клиенты", removedOrders) { customer in
+      restore(customer.displayName + " · " + customer.address, customer.id) {
+        try DataIntegrityService.changeOrder(customer, routes: routes, restore: true)
       }
     }
   }
-
-  private func restoreRow(_ title: String, action: @escaping () -> Void) -> some View {
+  @ViewBuilder private var money: some View {
+    trash("Финансы", finances.filter { $0.deletedAt != nil }) { item in
+      restore(item.kind.rawValue + " · " + KXFormat.money(item.amountHellers), item.id) { item.deletedAt = nil }
+    }
+    trash("Авторасходы", expenses.filter { $0.deletedAt != nil }) { item in
+      restore(item.kind.rawValue + " · " + KXFormat.money(item.amountHellers), item.id) { item.deletedAt = nil }
+    }
+    trash("Авансы", advances.filter { $0.deletedAt != nil }) { item in
+      restore(KXFormat.money(item.amountHellers), item.id) { item.deletedAt = nil }
+    }
+    trash("Зарплата", salary.filter { $0.deletedAt != nil }) { item in
+      restore(KXFormat.money(item.amountHellers), item.id) { item.deletedAt = nil }
+    }
+  }
+  @ViewBuilder private func trash<T: Identifiable, Content: View>(_ title: String, _ rows: [T], @ViewBuilder content: @escaping (T) -> Content) -> some View {
+    if !rows.isEmpty {
+      Text("\(title) · \(rows.count)").font(.headline)
+      ForEach(rows, content: content)
+    }
+  }
+  private func restore(_ title: String, _ id: UUID, action: @escaping () throws -> Void) -> some View {
     KXCard {
       HStack {
-        Text(title)
+        Text(title).font(.subheadline)
         Spacer()
-        Button("Восстановить", action: action)
-          .foregroundStyle(Color.kxGreen)
+        Button("Восстановить") {
+          guard developerAccess.isUnlocked else { unlock = true; return }
+          do {
+            try action()
+            audit(context, action: "restore", entityType: "Trash", entityID: id.uuidString, details: "Запись восстановлена")
+            try context.save()
+            problem = ""
+          } catch { context.rollback(); problem = error.localizedDescription }
+        }.font(.subheadline)
       }
     }
+  }
+}
+
+struct InlineDeveloperAccess: View {
+  @Environment(\.dismiss) private var dismiss
+  @EnvironmentObject private var access: DeveloperAccess
+  var body: some View {
+    NavigationStack {
+      DeveloperModeView()
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } } }
+        .onChange(of: access.isUnlocked) { _, unlocked in if unlocked { dismiss() } }
+    }.presentationDetents([.medium, .large])
   }
 }
 

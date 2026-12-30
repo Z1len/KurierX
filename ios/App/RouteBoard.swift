@@ -199,8 +199,8 @@ struct LiveTripView: View {
         Button("Я уже на складе") { returned() }
         Button("Продолжить путь", role: .cancel) { leftDepot = false }
       } message: { Text("Отметить возвращение и перейти к сверке?") }
-      .alert("Удалить незакрытую трассу?", isPresented: $discard) {
-        Button("Удалить", role: .destructive) { removeDraft() }
+      .alert("Перенести незакрытую трассу в корзину?", isPresented: $discard) {
+        Button("В корзину", role: .destructive) { removeDraft() }
         Button("Назад", role: .cancel) {}
       } message: { Text("Её заказы не попадут в расчёт. Предыдущие трассы сохранятся.") }
       .alert("Закрыть трассу?", isPresented: $finish) {
@@ -629,8 +629,7 @@ struct LiveTripView: View {
     do {
       audit(context, action: "TRIP_DISCARD", entityType: "Route", entityID: route.id.uuidString,
             details: "Черновик №\(route.sequence) удалён без начислений.")
-      for row in related { context.delete(row) }
-      context.delete(route)
+      DataIntegrityService.softDeleteRoute(route, customers: related)
       try context.save()
       committed = true; gps.stop(); dismiss()
     } catch { context.rollback(); issue = error.localizedDescription }

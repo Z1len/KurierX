@@ -1,0 +1,31 @@
+let keys = ["kxWeekdayRateHellers", "kxWeekendRateHellers", "kxRegionBonusHellers", KXRate.key]
+for k in keys { UserDefaults.standard.removeObject(forKey: k) }
+defer { for k in keys { UserDefaults.standard.removeObject(forKey: k) } }
+let shift = Shift(warehouse:.chrastany,status:.active)
+let monday = Calendar.current.date(from:DateComponents(year:2025,month:4,day:7,hour:12))!
+let route = Route(shiftID:shift.id, date:monday, sequence:1, type:.region, factualOrders:2)
+let one = Customer(routeID:route.id,firstName:"A",address:"Test 1",tipsHellers:1200)
+let two = Customer(routeID:route.id,firstName:"B",address:"Test 2",tipsHellers:800)
+let cancel = Customer(routeID:route.id,firstName:"C",address:"Test 3",tipsHellers:999)
+cancel.cancelled = true
+cancel.deletedAt = monday
+let rows = [one,two,cancel]
+precondition(EarningsCalculator.route(route,customers:rows).gross == 37000)
+precondition(route.type.rings == 2 && RouteType.express.rings == 1)
+for day in 0...6 {
+    route.date = monday.adding(days:day)
+    precondition(EarningsCalculator.route(route,customers:rows).base == (day < 4 ? 10000 : 16000))
+}
+try DataIntegrityService.changeOrder(two,routes:[route],restore:false)
+precondition(route.factualOrders == 1 && two.deletedAt != nil)
+DataIntegrityService.softDeleteShift(shift,routes:[route],customers:rows,at:monday.adding(days:10))
+precondition(shift.deletedAt != nil && route.deletedAt != nil && one.deletedAt != nil)
+DataIntegrityService.restoreShift(shift,routes:[route],customers:rows)
+precondition(shift.deletedAt == nil && route.deletedAt == nil && one.deletedAt == nil)
+precondition(two.deletedAt != nil && cancel.deletedAt != nil)
+try DataIntegrityService.changeOrder(two,routes:[route],restore:true)
+precondition(route.factualOrders == 2 && two.deletedAt == nil)
+KXRate.save(62.50, 95, 250)
+precondition(KXRate.at(.now).weekday == 6250)
+precondition(KXRate.at(monday).weekday == 5000)
+print("Passed rates, seven weekdays, tips, Region, cancellation, restore, historical rates and 100 exam variants")

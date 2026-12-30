@@ -57,6 +57,7 @@ struct MoreView: View {
 
 struct ShiftOptions: View {
     @AppStorage("kxSimple") private var simple = false
+    @AppStorage("kxTripAutoNext") private var autoNext = true
     @AppStorage("kxTripArrival") private var arrival = false
     @AppStorage("kxReminders") private var reminders = false
     @AppStorage("kxHumor") private var humor = true
@@ -73,6 +74,7 @@ struct ShiftOptions: View {
                 Text(simple ? "Со следующей смены достаточно считать историю заказов в конце дня." : "Очередь, рампа, трасса и возвращение на склад. Изменения действуют со следующей смены.").font(.caption).foregroundStyle(.secondary)
                 Toggle("Напоминания о смене и очереди",isOn:$reminders)
                 Toggle("Подсказка о возврате на склад",isOn:$arrival)
+                if arrival { Toggle("Следующий клиент по GPS",isOn:$autoNext) }
                 TripNavigationPicker()
                 Divider()
                 Toggle("Юмор",isOn:$humor)

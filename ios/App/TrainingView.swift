@@ -57,7 +57,7 @@ struct TrainingView: View {
     }
     private var trainerName:String {
         if let p = session.profile { return p.firstName + " " + p.lastName }
-        return UserDefaults.standard.string(forKey:"kxTrainer.\(uid)") ?? ""
+        return KeychainStore.read(service:"cz.courierledger.ios.trainer",account:uid) ?? ""
     }
 }
 
@@ -115,7 +115,7 @@ private struct TrainingEditor:View {
             do {
                 if let original { try await store.change(original,to:deleting ? nil : row,reason:reason) }
                 else { try store.create(row) }
-                if !deleting { UserDefaults.standard.set(row.trainer,forKey:"kxTrainer.\(store.account)") }
+                if !deleting { KeychainStore.save(row.trainer,service:"cz.courierledger.ios.trainer",account:store.account) }
                 dismiss()
             } catch { self.error = error.localizedDescription }
         }
@@ -315,7 +315,7 @@ private struct TrainingExam:View {
     }
     private func question(_ item:TrainingQuestion,_ row:TrainingRecord) -> some View {
         let position = index
-        let answer = Binding<String>(get:{ row.answers[position] },set:{ value in
+        let answer = Binding<String>(get:{ store.rows[id]?.answers[position] ?? row.answers[position] },set:{ value in
             do { try store.answer(id,index:position,text:value) } catch { message = "Nepodařilo se uložit odpověď." }
         })
         return VStack(alignment:.leading,spacing:16) {
