@@ -165,8 +165,40 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
     private val maybePerson=Regex("""[\p{Lu}][\p{L}’'\-]+(?:\s+[\p{Lu}][\p{L}’'\-]+){1,5}""")
     private val unusualAccent=Regex("""[äëïöüÿėèêâô]""",RegexOption.IGNORE_CASE)
 
+    // ML Kit reads a dark display more consistently as dark ink on a light
+    // background. Sample the interior so a dark room alone cannot trigger it.
+    private val lightPaper = Paint().apply {
+        colorFilter = ColorMatrixColorFilter(floatArrayOf(
+            -.8f,-.2f,0f,0f,255f,
+            -.8f,-.2f,0f,0f,255f,
+            -.8f,-.2f,0f,0f,255f,
+            0f,0f,0f,1f,0f
+        ))
+    }
+
+    private fun darkDisplay(bitmap: Bitmap): Boolean {
+        var dark = 0
+        var bright = 0
+        for (row in 1..16) for (column in 1..16) {
+            val pixel = bitmap.getPixel(bitmap.width * column / 17, bitmap.height * row / 17)
+            val intensity = max(Color.red(pixel), max(Color.green(pixel), Color.blue(pixel)))
+            if (intensity < 90) dark++
+            if (intensity > 165) bright++
+        }
+        return dark >= 170 && bright >= 4
+    }
+
     private fun recognize(bitmap:Bitmap,originalFrame:Bitmap=bitmap, sheet:Sheet?=null):OcrText {
-        val result=Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap,0)))
+        val input = if (darkDisplay(bitmap)) {
+            Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888).also {
+                Canvas(it).drawBitmap(bitmap, 0f, 0f, lightPaper)
+            }
+        } else bitmap
+        val result = try {
+            Tasks.await(recognizer.process(InputImage.fromBitmap(input, 0)))
+        } finally {
+            if (input !== bitmap) input.recycle()
+        }
         val lines=ArrayList<OcrLine>()
         val words=ArrayList<OcrLine>()
         for(block in result.textBlocks) for(line in block.lines) {
