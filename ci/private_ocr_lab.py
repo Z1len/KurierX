@@ -101,6 +101,10 @@ def get_input():
             total+=m.size
         assert total<=250*1024*1024
         tar.extractall(inputs,members=members,filter='data')
+    for label in ('list', 'history'):
+        names = {p.name for p in (inputs / label).glob('*.png')}
+        if names != {f'frame_{i:04d}.png' for i in range(5)}:
+            raise ValueError('Ten-frame replay requires five numbered images per video')
     return manifest,inputs
 
 def seal_result(result,manifest):
