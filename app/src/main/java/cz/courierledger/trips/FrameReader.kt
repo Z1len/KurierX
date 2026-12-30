@@ -27,6 +27,9 @@ object FrameReader {
     private val money = Regex("""(?iu)^(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:K\s*[cčeé]|CZK)(?![\p{L}\d])""")
     // Android's navigation buttons can appear as isolated OCR glyphs between
     // the tip label and its value. This relaxed rule is for previews only.
+    // A degraded Kč glyph can look like K& or Kë. Accept it only as a complete
+    // decimal amount beside an explicit tip label on the same line.
+    private val damagedInlineMoney = Regex("""(?iu)^(\d{1,5}[.,]\s*\d{2})\s*K\s*[&ëěăå]$""")
     private val suggestedMoney = Regex("""(?iu)^(?:[|¦IJОO]{1,3}\s+)?(\d{1,5}[.,]\s*\d{2})\s*(?:K\s*[cčeé]|CZK|$)(?![\p{L}\d])""")
     private val postal = Regex("""\s+\d{3}\s?\d{2}$""")
     private val continuation = Regex("""^\d{1,5}[a-zA-Z]?(?:/\d{1,5}[a-zA-Z]?)?\s*,.*""")
@@ -227,7 +230,9 @@ object FrameReader {
                 if (money.containsMatchIn(following) || suggestedMoney.containsMatchIn(following)) continue
             }
             val value = inline.ifEmpty { details.getOrNull(i+1).orEmpty().trim() }
-            val amount = money.find(value) ?: if (!history) suggestedMoney.find(value) else null
+            val amount = money.find(value)
+                ?: damagedInlineMoney.matchEntire(inline)
+                ?: if (!history) suggestedMoney.find(value) else null
             if (amount != null) {
                 // ML Kit may collapse both currency cells into one box.
                 if (price.containsMatchIn(value.substring(amount.range.last + 1))) return null
