@@ -25,6 +25,7 @@ struct SettingsView: View {
   @State private var testAddress = ""
   @State private var testResult = ""
   @State private var errorMessage = ""
+  @State private var rateNotice = ""
 
   var body: some View {
     ScrollView {
@@ -49,6 +50,7 @@ struct SettingsView: View {
             KXInput(title: "Пт–Вс, Kč за заказ", text: $weekendText, keyboard: .decimalPad)
             KXInput(title: "Доплата Region, Kč", text: $regionText, keyboard: .decimalPad)
             KXPrimaryButton(title: "Применить с сегодняшнего дня", icon: "checkmark") { saveRates() }
+            if !rateNotice.isEmpty { Text(rateNotice).font(.footnote).foregroundStyle(Color.kxGreen) }
           }
         }
 
@@ -106,6 +108,7 @@ struct SettingsView: View {
   }
 
   private func saveRates() {
+    rateNotice = ""
     guard let weekday = Double(weekdayText.replacingOccurrences(of: ",", with: ".")), weekday > 0,
       let weekend = Double(weekendText.replacingOccurrences(of: ",", with: ".")), weekend > 0,
       let region = Double(regionText.replacingOccurrences(of: ",", with: ".")), region >= 0
@@ -118,6 +121,7 @@ struct SettingsView: View {
     weekdayRate = Int((weekday * 100).rounded())
     weekendRate = Int((weekend * 100).rounded())
     regionBonus = Int((region * 100).rounded())
+    rateNotice = "Ставки сохранены. Предыдущие дни не меняются."
     errorMessage = ""
   }
 }

@@ -6,7 +6,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: iphone-272-intel
+  group: iphone-272-verify
   cancel-in-progress: true
 jobs:
   syntax:
@@ -33,11 +33,13 @@ jobs:
           find App Shared Broadcast -name '*.swift' -print0 | xargs -0 xcrun swiftc -frontend -parse
           plutil -lint KurierX.xcodeproj/project.pbxproj
       - name: Check Czech exam variants
+        id: exam
         continue-on-error: true
         run: |
           xcrun swiftc App/TrainingQuestions.swift Checks/Training/main.swift -o "$RUNNER_TEMP/exam"
           "$RUNNER_TEMP/exam"
       - name: Check route and backup round trips
+        id: trips
         continue-on-error: true
         run: bash Checks/Trips/run.sh
       - uses: actions/cache@v4
@@ -66,9 +68,15 @@ jobs:
             test -f "$app.app/stations.json"
           done
       - name: Launch on an iPhone simulator
+        timeout-minutes: 9
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
         with:
           name: iphone-shift
           path: ${{ runner.temp }}/shift.png
           retention-days: 2
+      - name: Require domain checks
+        if: always()
+        run: |
+          test "${{ steps.exam.outcome }}" = success
+          test "${{ steps.trips.outcome }}" = success

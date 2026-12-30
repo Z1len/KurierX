@@ -296,7 +296,9 @@ struct CloseShiftSheet: View {
     do {
       try context.save()
       dismiss()
+      KXReaction.finishDay(shift,context:context)
     } catch {
+      context.rollback()
       errorMessage = "Не удалось закрыть смену: \(error.localizedDescription)"
     }
   }

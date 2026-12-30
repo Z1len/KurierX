@@ -81,7 +81,9 @@ struct KXMoment: Codable, Identifiable {
         let clip = KXMoment(id:id,path:path,title:title,time:Date.now)
         clips.insert(clip,at:0)
         if let data = try? JSONEncoder().encode(Array(clips.prefix(100))) { defaults.set(data,forKey:"kxHistory") }
-        if defaults.object(forKey:"kxHumor") as? Bool ?? true { play(clip) }
+        if defaults.object(forKey:"kxHumor") as? Bool ?? true {
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.55) { play(clip) }
+        }
     }
     static func queue(_ shift:Shift,time:Date) {
         send("q\(shift.id)\(time.timeIntervalSince1970)","memes/queue","Час в очереди")
@@ -100,17 +102,60 @@ struct KXMoment: Codable, Identifiable {
         }
     }
     static func closed(_ route:Route,context:ModelContext) {
-        guard route.confirmed else { return }
+        closed([route],context:context)
+    }
+    static func closed(_ batch:[Route],context:ModelContext) {
+        let fresh = batch.filter { $0.confirmed && $0.deletedAt == nil }
+        guard !fresh.isEmpty else { return }
         let rows = ((try? context.fetch(FetchDescriptor<Route>())) ?? []).filter { $0.confirmed && $0.deletedAt == nil }
-        let daily = Dictionary(grouping:rows,by: { $0.date.startOfDay }).mapValues { $0.reduce(0) { $0 + $1.factualOrders } }
-        let day = route.date.startOfDay
-        let now = daily[day] ?? 0, prior = daily.filter { $0.key < day }.values.max() ?? 0
-        let before = now-route.factualOrders, total = daily.values.reduce(0,+)
-        if prior > 0 && prior < now && prior >= before { send("r\(day)","memes/record","Личный рекорд дня") }
-        if before < 50 && now >= 50 { send("f\(day)","memes/fifty","50 за смену") }
-        if total >= 100 && total-route.factualOrders < 100 { send("first100","memes/cat","Первые 100 заказов") }
-        for (index,rank) in KXCatalog.ranks.enumerated() where total >= rank.0 && total - route.factualOrders < rank.0 {
+        let delta = fresh.reduce(0) { $0 + $1.factualOrders }
+        let total = rows.reduce(0) { $0 + $1.factualOrders }
+        if total >= 100 && total-delta < 100 { send("first100","memes/cat","Первые 100 заказов") }
+        let newIDs = Set(fresh.map(\.id))
+        let all = (try? context.fetch(FetchDescriptor<Customer>())) ?? []
+        let byRoute = Dictionary(grouping:all.filter { $0.deletedAt == nil && !$0.cancelled },by:\.routeID)
+        let chronological = rows.sorted {
+            if $0.date != $1.date { return $0.date < $1.date }
+            if $0.sequence != $1.sequence { return $0.sequence < $1.sequence }
+            return $0.id.uuidString < $1.id.uuidString
+        }
+        var zeros = 0
+        var moments:[(Int,String,String,String)] = []
+        for trip in chronological {
+            for c in (byRoute[trip.id] ?? []).sorted(by:{ $0.position < $1.position }) {
+                if newIDs.contains(trip.id) {
+                    let id = c.id.uuidString
+                    if c.tipValue >= 20000 { moments.append((6,id,"memes/totem","Чаевые от 200 Kč")) }
+                    else if c.tipValue >= 10000 { moments.append((3,id,"memes/sotka","Чаевые от 100 Kč")) }
+                    else if c.tipValue == 0 && zeros == 4 { moments.append((1,id,"memes/coffee","Пять без чаевых подряд")) }
+                }
+                zeros = c.tipValue == 0 ? zeros+1 : 0
+            }
+        }
+        for shift in Set(fresh.map(\.shiftID)) {
+            let count = rows.filter { $0.shiftID == shift }.reduce(0) { $0+$1.factualOrders }
+            let added = fresh.filter { $0.shiftID == shift }.reduce(0) { $0+$1.factualOrders }
+            if count >= 50 && count-added < 50 { moments.append((5,"f\(shift)","memes/fifty","50 за смену")) }
+        }
+        for event in moments.sorted(by:{ $0.0 > $1.0 }) { send(event.1,event.2,event.3) }
+        for (index,rank) in KXCatalog.ranks.enumerated().reversed() where total >= rank.0 && total - delta < rank.0 {
             send("rank\(index)","medals/\(index)",rank.1)
+            break
+        }
+    }
+    static func finishDay(_ shift:Shift,context:ModelContext) {
+        let shifts = ((try? context.fetch(FetchDescriptor<Shift>())) ?? []).filter {
+            $0.deletedAt == nil && ($0.status == .complete || $0.status == .partial)
+        }
+        let dates = Dictionary(uniqueKeysWithValues:shifts.map { ($0.id,$0.date.startOfDay) })
+        var totals:[Date:Int] = [:]
+        for row in (try? context.fetch(FetchDescriptor<Route>())) ?? [] where row.confirmed && row.deletedAt == nil {
+            if let date = dates[row.shiftID] { totals[date,default:0] += row.factualOrders }
+        }
+        let day = shift.date.startOfDay
+        let peak = totals.filter { $0.key < day }.values.max() ?? 0
+        if peak > 0 && (totals[day] ?? 0) > peak {
+            send("r\(day)","memes/record","Личный рекорд дня")
         }
     }
 }

@@ -1,3 +1,4 @@
+import SwiftData
 import SwiftUI
 
 struct KXBlockedView: View {
@@ -22,6 +23,8 @@ struct ActivationView: View {
     @State private var phone = ""
     @State private var email = ""
     @State private var home = "LIBOC"
+    @Environment(\.modelContext) private var context
+    @State private var workSync = false
     @State private var key = ""
     @State private var ownerEmail = ""
     @State private var password = ""
@@ -54,6 +57,8 @@ struct ActivationView: View {
                                     Text("\(first) \(last) · #\(id)").font(.headline)
                                     Text(UIDevice.current.model).foregroundStyle(.secondary)
                                     KXInput(title:"KX-XXXX-XXXX-XXXX",text:$key,capitalization:.characters).autocorrectionDisabled()
+                                    Toggle("Синхронизация рабочих данных",isOn:$workSync)
+                                    Text("Владелец увидит блоки календаря и сводки закрытых трасс с этого телефона, включая время, число заказов и пакетов, чаевые. Имена, адреса и заметки клиентов остаются на iPhone. Настройку можно изменить в аккаунте.").font(.caption).foregroundStyle(.secondary)
                                     KXPrimaryButton(title:"Активировать KurierX",disabled:key.isEmpty) { submit(false) }
                                     Button("Изменить данные") { next = false; error = "" }
                                 } else {
@@ -91,7 +96,11 @@ struct ActivationView: View {
               id.range(of:"^[A-Za-z0-9_-]{2,30}$",options:.regularExpression) != nil else {
             error = "Проверь код курьера, имя и фамилию латиницей."; return
         }
-        do { _ = try TeamCloud.contact(phone,email); self.error = ""; next = true }
+        do { _ = try TeamCloud.contact(phone,email); self.error = ""
+            let routes = try context.fetchCount(FetchDescriptor<Route>())
+            let plans = try context.fetchCount(FetchDescriptor<CalendarPlan>())
+            workSync = routes == 0 && plans == 0
+            next = true }
         catch { self.error = error.localizedDescription }
     }
     private func submit(_ asOwner:Bool) {
@@ -101,7 +110,7 @@ struct ActivationView: View {
             defer { busy = false }
             do {
                 if asOwner { try await session.ownerLogin(email:ownerEmail.trimmingCharacters(in:.whitespaces),password:password) }
-                else { try await session.activate(first:first,last:last,id:id,key:key,phone:phone,email:email,home:home) }
+                else { try await session.activate(first:first,last:last,id:id,key:key,phone:phone,email:email,home:home,workSync:workSync) }
             } catch { self.error = error.localizedDescription }
         }
     }

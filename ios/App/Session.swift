@@ -201,7 +201,7 @@ final class SessionStore: ObservableObject {
             }
     }
 
-    func activate(first: String, last: String, id: String, key: String, phone: String, email: String, home: String) async throws {
+    func activate(first: String, last: String, id: String, key: String, phone: String, email: String, home: String, workSync: Bool) async throws {
         guard mayActivate, !authenticating, !isLocal, state == .registration else { throw TeamError("На устройстве уже есть профиль.") }
         let contact = try TeamCloud.contact(phone,email)
         let normalized = key.uppercased().filter { $0.isLetter || $0.isNumber }
@@ -234,6 +234,7 @@ final class SessionStore: ObservableObject {
                         "iosVersion":system,"appVersion":version,"status":"ACTIVE","createdAt":now,"lastSeenAt":now],
                         forDocument:db.collection("devices").document(device))
         }
+        UserDefaults.standard.set(workSync, forKey:"kxTeam.\(uid)")
         bind(uid)
         state = .loading
     }

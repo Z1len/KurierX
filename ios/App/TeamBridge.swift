@@ -169,12 +169,12 @@ struct TeamStatusView: View {
     private static func documents(uid:String,context:ModelContext) throws -> [String:KXFields] {
         let routes = try context.fetch(FetchDescriptor<Route>(predicate:#Predicate<Route> { $0.deletedAt == nil && $0.confirmed }))
         let customers = try context.fetch(FetchDescriptor<Customer>(predicate:#Predicate<Customer> { $0.deletedAt == nil }))
-        let groups = Dictionary(grouping:customers,by:\.routeID)
+        let groups = Dictionary(grouping:customers.filter { !$0.cancelled },by:\.routeID)
         var docs:[String:KXFields] = [:]
         for route in routes {
             let stops = groups[route.id] ?? []
             let id = route.id.uuidString.lowercased()
-            let bags = stops.reduce(0) { $0 + $1.bags }
+            let bags = stops.reduce(0) { $0 + max(0,$1.bags) }
             let tips = stops.reduce(Int64(0)) { $0 + $1.tipValue }
             let fields:KXFields = ["uid":uid,"date":TeamDate.day(route.date),"routeId":id,"type":route.type.rawValue.uppercased(),
                                    "warehouse":TeamCloud.code(route.warehouse),"orders":[String](),"orderCount":stops.count,

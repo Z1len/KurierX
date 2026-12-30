@@ -5,11 +5,13 @@ set -euo pipefail
 app="$HOME/kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app"
 id="$(xcrun simctl list -j devices available | python3 -c 'import json,sys
 d=json.load(sys.stdin)["devices"]
-available=[v for k in sorted(d,reverse=True) if ".iOS-" in k for v in d[k] if v["name"].startswith("iPhone")]
+runtimes = sorted([k for k in d if ".iOS-" in k], key=lambda k: (".iOS-18-" in k,k),reverse=True)
+available=[v for k in runtimes for v in d[k] if v["name"].startswith("iPhone")]
 print(next((v for v in available if v["name"].endswith(" Pro")),available[0])["udid"])')"
-xcrun simctl boot "$id" || xcrun simctl bootstatus "$id" -b
+echo "Starting simulator $id"
+xcrun simctl boot "$id"
 trap 'xcrun simctl shutdown "$id" || true' EXIT
-xcrun simctl bootstatus "$id" -b
+xcrun simctl bootstatus "$id"
 xcrun simctl install "$id" "$app"
 pid="$(xcrun simctl launch "$id" cz.courierledger.ios -kxGuideSeen YES -kxSplash NO | awk '{print $NF}')"
 for delay in 1 2 3 4; do sleep "$delay"; kill -0 "$pid"; done

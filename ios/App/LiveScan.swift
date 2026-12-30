@@ -972,7 +972,7 @@ struct LiveScanView: View {
                   entityID: destination?.id.uuidString ?? shift.id.uuidString,
                   details: "Добавлено \(additions.count), обновлено \(updates.count).")
             try context.save()
-            for item in finished { KXReaction.closed(item, context: context) }
+            KXReaction.closed(finished, context: context)
             if let oldURL { try? FileManager.default.removeItem(at: oldURL) }
             loadedURL = nil
             load(file)
