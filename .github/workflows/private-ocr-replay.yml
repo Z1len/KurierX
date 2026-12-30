@@ -1,4 +1,4 @@
-name: Private encrypted OCR replay (frames 11 to 15 per video)
+name: Private encrypted OCR replay (frames 16 to 20 per video)
 on:
   push:
     branches: [test/ocr-replay-272]
