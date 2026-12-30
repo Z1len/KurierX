@@ -253,6 +253,60 @@ class ListCaptureTest {
         assertEquals(listOf(saved.copy(suggestedTip = a.suggestedTip)), result)
     }
 
+    @Test fun anonymousConfirmationCompletesNumbersBeforeTheEarlierNameLeavesTheVoteWindow() {
+        val initial = a.copy(bags = UNKNOWN_BAGS, suggestedTip = null)
+        val numbers = a.copy(firstName = "", lastName = "", floor = "99", window = "10:00 – 11:00")
+        repeat(2) { read(box(initial)) }
+        read(box(numbers), box(numbers, y = 488))
+        assertEquals(listOf(initial.stop()), rows)
+        read(box(numbers))
+        assertEquals(listOf(a.stop()), rows)
+    }
+
+    @Test fun twoAnonymousBagReadingsWorkEvenWhenTheTipHasScrolledOffScreen() {
+        val initial = a.copy(bags = UNKNOWN_BAGS)
+        repeat(2) { read(box(initial)) }
+        repeat(2) { read(box(a.copy(firstName = "", lastName = "", suggestedTip = null))) }
+        assertEquals(listOf(a.stop()), rows)
+    }
+
+    @Test fun anonymousNeighboursCannotFillTheOnlySavedOrderOrCreateAPhantomOne() {
+        val initial = a.copy(bags = UNKNOWN_BAGS, suggestedTip = null)
+        val numbers = a.copy(firstName = "", lastName = "", suggestedTip = null)
+        repeat(2) { read(box(initial)) }
+        repeat(6) { read(box(numbers), box(numbers.copy(bags = 8), y = 980)) }
+        assertEquals(listOf(initial.stop()), rows)
+    }
+
+    @Test fun surnameAloneCanBecomeAWholeNameButNeverADoubledSurname() {
+        for (preview in listOf(a.suggestedTip, null)) {
+            val clipped = a.copy(firstName = a.lastName, lastName = "", suggestedTip = preview)
+            val capture = ListCapture()
+            var result = emptyList<Stop>()
+            fun scan(card: Card) {
+                result = capture.read(result, listOf(box(card)), 60, 1080, 1920).rows
+            }
+            repeat(2) { scan(clipped) }
+            scan(a)
+            assertEquals(listOf(clipped.stop()), result)
+            scan(a)
+            assertEquals(listOf(a.stop()), result)
+        }
+    }
+
+    @Test fun partialManualNamesAndUnrelatedTokensAreNeverJoinedWithAnotherName() {
+        val clipped = a.copy(firstName = a.lastName, lastName = "")
+        for (saved in listOf(clipped.stop(), clipped.stop().copy(addressEdited = true))) {
+            val capture = ListCapture()
+            var result = listOf(saved)
+            repeat(5) { result = capture.read(result, listOf(box(a)), 60, 1080, 1920).rows }
+            assertEquals(listOf(saved), result)
+        }
+        repeat(2) { read(box(clipped)) }
+        repeat(5) { read(box(a.copy(firstName = "Jan", lastName = "Zkušební"))) }
+        assertEquals(listOf(clipped.stop()), rows)
+    }
+
     @Test fun anonymousNumericFillNeverUsesPartialAmbiguousManualOrConflictingRows() {
         val unknown = a.stop().copy(bags = UNKNOWN_BAGS, suggestedTip = null)
         val anonymous = a.copy(firstName = "", lastName = "", suggestedTip = null)

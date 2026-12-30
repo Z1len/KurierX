@@ -337,8 +337,9 @@ object RouteCheck {
         private val seen = mutableMapOf<Pair<String,String>, Int>()
         private var current = emptySet<Pair<String,String>>()
         private var preexisting: List<Stop>? = null
-        private val restorations = mutableMapOf<Pair<ScanIdentity,String>, Int>()
-        private var currentRestorations = emptySet<Pair<ScanIdentity,String>>()
+        private data class Restoration(val identity: ScanIdentity, val person: String, val minute: Int?)
+        private val restorations = mutableMapOf<Restoration, Int>()
+        private var currentRestorations = emptySet<Restoration>()
 
         fun begin(rows: List<Stop>) {
             if (preexisting == null) preexisting = rows.toList()
@@ -351,32 +352,40 @@ object RouteCheck {
                 (priorTip == null || priorTip == complete.tip)
         }
 
-        private fun restorable(prior: Stop, next: Stop): Boolean =
-            restorationFields(prior,next) && !prior.addressEdited && !prior.cancelled && prior.cargo.isEmpty() &&
-                preexisting.orEmpty().none { matches(it,prior) } &&
-                next.personKey.split(' ').count { it.length >= 2 } >= 2 &&
-                next.personKey.length > prior.personKey.length &&
+        private fun restorable(prior: Stop, next: Stop): Boolean {
+            if (!restorationFields(prior,next) || prior.addressEdited || prior.cancelled ||
+                prior.cargo.isNotEmpty() || next.personKey.length <= prior.personKey.length ||
+                preexisting.orEmpty().any { matches(it,prior) }) return false
+            val words = next.personKey.split(' ')
+            if (words.count { it.length >= 2 } < 2) return false
+            // A single visible surname is initially stored in firstName.
+            // Restore the entire pair, never append the same surname to itself.
+            return prior.personKey.length >= 2 && prior.personKey in words ||
                 next.personKey.replace("rn","m") == prior.personKey.replace("rn","m")
+        }
 
         // A held rn/m variant may supply evidence, but only two independent
         // complete raw fingerprints may release it. Do not mix bag/tip variants
         // or count multiple crops of one frame as additional observations.
-        fun observeRestorations(rows: List<Stop>, cards: List<Card>) {
+        fun observeRestorations(rows: List<Stop>, cards: List<Card>, history: Boolean = false) {
             begin(rows)
             currentRestorations = cards.mapNotNull { card ->
-                val next = card.stop()
-                val prior = rows.singleOrNull { restorationFields(it,next) } ?: return@mapNotNull null
+                val next = if (history) card.stop().copy(tip = card.tip) else card.stop()
+                val prior = rows.singleOrNull {
+                    restorationFields(it,next) && (!history ||
+                        it.tip != null && it.completionMinute() == card.completedMinute)
+                } ?: return@mapNotNull null
                 if (!restorable(prior,next)) return@mapNotNull null
-                next.scanIdentity()!! to next.personKey
+                Restoration(next.scanIdentity()!!, next.personKey, if (history) card.completedMinute else null)
             }.toSet()
             currentRestorations.forEach { id ->
                 restorations[id] = 1 + (restorations[id] ?: 0).coerceAtMost(1)
             }
         }
 
-        fun canRestoreName(prior: Stop, next: Stop): Boolean {
+        fun canRestoreName(prior: Stop, next: Stop, minute: Int? = null): Boolean {
             if (!restorable(prior,next)) return false
-            val id = next.scanIdentity()!! to next.personKey
+            val id = Restoration(next.scanIdentity()!!, next.personKey, minute)
             return id in currentRestorations && restorations[id] == 2
         }
 
@@ -420,8 +429,8 @@ object RouteCheck {
     }
 
     private fun fill(a: Stop, b: Stop): Stop = a.copy(
-        firstName = a.firstName.ifBlank { b.firstName },
-        lastName = a.lastName.ifBlank { b.lastName },
+        firstName = if (a.fullName.isBlank()) b.firstName else a.firstName,
+        lastName = if (a.fullName.isBlank()) b.lastName else a.lastName,
         bags = if (a.bags == UNKNOWN_BAGS) b.bags else a.bags,
         window = a.window.ifBlank { b.window }, floor = a.floor.ifBlank { b.floor },
         suggestedTip = a.suggestedTip ?: b.suggestedTip

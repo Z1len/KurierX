@@ -23,7 +23,7 @@ internal fun dayMatches(old: Stop, card: Card): Boolean {
  * A second completion time or a second identifiable person permits another order.
  * Conflicting amounts require a decision, not a vote for whichever cropped frame was last.
  */
-internal fun collectDay(existing: List<Stop>, cards: List<Card>): List<Stop> {
+internal fun collectDay(existing: List<Stop>, cards: List<Card>, names: RouteCheck.NameEvidence? = null): List<Stop> {
     val rows = existing.toMutableList()
     for (card in cards) {
         val tip=card.tip ?: continue
@@ -40,12 +40,14 @@ internal fun collectDay(existing: List<Stop>, cards: List<Card>): List<Stop> {
                 val i=matches.single()
                 val old=rows[i]
                 if (old.addressEdited || old.cancelled || old.cargo.isNotEmpty()) continue
+                val takeName = old.fullName.isBlank() || sameScan(old,fresh) &&
+                    old.completionMinute() == minute && names?.canRestoreName(old, fresh, minute) == true
                 rows[i]=old.copy(
                     tip=old.tip?.takeIf { it==tip },
                     bags=if (old.bags<0) fresh.bags else old.bags,
                     window=old.window.ifBlank{stamp},
-                    firstName=old.firstName.ifBlank{fresh.firstName},
-                    lastName=old.lastName.ifBlank{fresh.lastName},
+                    firstName=if (takeName) fresh.firstName else old.firstName,
+                    lastName=if (takeName) fresh.lastName else old.lastName,
                     floor=old.floor.ifBlank{fresh.floor}
                 )
             }

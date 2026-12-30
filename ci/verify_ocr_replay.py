@@ -32,7 +32,9 @@ def canonical(value):
 
 
 def identity(row, amount):
-    return canonical(row['address']), row.get('bags'), row.get(amount)
+    # Match the postal-code normalization used by AddressHints.canonical.
+    address = re.sub(r'\b(\d{3})\s+(\d{2})\b', r'\1\2', row['address'])
+    return canonical(address), row.get('bags'), row.get(amount)
 
 
 def spelling(value):

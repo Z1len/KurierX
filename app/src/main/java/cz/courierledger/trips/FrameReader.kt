@@ -345,6 +345,12 @@ object FrameReader {
 internal class ScanVotes {
     private val recent = ArrayDeque<List<Card>>()
     private val counts = ArrayDeque<Int?>()
+    private val dayNames by lazy { RouteCheck.NameEvidence() }
+
+    fun collectDay(existing: List<Stop>, raw: List<Card>): List<Stop> {
+        dayNames.observeRestorations(existing, raw, history = true)
+        return cz.courierledger.trips.collectDay(existing, cards(raw, true, wholeDay = true), dayNames)
+    }
 
     fun counter(n: Int?): Int? {
         counts.addLast(n)
@@ -428,16 +434,32 @@ internal class ScanVotes {
             val packages = consensus(readings.map { it.bags }.filter { it >= 0 }) ?: UNKNOWN_BAGS
             val previewAmounts = readings.mapNotNull { it.suggestedTip }
             val previewTip = consensus(previewAmounts)
+            // After a scroll the name may have disappeared while the numeric
+            // fields are finally visible. Two raw anonymous readings can fill
+            // one saved address. Never inherit a name or number from a previous
+            // customer or treat two visible neighbours as that one order.
+            if (!history && c.fullName.isBlank() && existing.isNotEmpty()) {
+                val next = c.stop()
+                val matches = existing.filter { RouteCheck.matches(it,next) }
+                if (matches.isNotEmpty()) {
+                    val saved = matches.singleOrNull() ?: continue
+                    if (occurrences != 1 || saved.key != c.key || saved.addressEdited ||
+                        saved.cancelled || saved.cargo.isNotEmpty() || saved.tip != null ||
+                        c.bags < 0 || packages != c.bags || saved.bags >= 0 && saved.bags != c.bags ||
+                        previewAmounts.distinct().size > 1 ||
+                        saved.suggestedTip != null && previewAmounts.any { it != saved.suggestedTip } ||
+                        readings.any { it.personKey.isNotEmpty() && it.personKey != saved.personKey }) continue
+                    val confirmed = peers.filter { it.key == c.key && it.fullName.isBlank() && it.bags == c.bags }
+                    if (confirmed.isEmpty()) continue
+                    accepted.add(c.copy(window = "", floor = "",
+                        suggestedTip = c.suggestedTip?.takeIf { tip -> confirmed.any { it.suggestedTip == tip } }))
+                    continue
+                }
+            }
             // A stable clipped street and a bag count can still be the edge
             // of another order. Retain the observations, but do not save a new
             // anonymous row until its name or an explicit tip becomes readable.
-            // A unique exact saved address may still receive missing bags;
-            // neither an ambiguous house nor conflicting amounts can grant that exception.
-            if (!history && name.fullName.isBlank() && previewTip == null) {
-                val saved = existing.singleOrNull { it.key == address.key }
-                if (saved == null || previewAmounts.isNotEmpty() ||
-                    saved.bags >= 0 && packages >= 0 && saved.bags != packages) continue
-            }
+            if (!history && name.fullName.isBlank() && previewTip == null) continue
             // A partial address alone can be a clipped adjacent card; wait for another field.
             if (!history && packages < 0 && name.fullName.isBlank() && peers.size < 2) continue
             accepted.add(c.copy(address = address.address, firstName = name.firstName, lastName = name.lastName,

@@ -89,6 +89,15 @@ class ReplayVerificationTest(unittest.TestCase):
         self.assertEqual(0, result['summary']['list']['duplicates'])
         self.assertEqual(1, result['summary']['list']['duplicate_frames'])
 
+    def test_postal_spacing_does_not_hide_temporary_duplicate(self):
+        earlier = copy.deepcopy(self.frames[0])
+        earlier['rows'].append(dict(earlier['rows'][0], address='Testovaci 1, Vzorkov 100 00'))
+        self.frames[0]['ms'] = 500
+        self.frames.insert(0, earlier)
+        result = check(self.frames, self.truth)
+        self.assertFalse(result['passed'])
+        self.assertEqual(1, result['summary']['list']['duplicate_frames'])
+
     def test_duplicate_raw_detections_are_not_duplicate_saved_orders(self):
         self.frames[0]['cards'] = [copy.deepcopy(self.frames[0]['rows'][0])] * 2
         result = check(self.frames, self.truth)

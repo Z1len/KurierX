@@ -103,6 +103,34 @@ class ScanIdentityTest {
         assertEquals(manual,collectDay(manual,listOf(second)))
     }
 
+    @Test fun dailyNameRestorationRequiresTwoFramesOfTheSameRun() {
+        val clear = a.copy(tip = 2000L, suggestedTip = null, timed = true, completedMinute = 600)
+        val clipped = clear.copy(firstName = clear.lastName, lastName = "")
+        val late = clipped.copy(completedMinute = 900)
+        val votes = ScanVotes()
+        var saved = emptyList<Stop>()
+        repeat(2) { saved = votes.collectDay(saved, listOf(clipped, late)) }
+        assertEquals(listOf(clipped.fullName, clipped.fullName), saved.map { it.fullName })
+        saved = votes.collectDay(saved, listOf(clear, clear))
+        saved = votes.collectDay(saved, listOf(clear.copy(completedMinute = 900)))
+        assertEquals(listOf(clipped.fullName, clipped.fullName), saved.map { it.fullName })
+        saved = votes.collectDay(saved, listOf(clear))
+        assertEquals(listOf(clear.fullName, clipped.fullName), saved.map { it.fullName })
+        assertEquals(listOf(600, 900), saved.map { it.completionMinute() })
+    }
+
+    @Test fun dailyRestorationNeverRenamesAnExistingOrEditedRow() {
+        val clear = a.copy(tip = 2000L, suggestedTip = null, timed = true, completedMinute = 600)
+        val clipped = clear.copy(firstName = clear.lastName, lastName = "")
+        val saved = collectDay(emptyList(), listOf(clipped)).single()
+        for (row in listOf(saved, saved.copy(addressEdited = true), saved.copy(cargo = "DEMO"))) {
+            val votes = ScanVotes()
+            var result = listOf(row)
+            repeat(4) { result = votes.collectDay(result, listOf(clear)) }
+            assertEquals(listOf(row), result)
+        }
+    }
+
     @Test fun aMissingPreviewDoesNotResetStableAddressAndBagsForAnRnMError() {
         val first=a.copy(firstName="Eva",lastName="Normova")
         val second=first.copy(lastName="Nomova",suggestedTip=null)
