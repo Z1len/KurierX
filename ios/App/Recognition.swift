@@ -30,67 +30,40 @@ struct OCRDocument {
 }
 
 enum OCRService {
-  static func recognize(_ image: UIImage) async throws -> OCRDocument {
+  static func recognize(_ image: UIImage, correctLanguage: Bool = true) async throws -> OCRDocument {
     guard let cgImage = image.cgImage else { throw OCRError.invalidImage }
-
+    let orientation = cgOrientation(image.imageOrientation)
+    // Vision is synchronous. Run it off the main actor so importing photos cannot
+    // freeze the scanner, keyboard dismissal or the progress indicator.
     return try await withCheckedThrowingContinuation { continuation in
-      let request = VNRecognizeTextRequest { request, error in
-        if let error {
-          continuation.resume(throwing: error)
-          return
-        }
-
-        let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
-        let lines = observations.compactMap { observation -> OCRLine? in
-          guard let candidate = observation.topCandidates(1).first else { return nil }
-          let box = observation.boundingBox
-          let topOrigin = CGRect(
-            x: box.minX,
-            y: 1.0 - box.maxY,
-            width: box.width,
-            height: box.height
-          )
-          return OCRLine(
-            text: candidate.string.trimmingCharacters(in: .whitespacesAndNewlines),
-            confidence: candidate.confidence,
-            rect: topOrigin
-          )
-        }
-        .filter { !$0.text.isEmpty }
-        .sorted {
-          if abs($0.rect.minY - $1.rect.minY) > 0.012 {
-            return $0.rect.minY < $1.rect.minY
+      DispatchQueue.global(qos: .userInitiated).async {
+        do {
+          let request = VNRecognizeTextRequest()
+          request.recognitionLevel = .accurate
+          request.usesLanguageCorrection = correctLanguage
+          let supported = (try? request.supportedRecognitionLanguages()) ?? []
+          let languages = correctLanguage ? ["ru-RU", "uk-UA", "cs-CZ", "en-US"] : ["cs-CZ", "en-US", "ru-RU", "uk-UA"]
+          let preferred = languages.filter { supported.contains($0) }
+          if !preferred.isEmpty { request.recognitionLanguages = preferred }
+          request.minimumTextHeight = 0.007
+          try VNImageRequestHandler(cgImage: cgImage, orientation: orientation).perform([request])
+          let boxes = (request.results ?? []).compactMap { observation -> KXBox? in
+            guard let candidate = observation.topCandidates(1).first else { return nil }
+            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            let box = observation.boundingBox
+            return KXBox(text: text,
+                         rect: CGRect(x: box.minX, y: 1.0 - box.maxY, width: box.width, height: box.height),
+                         confidence: candidate.confidence)
           }
-          return $0.rect.minX < $1.rect.minX
-        }
-
-        let text = lines.map(\.text).joined(separator: "\n")
-        let confidence =
-          lines.isEmpty
-          ? 0
-          : Double(lines.map { $0.confidence }.reduce(0, +)) / Double(lines.count)
-        continuation.resume(
-          returning: OCRDocument(
-            lines: lines,
-            text: text,
-            confidence: confidence
-          )
-        )
-      }
-
-      request.recognitionLevel = .accurate
-      request.usesLanguageCorrection = true
-      let supported = (try? request.supportedRecognitionLanguages()) ?? []
-      let preferred = ["ru-RU", "uk-UA", "cs-CZ", "en-US"].filter { supported.contains($0) }
-      if !preferred.isEmpty { request.recognitionLanguages = preferred }
-      request.minimumTextHeight = 0.008
-
-      let handler = VNImageRequestHandler(
-        cgImage: cgImage, orientation: cgOrientation(image.imageOrientation))
-      do {
-        try handler.perform([request])
-      } catch {
-        continuation.resume(throwing: error)
+          // Camera and gallery use exactly the same line ordering and geometry.
+          let lines = KXText.rows(boxes).flatMap { row in
+            row.map { OCRLine(text: $0.text, confidence: $0.confidence, rect: $0.rect) }
+          }
+          let text = lines.map(\.text).joined(separator: "\n")
+          let confidence = lines.isEmpty ? 0 : Double(lines.map(\.confidence).reduce(0,+)) / Double(lines.count)
+          continuation.resume(returning: OCRDocument(lines: lines, text: text, confidence: confidence))
+        } catch { continuation.resume(throwing: error) }
       }
     }
   }

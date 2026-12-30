@@ -25,6 +25,17 @@ enum TripChecks {
     let rejected = try? TripLedger.validate(route, shift: shift, all: customers, closing: true)
     precondition(rejected == nil)
     b.cargo = "X-06"; c.cancelled = true
+    TripLedger.updateHistoryCheck(a, reviewing: false, factsChanged: false)
+    precondition(a.historyCheckedAt == nil, "Editing a note during a route must not verify provisional OCR tips")
+    TripLedger.updateHistoryCheck(a, reviewing: true, factsChanged: false)
+    let checkedAt = a.historyCheckedAt
+    TripLedger.updateHistoryCheck(a, reviewing: false, factsChanged: false)
+    precondition(a.historyCheckedAt == checkedAt && checkedAt != nil)
+    TripLedger.updateHistoryCheck(a, reviewing: false, factsChanged: true)
+    precondition(a.historyCheckedAt == nil, "Changing the facts invalidates an earlier history check")
+    precondition((try? TripLedger.validate(route, shift: shift, all: customers, closing: true)) == nil,
+                 "List OCR tips are provisional until history/manual review")
+    for customer in customers { customer.historyCheckedAt = .now }
     try TripLedger.finish(route, shift: shift, all: customers, context: context)
     precondition(route.confirmed && route.factualOrders == 2 && route.queuedAt != nil && shift.rampAt == nil)
     precondition(EarningsCalculator.route(route, customers: customers).tips == 300)
@@ -61,7 +72,54 @@ enum TripChecks {
     let loadedNotes = try targetContext.fetch(FetchDescriptor<AddressMark>())
     let loadedPortal = try targetContext.fetch(FetchDescriptor<PortalReading>())
     precondition(loaded.count == 3 && loaded.contains(where: { $0.cargo == "X-06" && $0.routeID == route.id }))
+    precondition(loaded.first(where: { $0.id == b.id })?.historyCheckedAt == b.historyCheckedAt,
+                 "Backup must retain the history-review state")
     precondition(loadedNotes.first?.flags == [.noLift] && loadedPortal.first?.values["value"] == "1000")
+
+    // A courier's explicit 18-order plan cannot grow through manual additions.
+    let activeShift = Shift(status: .active, startedAt: .now)
+    let planned = Route(shiftID: activeShift.id, sequence: 2, type: .ot, factualOrders: 18,
+                        distanceKm: 25, confirmed: false)
+    context.insert(activeShift); context.insert(planned)
+    let plannedRows = (1...18).map { number in
+      Customer(routeID: planned.id, position: number, photoOrder: number,
+               firstName: "Client \(number)", address: "Testovací \(number)/1, Praha", bags: 2, tipsHellers: 0)
+    }
+    for row in plannedRows { context.insert(row) }
+    try context.save()
+    do {
+      try TripLedger.validateAddition(to: planned, all: plannedRows, address: "Nová 99", bags: 1, tips: 0)
+      preconditionFailure("A nineteenth order must not silently increase an 18-order plan")
+    } catch { precondition(planned.factualOrders == 18 && plannedRows.count == 18) }
+    planned.factualOrders = 19
+    do {
+      try TripLedger.validateAddition(to: planned, all: plannedRows,
+                                     address: "Testovaci 1/1, Praha", bags: 2, tips: 0)
+      preconditionFailure("Diacritics cannot turn the same address/bags/tips into a new order")
+    } catch {}
+    planned.factualOrders = 18
+    planned.startedAt = .now
+    for row in plannedRows { row.historyCheckedAt = .now }
+    planned.selectedStop = 10
+    let selectedID = plannedRows[10].id
+    try TripLedger.removeOrder(plannedRows[4], from: planned, all: plannedRows, context: context)
+    let remaining = TripLedger.orders(planned, in: plannedRows)
+    precondition(remaining.count == 17 && plannedRows[4].deletedAt != nil && planned.factualOrders == 18)
+    precondition(remaining[planned.selectedStop].id == selectedID && remaining.map(\.position) == Array(1...17))
+    precondition((try? TripLedger.validate(planned, shift: activeShift, all: plannedRows, closing: true)) == nil,
+                 "Deletion must expose the plan mismatch instead of changing the plan")
+    try TripLedger.restoreOrder(plannedRows[4], to: planned, all: plannedRows, context: context)
+    let afterRestore = TripLedger.orders(planned, in: plannedRows)
+    precondition(afterRestore.count == 18 && planned.factualOrders == 18 && plannedRows[4].deletedAt == nil)
+    precondition(afterRestore[planned.selectedStop].id == selectedID && afterRestore.map(\.position) == Array(1...18))
+    try TripLedger.removeOrder(plannedRows[4], from: planned, all: plannedRows, context: context)
+    planned.factualOrders = 17 // Explicit plan correction by the courier.
+    try TripLedger.finish(planned, shift: activeShift, all: plannedRows, context: context)
+    precondition(planned.confirmed && planned.factualOrders == 17 && planned.distanceKm == 25)
+    do {
+      try TripLedger.removeOrder(remaining[0], from: planned, all: plannedRows, context: context)
+      preconditionFailure("A closed route cannot be changed through the live editor")
+    } catch {}
 
     let start = KXPoint(lat: 50, lon: 14)
     struct Fixture: Decodable { let stations: [FuelStation] }

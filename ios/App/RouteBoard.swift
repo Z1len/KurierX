@@ -28,6 +28,65 @@ enum TripLedger {
     }
   }
 
+  static func removeOrder(_ customer: Customer, from route: Route, all: [Customer], context: ModelContext) throws {
+    guard !route.confirmed, route.deletedAt == nil, customer.routeID == route.id,
+          customer.deletedAt == nil else { throw TripIssue("Заказ или трасса уже изменились.") }
+    let before = orders(route, in: all)
+    let selectedID = before.indices.contains(route.selectedStop) ? before[route.selectedStop].id : nil
+    customer.deletedAt = .now
+    let remaining = before.filter { $0.id != customer.id }
+    for (index, row) in remaining.enumerated() {
+      row.position = index + 1
+      row.photoOrder = index + 1
+    }
+    if let selectedID, let index = remaining.firstIndex(where: { $0.id == selectedID }) {
+      route.selectedStop = index
+    } else { route.selectedStop = max(0, min(route.selectedStop, remaining.count - 1)) }
+    // Removing a mistaken scan never silently changes the courier's plan.
+    audit(context, action: "TRIP_ORDER_REMOVE", entityType: "Customer", entityID: customer.id.uuidString,
+          details: "Удалена ошибочная строка трассы №\(route.sequence). Норма \(route.factualOrders).")
+    try context.save()
+  }
+
+  static func validateAddition(to route: Route, all: [Customer], address: String, bags: Int, tips: Int64?) throws {
+    let rows = orders(route, in: all)
+    guard !route.confirmed, route.deletedAt == nil, route.startedAt == nil,
+          route.factualOrders > 0, rows.count < route.factualOrders else {
+      throw TripIssue("Норма \(route.factualOrders) заказов уже заполнена. Измени норму явно, если она указана неверно.")
+    }
+    let key = AddressMark.canonical(address)
+    if bags >= 0, let tips, rows.contains(where: {
+      $0.tripAddressKey == key && $0.bags == bags && $0.tipsHellers == tips
+    }) { throw TripIssue("Такой адрес с теми же пакетами и чаевыми уже есть в списке.") }
+  }
+
+  static func restoreOrder(_ customer: Customer, to route: Route, all: [Customer], context: ModelContext) throws {
+    guard !route.confirmed, route.deletedAt == nil, customer.routeID == route.id,
+          customer.deletedAt != nil, !customer.cancelled else { throw TripIssue("Заказ или трасса уже изменились.") }
+    var rows = orders(route, in: all)
+    guard rows.count < route.factualOrders else {
+      throw TripIssue("Норма трассы уже заполнена. Сначала удали ошибочную строку или явно измени норму.")
+    }
+    guard !rows.contains(where: {
+      (!$0.tripCargoKey.isEmpty && $0.tripCargoKey == customer.tripCargoKey) ||
+      (customer.bags >= 0 && customer.tipsHellers != nil && $0.tripAddressKey == customer.tripAddressKey &&
+       $0.bags == customer.bags && $0.tipsHellers == customer.tipsHellers)
+    }) else { throw TripIssue("Этот заказ уже есть в трассе. Восстановление создало бы дубль.") }
+    let selectedID = rows.indices.contains(route.selectedStop) ? rows[route.selectedStop].id : nil
+    rows.insert(customer, at: max(0, min(customer.position - 1, rows.count)))
+    customer.deletedAt = nil
+    for (index, row) in rows.enumerated() { row.position = index + 1; row.photoOrder = index + 1 }
+    if let selectedID, let index = rows.firstIndex(where: { $0.id == selectedID }) { route.selectedStop = index }
+    audit(context, action: "TRIP_ORDER_RESTORE", entityType: "Customer", entityID: customer.id.uuidString,
+          details: "Восстановлен заказ трассы №\(route.sequence). Норма \(route.factualOrders).")
+    try context.save()
+  }
+
+  static func updateHistoryCheck(_ row: Customer, reviewing: Bool, factsChanged: Bool) {
+    if reviewing { row.historyCheckedAt = row.cancelled || row.tipsHellers != nil ? .now : nil }
+    else if factsChanged { row.historyCheckedAt = nil }
+  }
+
   static func validate(_ route: Route, shift: Shift?, all: [Customer], closing: Bool) throws -> [Customer] {
     guard !route.confirmed, route.deletedAt == nil, let shift, shift.id == route.shiftID,
       shift.deletedAt == nil, shift.status == .active else { throw TripIssue("Смена или трасса уже изменилась.") }
@@ -37,6 +96,7 @@ enum TripLedger {
     }
     var cargos = Set(all.filter { $0.routeID != nil && $0.routeID != route.id && $0.deletedAt == nil &&
       !$0.cancelled && $0.date.sameDay(as: route.date) }.map(\.tripCargoKey).filter { !$0.isEmpty })
+    var identities = Set<String>()
     for (i, row) in rows.enumerated() {
       guard !row.tripAddressKey.isEmpty && (-1...999).contains(row.bags) else {
         throw TripIssue("Проверь адрес и пакеты заказа №\(i + 1).")
@@ -47,8 +107,14 @@ enum TripLedger {
         }
       }
       if closing && !row.cancelled {
-        guard let tips = row.tipsHellers, (0...99_999_999).contains(tips) else {
+        guard row.historyCheckedAt != nil, let tips = row.tipsHellers, (0...99_999_999).contains(tips) else {
           throw TripIssue("Сверь чаевые заказа №\(i + 1). Если чаевых нет, укажи 0.")
+        }
+      }
+      if row.bags >= 0, let tips = row.tipsHellers {
+        let identity = "\(row.tripAddressKey)|\(row.bags)|\(tips)"
+        guard identities.insert(identity).inserted else {
+          throw TripIssue("Повтор заказа №\(i + 1): совпадают адрес, пакеты и чаевые. Удали ошибочную строку.")
         }
       }
     }
@@ -85,12 +151,14 @@ private enum TripFilter: Int { case all, hard, repeated, pending }
 
 struct LiveTripView: View {
   let route: Route
+  let onBack: (() -> Void)?
   @Environment(\.modelContext) private var context
   @Environment(\.dismiss) private var dismiss
   @Environment(\.scenePhase) private var phase
   @Query private var all: [Customer]
-  init(route: Route) {
+  init(route: Route, onBack: (() -> Void)? = nil) {
     self.route = route
+    self.onBack = onBack
     let identity: UUID? = route.id
     _all = Query(filter: #Predicate<Customer> { $0.routeID == identity })
   }
@@ -133,11 +201,19 @@ struct LiveTripView: View {
   private var remaining: [String] {
     rows.dropFirst(started ? current : 0).filter { !$0.cancelled }.map(\.address)
   }
+  private var knownPoints: [String: KXPoint] {
+    var points: [String: KXPoint] = [:]
+    for row in rows {
+      if let point = row.tripCoordinate { points[row.address] = point }
+    }
+    if let depot { points[route.warehouse.tripAddress] = depot }
+    return points
+  }
   private var repeated: Set<String> {
     Set(Dictionary(grouping: rows, by: \.tripAddressKey).filter { $0.value.count > 1 }.keys)
   }
   private var hard: [Customer] { rows.filter { flags($0).contains(where: \.warning) } }
-  private var pending: [Customer] { rows.filter { !$0.cancelled && $0.tipsHellers == nil } }
+  private var pending: [Customer] { rows.filter { !$0.cancelled && ($0.tipsHellers == nil || $0.historyCheckedAt == nil) } }
   private var duplicates: [Customer] { let keys = repeated; return rows.filter { keys.contains($0.tripAddressKey) } }
   private var paid: [Customer] { rows.filter { !$0.cancelled } }
   private var bags: String {
@@ -177,7 +253,16 @@ struct LiveTripView: View {
     presentation
       .navigationTitle(title)
       .navigationBarTitleDisplayMode(.inline)
+      .navigationBarBackButtonHidden(true)
+      .toolbar(.visible, for: .navigationBar)
       .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button {
+            if panel != .overview { panel = .overview }
+            else if let onBack { onBack() }
+            else { dismiss() }
+          } label: { Label("Назад", systemImage: "chevron.left") }
+        }
         ToolbarItem(placement: .topBarTrailing) {
           Button {
             if panel == .overview { list(.all) } else { panel = .overview }
@@ -217,19 +302,24 @@ struct LiveTripView: View {
           if let index = rows.firstIndex(where: { $0.id == customer.id }) { choose(index); panel = .overview }
         } edit: { detail = nil; edit = customer }
       }
-      .sheet(item: $edit) { customer in TripOrderEditor(route: route, customer: customer) }
+      .sheet(item: $edit) { customer in
+        TripOrderEditor(route: route, customer: customer, reviewing: panel == .review)
+      }
       .sheet(isPresented: $newOrder) { TripOrderEditor(route: route, customer: nil) }
       .sheet(isPresented: $plan) { TripPlanEditor(route: route, count: rows.count) }
-      .sheet(isPresented: $scan) {
+      .fullScreenCover(isPresented: $scan) {
         NavigationStack {
-          LiveScanView(route: route)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { scan = false } } }
+          LiveScanView(route: route, purpose: panel == .review ? .reconciliation : .capture,
+                       onBack: { scan = false })
         }
       }
-      .navigationDestination(isPresented: $fuel) { FuelFinderView(stops: remaining, depot: route.warehouse.tripAddress) }
+      .navigationDestination(isPresented: $fuel) {
+        FuelFinderView(stops: remaining, depot: route.warehouse.tripAddress, knownPoints: knownPoints)
+      }
       .fullScreenCover(isPresented: $expanded) {
         NavigationStack {
           mapView.navigationTitle("Карта трассы").navigationBarTitleDisplayMode(.inline)
+            .kxBackButton()
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { expanded = false } } }
         }
       }
@@ -363,7 +453,7 @@ struct LiveTripView: View {
     HStack(spacing: 9) {
       if panel == .review {
         KXSecondaryButton(title: "К трассе") { panel = .overview }
-        KXPrimaryButton(title: "Закрыть трассу", disabled: !pending.isEmpty || paid.isEmpty) { finish = true }
+        KXPrimaryButton(title: "Закрыть трассу", disabled: !pending.isEmpty || paid.isEmpty || rows.count != route.factualOrders) { finish = true }
       } else if panel == .list {
         KXSecondaryButton(title: "Обзор", icon: "map") { panel = .overview }
         if started { KXPrimaryButton(title: "Сверить") { returned() } }
@@ -424,7 +514,7 @@ struct LiveTripView: View {
           TripOrderSummary(row: row)
           if !tags.isEmpty { Text(KXFlag.caption(tags)).font(.caption).foregroundStyle(warning ? Color.orange : Color.secondary) }
           if let note = mark(row)?.note, !note.isEmpty { Text(note).lineLimit(2).font(.caption) }
-          if repeated.contains(row.tripAddressKey) { Text("Один адрес · отдельный заказ").font(.caption).foregroundStyle(.cyan) }
+          if repeated.contains(row.tripAddressKey) { Text("Повтор адреса · проверь пакеты и чаевые").font(.caption).foregroundStyle(.cyan) }
           if !pins(row).isEmpty { Text("📍 Точек · \(pins(row).count)").font(.caption) }
         }.frame(maxWidth: .infinity, alignment: .leading)
         Image(systemName: "chevron.right").foregroundStyle(.secondary).font(.caption)
@@ -448,7 +538,17 @@ struct LiveTripView: View {
           if paid.count < rows.count { Text("Отменено · \(rows.count - paid.count)").foregroundStyle(.orange) }
         }
       }
-      Button("Сканировать историю") { scan = true }
+      KXPrimaryButton(title: "Сканировать историю", icon: "viewfinder") {
+        KXKeyboard.dismiss()
+        scan = true
+      }
+      Text("Сверено \(rows.count - pending.count) из \(route.factualOrders)")
+        .font(.subheadline.weight(.semibold)).foregroundStyle(Color.kxGreen)
+      if rows.count != route.factualOrders {
+        Text("В списке \(rows.count) заказов при норме \(route.factualOrders). Проверь ошибочные строки и план.")
+          .font(.footnote).foregroundStyle(.orange)
+      }
+      Button("Изменить норму и километры") { plan = true }
       Text("Открой заказ для сверки чаевых, карго или отмены. Если чаевых нет, укажи 0.").font(.footnote).foregroundStyle(.secondary)
       if !pending.isEmpty { Button("Показать пропуски · \(pending.count)") { filter = .pending } }
       if paid.isEmpty { Text("Все заказы отменены. Вернись к трассе и удали черновик.").foregroundStyle(.orange) }
@@ -480,12 +580,12 @@ struct LiveTripView: View {
     return Map {
       if path.count >= 2 {
         MapPolyline(coordinates: path.map(\.coordinate))
-          .stroke(Color.blue.opacity(0.9), style: StrokeStyle(lineWidth: 4, dash: road == nil ? [6, 6] : []))
+          .stroke(Color.blue.opacity(0.85), style: StrokeStyle(lineWidth: 2.5, dash: road == nil ? [5, 5] : []))
       }
       if let depot {
         Annotation("Склад", coordinate: depot.coordinate) {
           Button { TripNavigator.open(route.warehouse.tripAddress, point: depot) { issue = $0 } } label: {
-            Image(systemName: "building.2.fill").padding(9).background(Color.kxPurple, in: Circle()).foregroundStyle(.white)
+            KXWarehouseMarker()
           }
         }
       }

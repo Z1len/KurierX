@@ -24,10 +24,10 @@ struct TripPlanEditor: View {
             Text("В списке · \(count)").font(.caption).foregroundStyle(.secondary)
             Picker("Тип трассы", selection: $type) {
               ForEach(RouteType.allCases) { value in Text(value == .region ? "Region ×2" : value.rawValue).tag(value) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented).disabled(route.startedAt != nil)
             Picker("Склад", selection: $warehouse) {
               ForEach(Warehouse.allCases) { Text($0.rawValue).tag($0) }
-            }
+            }.disabled(route.startedAt != nil)
             if warehouse == .opatovice {
               KXInput(title: "Адрес склада в Opatovice", text: $depot)
               Text("Без адреса навигатор покажет центр города.").font(.footnote)
@@ -36,13 +36,14 @@ struct TripPlanEditor: View {
           Text("Километраж трассы").font(.headline)
           KXInput(title: "Можно пропустить", text: $km, keyboard: .decimalPad)
           if !warning.isEmpty { Text(warning).font(.footnote).foregroundStyle(.orange) }
-          KXPrimaryButton(title: "Сохранить") { save() }
+          KXPrimaryButton(title: route.confirmed ? "Сохранить километры" : "Задать норму") { save() }
         }.padding(16)
       }
       .background(Color.kxBackground)
       .navigationTitle(route.confirmed ? "Изменить км" : "План трассы")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } }; KeyboardDoneToolbar() }
+      .kxBackButton()
+      .kxKeyboardDismissal()
       .onAppear {
         orders = String(route.factualOrders)
         km = route.distanceKm.map { String($0) } ?? ""
@@ -52,14 +53,16 @@ struct TripPlanEditor: View {
   }
 
   private func save() {
+    KXKeyboard.dismiss()
     guard route.deletedAt == nil else { warning = "Трасса уже удалена."; return }
     let distance = Double(km.replacingOccurrences(of: ",", with: "."))
     if !km.isEmpty && !(0.0...5000.0).contains(distance ?? -1) { warning = "Проверь километраж трассы."; return }
     if !route.confirmed {
-      guard route.startedAt == nil, let total = Int(orders), (1...999).contains(total), total >= count else {
+      guard let total = Int(orders), (1...999).contains(total), total >= count else {
         warning = "Проверь план. В списке уже \(count) заказов."; return
       }
-      route.factualOrders = total; route.warehouse = warehouse; route.type = type
+      route.factualOrders = total
+      if route.startedAt == nil { route.warehouse = warehouse; route.type = type }
     }
     route.distanceKm = distance
     audit(context, action: "ROUTE_PLAN_EDIT", entityType: "Route", entityID: route.id.uuidString,
@@ -72,6 +75,7 @@ struct TripPlanEditor: View {
 struct TripOrderEditor: View {
   let route: Route
   let customer: Customer?
+  var reviewing = false
   @Environment(\.modelContext) private var context
   @Environment(\.dismiss) private var dismiss
   @Query private var all: [Customer]
@@ -93,6 +97,7 @@ struct TripOrderEditor: View {
   @State private var loading = false
   @State private var installed = false
   private var active: Bool { route.startedAt != nil }
+  private var checkingHistory: Bool { active && reviewing }
   private var editedAddress: Bool {
     guard let customer else { return false }
     return customer.tripAddressKey != AddressMark.canonical(address)
@@ -121,25 +126,25 @@ struct TripOrderEditor: View {
           KXInput(title: "Заметка заказа", text: $note)
           if active { Toggle("Заказ отменён", isOn: $cancelled) }
           if !warning.isEmpty { Text(warning).foregroundStyle(.orange).font(.footnote) }
-          KXPrimaryButton(title: "Сохранить") { save(delivered: false) }
-          if active && !cancelled {
-            KXPrimaryButton(title: "Доставлено", icon: "checkmark.circle.fill") { save(delivered: true) }
-          }
-          if !active && customer != nil {
-            KXSecondaryButton(title: "Убрать из списка", destructive: true) { remove = true }
+          KXPrimaryButton(title: checkingHistory ? "Сохранить сверку" : "Сохранить") { save() }
+          if customer != nil {
+            KXSecondaryButton(title: "Удалить заказ", icon: "trash", destructive: true) {
+              KXKeyboard.dismiss()
+              remove = true
+            }
           }
         }.padding(16)
       }
-      .navigationTitle(active ? "Сверка доставки" : "Детали заказа")
+      .navigationTitle(checkingHistory ? "Сверка доставки" : "Детали заказа")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } }; KeyboardDoneToolbar() }
-      .scrollDismissesKeyboard(.interactively)
+      .kxBackButton()
+      .kxKeyboardDismissal()
       .background(Color.kxBackground)
       .onAppear { install() }
-      .alert("Убрать заказ из черновика?", isPresented: $remove) {
-        Button("Убрать", role: .destructive) { deleteOrder() }
+      .alert("Удалить ошибочный заказ из трассы?", isPresented: $remove) {
+        Button("Удалить", role: .destructive) { deleteOrder() }
         Button("Назад", role: .cancel) {}
-      }
+      } message: { Text("Остальные заказы сохранятся. Норма трассы не изменится автоматически.") }
     }
   }
 
@@ -180,14 +185,12 @@ struct TripOrderEditor: View {
     note = row.note; cancelled = row.cancelled
   }
   private func deleteOrder() {
-    guard !active, !route.confirmed, route.deletedAt == nil, let customer, customer.routeID == route.id else { return }
-    let remaining = TripLedger.orders(route, in: all).filter { $0.id != customer.id }
-    for (i, row) in remaining.enumerated() { row.photoOrder = i + 1; row.position = i + 1 }
-    context.delete(customer)
-    do { try context.save(); dismiss() }
+    guard let customer else { return }
+    do { try TripLedger.removeOrder(customer, from: route, all: all, context: context); dismiss() }
     catch { context.rollback(); warning = error.localizedDescription }
   }
-  private func save(delivered: Bool) {
+  private func save() {
+    KXKeyboard.dismiss()
     guard !route.confirmed, route.deletedAt == nil, customer?.deletedAt == nil,
           customer == nil || customer?.routeID == route.id else { warning = "Трасса уже изменилась."; return }
     let text = address.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -195,37 +198,47 @@ struct TripOrderEditor: View {
     let amount = Double(tips.replacingOccurrences(of: ",", with: "."))
     guard !AddressMark.canonical(text).isEmpty, text.count <= 200 else { warning = "Проверь адрес."; return }
     guard (-1...999).contains(count) else { warning = "Проверь количество пакетов."; return }
-    guard cancelled || (!delivered && tips.isEmpty) || (0...999_999.99).contains(amount ?? -1) else {
+    guard cancelled || tips.isEmpty || (0...999_999.99).contains(amount ?? -1) else {
       warning = "Введи чаевые или выбери «Без чаевых»."; return
     }
     let list = TripLedger.orders(route, in: all)
-    if customer == nil && (active || list.count >= 999) { warning = "Добавить заказ уже нельзя."; return }
     let index = list.count + 1
-    let wasDelivered = customer?.deliveredAt != nil
+    let wasChecked = customer?.historyCheckedAt != nil
+    let updatedTip = amount.map { Int64(($0 * 100).rounded()) }
+    let updatedCargo = cargo.trimmingCharacters(in: .whitespacesAndNewlines)
+    let changedFacts = customer.map {
+      $0.tripAddressKey != AddressMark.canonical(text) || $0.bags != count ||
+      $0.tipsHellers != updatedTip || ($0.cargo ?? "") != updatedCargo || $0.cancelled != cancelled
+    } ?? true
     do {
+      if customer == nil {
+        try TripLedger.validateAddition(to: route, all: all, address: text, bags: count,
+                                        tips: updatedTip)
+      }
       if transfer, editedAddress, let original = customer?.address { try AddressMark.transfer(from: original, to: text, context: context) }
       let row = customer ?? Customer(routeID: route.id, date: route.date, routeSequence: route.sequence,
         routeType: route.type, position: index, photoOrder: index, firstName: first, address: text)
       if customer == nil {
         context.insert(row)
-        route.factualOrders = max(route.factualOrders, index)
       }
       if row.address != text { row.latitude = nil; row.longitude = nil; row.geocodedAddress = nil }
       row.firstName = first.trimmingCharacters(in: .whitespaces); row.lastName = last.trimmingCharacters(in: .whitespaces)
       row.address = text; row.addressVerified = text == checked; row.normalizedAddress = RuianAddressService.normalize(text)
       row.bags = count; row.deliveryFloor = floor; row.deliveryWindow = window; row.note = note
-      row.cargo = cargo.trimmingCharacters(in: .whitespacesAndNewlines)
+      row.cargo = updatedCargo
       row.cancelled = cancelled
-      if cancelled { row.tipsHellers = nil; row.deliveredAt = nil }
-      else {
-        row.tipsHellers = amount.map { Int64(($0 * 100).rounded()) }
-        if delivered && !wasDelivered { row.deliveredAt = Date() }
+      if cancelled {
+        row.tipsHellers = nil; row.deliveredAt = nil
       }
+      else {
+        row.tipsHellers = updatedTip
+      }
+      TripLedger.updateHistoryCheck(row, reviewing: checkingHistory, factsChanged: changedFacts)
       row.sourceRaw = DataSource.correction.rawValue
       audit(context, action: "TRIP_ORDER_EDIT", entityType: "Customer", entityID: row.id.uuidString,
             details: "Трасса №\(route.sequence), заказ №\(row.position)")
       try context.save()
-      if delivered && !cancelled && !wasDelivered { KXReaction.order(row, context: context) }
+      if checkingHistory && row.historyCheckedAt != nil && !cancelled && !wasChecked { KXReaction.order(row, context: context) }
       dismiss()
     } catch { context.rollback(); warning = error.localizedDescription }
   }

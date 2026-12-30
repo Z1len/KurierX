@@ -42,6 +42,14 @@ jobs:
         id: trips
         continue-on-error: true
         run: bash Checks/Trips/run.sh
+      - name: Check scanner rejection and reconciliation
+        id: scanner
+        continue-on-error: true
+        run: bash Checks/Capture/run.sh
+      - name: Check map caching and cancellation
+        id: maps
+        continue-on-error: true
+        run: bash Checks/Maps/run.sh
       - uses: actions/cache@v4
         with:
           path: |
@@ -66,17 +74,29 @@ jobs:
           for app in KurierX KurierXPortal; do
             test -f "$app.app/Media/kx_van.webp"
             test -f "$app.app/stations.json"
+            test -f "$app.app/ThirdPartyLicenses/MaterialIcons.txt"
           done
       - name: Launch on an iPhone simulator
         timeout-minutes: 9
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: iphone-shift
-          path: ${{ runner.temp }}/shift.png
-          retention-days: 2
+          name: iphone-verification
+          path: |
+            ${{ runner.temp }}/first-launch*.png
+            ${{ runner.temp }}/shift*.png
+            ${{ runner.temp }}/*-ui.txt
+            ${{ runner.temp }}/*-launch.log
+            ${{ runner.temp }}/*-runtime.log
+            ${{ runner.temp }}/*-crashes/**
+            ${{ runner.temp }}/KurierX.log
+            ${{ runner.temp }}/KurierXPortal.log
+          retention-days: 7
       - name: Require domain checks
         if: always()
         run: |
           test "${{ steps.exam.outcome }}" = success
           test "${{ steps.trips.outcome }}" = success
+          test "${{ steps.scanner.outcome }}" = success
+          test "${{ steps.maps.outcome }}" = success

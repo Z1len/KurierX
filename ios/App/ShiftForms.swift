@@ -152,7 +152,8 @@ struct StartShiftSheet: View {
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
       .toolbar { KeyboardDoneToolbar() }
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .onAppear {
         let today = plans.filter { $0.deletedAt == nil && $0.date.sameDay(as: .now) }
         let stored = UserDefaults.standard.string(forKey: "kxDefaultWarehouse") ?? ""
@@ -260,7 +261,8 @@ struct CloseShiftSheet: View {
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
       .toolbar { KeyboardDoneToolbar() }
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
     }
   }
 

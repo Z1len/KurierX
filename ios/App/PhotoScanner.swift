@@ -93,6 +93,7 @@ struct ScannerView: View {
 
         HStack(spacing: 12) {
           Button {
+            KXKeyboard.dismiss()
             showCamera = true
           } label: {
             Label("Камера", systemImage: "camera.fill")
@@ -150,13 +151,14 @@ struct ScannerView: View {
       .padding(.horizontal, 18)
       .padding(.bottom, 24)
     }
-    .scrollDismissesKeyboard(.interactively)
+    .kxKeyboardDismissal()
+    .kxBackButton()
     .kxDismissKeyboardOnTap()
     .kxPageBackground()
     .navigationBarTitleDisplayMode(.inline)
-    .toolbar { KeyboardDoneToolbar() }
     .onChange(of: selectedPhotos) { _, items in
       guard !items.isEmpty else { return }
+      KXKeyboard.dismiss()
       Task { await processPhotoItems(items) }
     }
     .sheet(isPresented: $showCamera) {
@@ -206,6 +208,7 @@ struct ScannerView: View {
         icon: "chart.bar.doc.horizontal.fill",
         disabled: (Int(cumulativeOrders) ?? 0) <= 0
       ) {
+        KXKeyboard.dismiss()
         saveStatistics()
       }
     }
@@ -224,6 +227,7 @@ struct ScannerView: View {
         icon: "banknote.fill",
         disabled: (Double(financeAmount.replacingOccurrences(of: ",", with: ".")) ?? 0) <= 0
       ) {
+        KXKeyboard.dismiss()
         saveFinance()
       }
       Text("Фото сначала распознаётся, затем сумма и описание показываются здесь для проверки.")
@@ -238,6 +242,7 @@ struct ScannerView: View {
   }
 
   private func switchMode(_ newMode: Mode) {
+    KXKeyboard.dismiss()
     mode = newMode
     errorMessage = ""
     message = ""

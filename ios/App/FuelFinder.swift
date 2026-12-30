@@ -20,15 +20,16 @@ struct FuelResult: Identifiable, Sendable {
 }
 
 enum FuelRanking {
-  static func catalog() throws -> [FuelStation] {
+  private static let cachedCatalog: Result<[FuelStation], Error> = Result {
     struct Catalog: Decodable { let stations: [FuelStation] }
     guard let url = Bundle.main.url(forResource: "stations", withExtension: "json") else { throw TripMapError.station }
-    return try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url)).stations
+    return try JSONDecoder().decode(Catalog.self, from: Data(contentsOf: url)).stations.filter { $0.point.valid }
   }
+  static func catalog() throws -> [FuelStation] { try cachedCatalog.get() }
 
   static func nearby(_ start: KXPoint, stations: [FuelStation]) -> [FuelResult] {
     Array(stations.map { FuelResult(station: $0, distance: $0.point.meters(start)) }
-      .sorted { $0.distance < $1.distance }.prefix(24))
+      .sorted { $0.distance == $1.distance ? $0.id < $1.id : $0.distance < $1.distance }.prefix(24))
   }
 
   /// Pick a candidate on every leg, then fill the remaining slots by extra distance.
@@ -50,30 +51,36 @@ enum FuelRanking {
     let closest = stations.indices.sorted { distance[0][$0] < distance[0][$1] }
     for i in closest.prefix(5) where !chosen.contains(i) { chosen.append(i) }
     for i in stations.indices.sorted(by: { score[$0] < score[$1] }) where !chosen.contains(i) {
-      if chosen.count == 36 { break }
+      if chosen.count >= 36 { break }
       chosen.append(i)
     }
-    return chosen.map { stations[$0] }
+    return chosen.prefix(36).map { stations[$0] }
   }
 
-  static func rank(_ path: [KXPoint], stations: [FuelStation]) async throws -> [FuelResult] {
+  static func rank(_ path: [KXPoint], stations: [FuelStation],
+                   progress: (@Sendable ([FuelResult]) async -> Void)? = nil) async throws -> [FuelResult] {
+    try Task.checkCancellation()
     guard let start = path.first else { throw TripMapError.address }
+    guard !stations.isEmpty else { return [] }
     if path.count == 1 {
       let hits = nearby(start, stations: stations)
       let table = try await TripRoad.shared.table([start] + hits.map { $0.station.point }, nearby: true)
+      try Task.checkCancellation()
       let results = hits.indices.compactMap { i -> FuelResult? in
         guard let leg = table.edge(0, i + 1) else { return nil }
         return FuelResult(station: hits[i].station, distance: leg.meters, travel: leg.seconds)
       }
       if results.isEmpty { throw TripMapError.route }
-      return results.sorted { $0.rank < $1.rank }
+      return ordered(results)
     }
     var found = [String: FuelResult]()
     var meters = 0.0, seconds = 0.0
     for first in stride(from: 0, to: path.count - 1, by: 24) {
+      try Task.checkCancellation()
       let part = Array(path[first..<min(first + 25, path.count)])
       let candidates = corridor(part, stations: stations)
       let matrix = try await TripRoad.shared.table(part + candidates.map(\.point), nearby: false)
+      try Task.checkCancellation()
       for i in 0..<(part.count - 1) {
         guard let direct = matrix.edge(i, i + 1) else { throw TripMapError.route }
         for j in candidates.indices {
@@ -88,14 +95,30 @@ enum FuelRanking {
         meters += direct.meters
         seconds += direct.seconds
       }
+      if let progress, !found.isEmpty { await progress(ordered(Array(found.values))) }
     }
     if found.isEmpty { throw TripMapError.route }
-    return found.values.sorted { $0.rank == $1.rank ? $0.distance < $1.distance : $0.rank < $1.rank }
+    return ordered(Array(found.values))
+  }
+
+  private static func ordered(_ results: [FuelResult]) -> [FuelResult] {
+    results.sorted {
+      if $0.rank != $1.rank { return $0.rank < $1.rank }
+      if $0.distance != $1.distance { return $0.distance < $1.distance }
+      return $0.id < $1.id
+    }
   }
 }
 
 struct FuelFinderView: View {
   private let depot: String?
+  private let knownPoints: [String: KXPoint]
+  private struct SearchInput: Sendable {
+    let id: UUID
+    let start: String
+    let destinations: [String]
+    let euro, robin: Bool
+  }
   @State private var mode: Int
   @State private var stops: [String]
   @State private var includeDepot = true
@@ -109,13 +132,17 @@ struct FuelFinderView: View {
   @State private var path: [KXPoint] = []
   @State private var warning = ""
   @State private var busy = false
+  @State private var stage = ""
+  @State private var generation = UUID()
+  @State private var waitingForGPS: SearchInput?
   @State private var task: Task<Void, Never>?
   @State private var chosen: String?
   @State private var expanded = true
   @StateObject private var gps = TripGPS()
 
-  init(stops: [String] = [], depot: String? = nil) {
+  init(stops: [String] = [], depot: String? = nil, knownPoints: [String: KXPoint] = [:]) {
     self.depot = depot
+    self.knownPoints = knownPoints
     _stops = State(initialValue: stops)
     _mode = State(initialValue: stops.isEmpty ? 0 : 2)
   }
@@ -132,7 +159,7 @@ struct FuelFinderView: View {
       LazyVStack(alignment: .leading, spacing: 15) {
         DisclosureGroup("Параметры поиска", isExpanded: $expanded) { controls }
         if busy {
-          HStack { ProgressView(); Text("Считаю расстояния…"); Spacer(); Button("Остановить") { stop() } }
+          HStack { ProgressView(); Text(stage).font(.footnote); Spacer(); Button("Остановить") { stop() } }
         }
         if !warning.isEmpty { Text(warning).font(.footnote).foregroundStyle(.orange) }
         if let hit = shown.first(where: { $0.id == chosen }) ?? shown.first {
@@ -150,13 +177,16 @@ struct FuelFinderView: View {
     .background(Color.kxBackground)
     .navigationTitle("FuelFinder")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton(enabled: !stops.isEmpty)
+    .kxKeyboardDismissal()
     .onDisappear { stop() }
     .onReceive(gps.$fix) { fix in
-      guard busy, let c = fix?.coordinate else { return }
-      search(from: KXPoint(lat: c.latitude, lon: c.longitude))
+      guard busy, let input = waitingForGPS, generation == input.id, let c = fix?.coordinate else { return }
+      waitingForGPS = nil; gps.stop()
+      search(from: KXPoint(lat: c.latitude, lon: c.longitude), input: input)
     }
     .onReceive(gps.$failure) { message in
-      if let message, busy { warning = message; stop() }
+      if let message, busy, waitingForGPS != nil { warning = message; stop() }
     }
   }
 
@@ -188,9 +218,14 @@ struct FuelFinderView: View {
       Text("Адреса обрабатывает Apple, координаты для расчёта дорог получает OSRM.").font(.caption).foregroundStyle(.secondary)
       KXPrimaryButton(title: "Найти АЗС", icon: "fuelpump.fill", disabled: (!euro && !robin) || destinations.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
         stop()
+        KXKeyboard.dismiss()
         warning = ""; results = []; chosen = nil; path = []; busy = true
-        waypoints = destinations
-        if start.trimmingCharacters(in: .whitespaces).isEmpty { gps.request() } else { search(from: nil) }
+        let input = SearchInput(id: UUID(), start: start.trimmingCharacters(in: .whitespacesAndNewlines),
+                                destinations: destinations, euro: euro, robin: robin)
+        generation = input.id; waypoints = input.destinations
+        if input.start.isEmpty {
+          stage = "Определяю местоположение…"; waitingForGPS = input; gps.request()
+        } else { search(from: nil, input: input) }
       }
     }.padding(.top, 12).disabled(busy)
   }
@@ -223,36 +258,57 @@ struct FuelFinderView: View {
     }.padding(12).background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 14))
   }
 
-  private func stop() { task?.cancel(); gps.stop(); busy = false }
+  private func stop() {
+    generation = UUID(); waitingForGPS = nil
+    task?.cancel(); task = nil; gps.stop(); busy = false; stage = ""
+  }
   private func km(_ meters: Double) -> String { KXFormat.number(meters / 1000) + " км" }
   private func minutes(_ seconds: Double) -> String { "\(Int(ceil(seconds / 60))) мин" }
 
-  private func search(from gpsPoint: KXPoint?) {
+  private func search(from gpsPoint: KXPoint?, input: SearchInput) {
+    stage = gpsPoint == nil ? "Нахожу точку старта…" : "Показываю ближайшие АЗС…"
     task = Task { @MainActor in
-      defer { if !Task.isCancelled { busy = false } }
+      defer { if generation == input.id { busy = false; stage = ""; task = nil } }
       do {
+        await KXGeocoding.shared.seed(knownPoints)
         let origin: KXPoint
-        if let gpsPoint { origin = gpsPoint } else { origin = try await KXPoint.resolve(start) }
+        if let gpsPoint { origin = gpsPoint } else { origin = try await KXPoint.resolve(input.start) }
         try Task.checkCancellation()
-        let stations = try FuelRanking.catalog().filter { ($0.brand == "EuroOil" && euro) || ($0.brand == "RobinOil" && robin) }
+        guard generation == input.id else { return }
+        let stations = try FuelRanking.catalog().filter { ($0.brand == "EuroOil" && input.euro) || ($0.brand == "RobinOil" && input.robin) }
         path = [origin]
         results = FuelRanking.nearby(origin, stations: stations)
-        var route = [origin], known: [String: KXPoint] = [:]
-        for (i, address) in waypoints.enumerated() {
-          if let cached = known[address] { route.append(cached); continue }
-          guard let point = try? await KXPoint.resolve(address) else {
-            if !Task.isCancelled { warning = "Проверь точку \(i+1). Показаны ближайшие АЗС по прямой." }
-            return
-          }
-          try Task.checkCancellation()
-          known[address] = point; route.append(point)
-        }
-        let hits = try await FuelRanking.rank(route, stations: stations)
+        // The bundled catalog is usable immediately; these rows explicitly say "по прямой".
+        expanded = false
+        guard !stations.isEmpty else { warning = "В каталоге нет АЗС выбранных сетей."; return }
+        stage = input.destinations.isEmpty ? "Уточняю расстояния по дорогам…" : "Нахожу адреса трассы…"
+        let stops = try await KXGeocoding.shared.resolveAll(input.destinations)
         try Task.checkCancellation()
-        path = route; results = hits; chosen = nil; expanded = false
+        guard generation == input.id else { return }
+        let route = [origin] + stops
+        path = route
+        stage = "Уточняю расстояния по дорогам…"
+        let hits = try await FuelRanking.rank(route, stations: stations) { partial in
+          await MainActor.run {
+            guard generation == input.id, !Task.isCancelled else { return }
+            results = partial
+            if let selected = chosen, !partial.contains(where: { $0.id == selected }) { chosen = nil }
+          }
+        }
+        try Task.checkCancellation()
+        guard generation == input.id else { return }
+        results = hits
+        if let selected = chosen, !hits.contains(where: { $0.id == selected }) { chosen = nil }
       } catch {
-        if !Task.isCancelled {
-          warning = results.isEmpty ? "Проверь старт, GPS и каталог АЗС." : "Маршрутизация недоступна. Показаны расстояния по прямой."
+        if !Task.isCancelled, generation == input.id {
+          if results.isEmpty { warning = "Проверь старт, GPS и каталог АЗС."; expanded = true }
+          else if results.contains(where: { $0.travel != nil }) {
+            warning = "Уточнена только часть трассы. Показаны рассчитанные заезды; попробуй обновить поиск."
+          } else if !input.destinations.isEmpty, path.count == 1 {
+            warning = "Не удалось найти все адреса трассы. Сейчас показаны ближайшие к старту АЗС по прямой. Проверь адреса и повтори поиск."
+          } else {
+            warning = "Сервис дорог не ответил. Сейчас показаны ближайшие к старту АЗС по прямой."
+          }
         }
       }
     }
@@ -263,6 +319,7 @@ private struct FuelMap: View {
   let hit: FuelResult
   let path: [KXPoint]
   @State private var line: [KXPoint] = []
+  private struct Request: Hashable { let points: [KXPoint]; let road: Bool }
   private var segment: [KXPoint] {
     guard let first = path.first else { return [] }
     if let leg = hit.leg, path.indices.contains(leg+1) { return [path[leg], hit.station.point, path[leg+1]] }
@@ -273,8 +330,8 @@ private struct FuelMap: View {
       if let start = segment.first { Marker("Отсюда", coordinate: start.coordinate).tint(.blue) }
       if segment.count == 3 { Marker("Далее", coordinate: segment[2].coordinate).tint(.purple) }
       Marker(hit.station.brand, systemImage: "fuelpump.fill", coordinate: hit.station.point.coordinate).tint(.green)
-      if !line.isEmpty { MapPolyline(coordinates: line.map(\.coordinate)).stroke(.blue, lineWidth: 4) }
-    }.task(id: segment) {
+      if !line.isEmpty { MapPolyline(coordinates: line.map(\.coordinate)).stroke(.blue, lineWidth: 2.5) }
+    }.task(id: Request(points: segment, road: hit.travel != nil)) {
       line = []
       if hit.travel != nil, let route = try? await TripRoad.shared.route(segment), !Task.isCancelled { line = route.line }
     }

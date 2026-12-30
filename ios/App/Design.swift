@@ -263,32 +263,63 @@ struct KeyboardDoneToolbar: ToolbarContent {
     ToolbarItemGroup(placement: .keyboard) {
       Spacer()
       Button("Готово") {
-        UIApplication.shared.sendAction(
-          #selector(UIResponder.resignFirstResponder),
-          to: nil,
-          from: nil,
-          for: nil
-        )
+        KXKeyboard.dismiss()
       }
     }
   }
 }
 
+enum KXKeyboard {
+  @MainActor static func dismiss() {
+    UIApplication.shared.sendAction(
+      #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+    )
+  }
+}
+
+private struct KXBackNavigation: ViewModifier {
+  @Environment(\.dismiss) private var dismiss
+  var action: (() -> Void)?
+
+  func body(content: Content) -> some View {
+    content
+      .navigationBarBackButtonHidden(true)
+      .toolbar(.visible, for: .navigationBar)
+      .toolbar {
+        ToolbarItem(placement: .topBarLeading) {
+          Button {
+            KXKeyboard.dismiss()
+            if let action { action() } else { dismiss() }
+          } label: {
+            Label("Назад", systemImage: "chevron.left")
+          }
+          .accessibilityLabel("Назад")
+        }
+      }
+  }
+}
+
 extension View {
+  @ViewBuilder func kxBackButton(enabled: Bool = true, action: (() -> Void)? = nil) -> some View {
+    if enabled { modifier(KXBackNavigation(action: action)) }
+    else { self }
+  }
+
+  func kxKeyboardDismissal() -> some View {
+    scrollDismissesKeyboard(.interactively)
+      .toolbar { KeyboardDoneToolbar() }
+  }
+
   func kxDismissKeyboardOnTap() -> some View {
     contentShape(Rectangle())
       .onTapGesture {
-        UIApplication.shared.sendAction(
-          #selector(UIResponder.resignFirstResponder),
-          to: nil,
-          from: nil,
-          for: nil
-        )
+        KXKeyboard.dismiss()
       }
   }
 
   func kxPageBackground() -> some View {
     background(Color.kxBackground.ignoresSafeArea())
+      .toolbar(.visible, for: .navigationBar)
       .toolbarBackground(Color.kxBackground, for: .navigationBar)
       .toolbarBackground(.visible, for: .navigationBar)
   }

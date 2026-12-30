@@ -18,17 +18,63 @@ struct KXArtwork: View {
         else { Color.kxBackground }
     }
 }
+
+@MainActor private enum KXAudioPlayback {
+    private static var owners = Set<UUID>()
+
+    static func begin(_ owner: UUID) {
+        guard !owners.contains(owner) else { return }
+        do {
+            if owners.isEmpty {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode:.moviePlayback, options:[.mixWithOthers])
+                try session.setActive(true)
+            }
+            owners.insert(owner)
+        } catch {
+            // A call or another higher-priority session can prevent activation.
+            // Keep the clip dismissible and let the next playback try again.
+        }
+    }
+
+    static func end(_ owner: UUID) {
+        guard owners.remove(owner) != nil, owners.isEmpty else { return }
+        try? AVAudioSession.sharedInstance().setActive(false, options:.notifyOthersOnDeactivation)
+    }
+}
+
 final class KXFilmLayer: UIView {
     override class var layerClass: AnyClass { AVPlayerLayer.self }
     var surface: AVPlayerLayer { layer as! AVPlayerLayer }
     var current = ""
-    var listener: NSObjectProtocol?
+    var listeners: [NSObjectProtocol] = []
+    var observations: [NSKeyValueObservation] = []
     var periodic: Any?
+    var generation = UUID()
+    private let audioOwner = UUID()
+    var finished = false
+    var ready: () -> Void = {}
     var completion: () -> Void = {}
+    func setMuted(_ muted: Bool) {
+        surface.player?.isMuted = muted
+        if muted { KXAudioPlayback.end(audioOwner) }
+        else if surface.player != nil { KXAudioPlayback.begin(audioOwner) }
+    }
     func stop() {
+        generation = UUID()
+        observations.forEach { $0.invalidate() }
+        observations.removeAll()
         if let periodic { surface.player?.removeTimeObserver(periodic); self.periodic = nil }
-        if let listener { NotificationCenter.default.removeObserver(listener); self.listener = nil }
+        listeners.forEach { NotificationCenter.default.removeObserver($0) }
+        listeners.removeAll()
         surface.player?.pause(); surface.player = nil
+        KXAudioPlayback.end(audioOwner)
+    }
+    func finishOnce(_ token: UUID) {
+        guard generation == token, !finished else { return }
+        finished = true
+        stop()
+        completion()
     }
 }
 struct KXFilm: UIViewRepresentable {
@@ -37,26 +83,55 @@ struct KXFilm: UIViewRepresentable {
     var muted = false
     var cover = false
     var clock: ((Double) -> Void)? = nil
+    var ready: () -> Void = {}
     var completion: () -> Void = {}
     func makeUIView(context:Context) -> KXFilmLayer { KXFilmLayer() }
     func updateUIView(_ view:KXFilmLayer,context:Context) {
         view.completion = completion
+        view.ready = ready
         view.surface.videoGravity = cover ? .resizeAspectFill : .resizeAspect
-        if view.current == name { view.surface.player?.isMuted = muted; return }
+        if view.current == name { view.setMuted(muted); return }
         view.stop()
         view.current = name
-        guard let url = KXMedia.url(name,"mp4") else { DispatchQueue.main.async { view.completion() }; return }
-        let player = AVPlayer(url:url)
+        view.finished = false
+        let token = view.generation
+        guard let url = KXMedia.url(name,"mp4") else {
+            DispatchQueue.main.async { [weak view] in view?.finishOnce(token) }
+            return
+        }
+        let item = AVPlayerItem(url:url)
+        let player = AVPlayer()
+        view.observations.append(item.observe(\.status, options:[.initial,.new]) { [weak view] item, _ in
+            guard item.status == .failed else { return }
+            DispatchQueue.main.async { [weak view] in view?.finishOnce(token) }
+        })
+        view.observations.append(player.observe(\.status, options:[.initial,.new]) { [weak view] player, _ in
+            guard player.status == .failed else { return }
+            DispatchQueue.main.async { [weak view] in view?.finishOnce(token) }
+        })
+        view.observations.append(view.surface.observe(\.isReadyForDisplay, options:[.initial,.new]) { [weak view] layer, _ in
+            guard layer.isReadyForDisplay else { return }
+            DispatchQueue.main.async { [weak view] in
+                guard let view, view.generation == token, !view.finished else { return }
+                view.ready()
+            }
+        })
         player.isMuted = muted; view.surface.player = player
+        view.setMuted(muted)
         if let clock {
-            view.periodic = player.addPeriodicTimeObserver(forInterval: CMTime(value:1,timescale:15),queue:.main) { time in
-                if time.isNumeric { clock(time.seconds) }
+            view.periodic = player.addPeriodicTimeObserver(forInterval: CMTime(value:1,timescale:15),queue:.main) { [weak view] time in
+                if view?.generation == token, time.isNumeric { clock(time.seconds) }
             }
         }
-        view.listener = NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:player.currentItem,queue:.main) { [weak view] _ in
+        view.listeners.append(NotificationCenter.default.addObserver(forName:.AVPlayerItemDidPlayToEndTime,object:item,queue:.main) { [weak view] _ in
+            guard view?.generation == token else { return }
             if loop { view?.surface.player?.seek(to:.zero); view?.surface.player?.play() }
-            else { view?.completion() }
-        }
+            else { view?.finishOnce(token) }
+        })
+        view.listeners.append(NotificationCenter.default.addObserver(forName:.AVPlayerItemFailedToPlayToEndTime,object:item,queue:.main) { [weak view] _ in
+            view?.finishOnce(token)
+        })
+        player.replaceCurrentItem(with:item)
         player.play()
     }
     static func dismantleUIView(_ uiView:KXFilmLayer,coordinator:()) { uiView.stop() }
@@ -90,14 +165,18 @@ struct KXMoment: Codable, Identifiable {
     }
     static func order(_ customer:Customer,context:ModelContext) {
         let id = customer.id.uuidString
-        guard !customer.cancelled else { return }
-        if customer.tipValue >= 20000 { send(id,"memes/totem","Чаевые от 200 Kč") }
-        else if customer.tipValue >= 10000 { send(id,"memes/sotka","Чаевые от 100 Kč") }
-        else if customer.tipValue == 0 {
+        guard !customer.cancelled, customer.deletedAt == nil,
+              customer.historyCheckedAt != nil, let tips = customer.tipsHellers else { return }
+        if tips >= 20000 { send(id,"memes/totem","Чаевые от 200 Kč") }
+        else if tips >= 10000 { send(id,"memes/sotka","Чаевые от 100 Kč") }
+        else if tips == 0 {
             let from = customer.date.startOfDay, to = from.adding(days:1)
-            let descriptor = FetchDescriptor<Customer>(predicate:#Predicate { $0.date >= from && $0.date < to && $0.deletedAt == nil && $0.deliveredAt != nil },sortBy:[SortDescriptor(\.deliveredAt,order:.reverse)])
+            let descriptor = FetchDescriptor<Customer>(predicate:#Predicate {
+                $0.date >= from && $0.date < to && $0.deletedAt == nil &&
+                $0.historyCheckedAt != nil && $0.tipsHellers != nil && !$0.cancelled
+            },sortBy:[SortDescriptor(\.historyCheckedAt,order:.reverse)])
             let list = (try? context.fetch(descriptor)) ?? []
-            let count = list.prefix { $0.tipValue == 0 && !$0.cancelled }.count
+            let count = list.prefix { $0.tipsHellers == 0 }.count
             if count == 5 { send(id,"memes/coffee","Пять без чаевых подряд") }
         }
     }
@@ -160,32 +239,81 @@ struct KXMoment: Codable, Identifiable {
     }
 }
 
+private struct KXLaunchFinishedKey: EnvironmentKey {
+    static let defaultValue = true
+}
+extension EnvironmentValues {
+    var kxLaunchFinished: Bool {
+        get { self[KXLaunchFinishedKey.self] }
+        set { self[KXLaunchFinishedKey.self] = newValue }
+    }
+}
+
 struct KXMediaOverlay: ViewModifier {
     @State private var launch = UserDefaults.standard.object(forKey:"kxSplash") as? Bool ?? true
+    @State private var videoReady = false
+    @State private var launchDeadline: Date?
     @State private var clip:KXMoment?
     @AppStorage("kxCrowd") private var crowd = true
+    @AppStorage("kxMemeSound") private var memeSound = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
     func body(content: Content) -> some View {
         content
+            .environment(\.kxLaunchFinished, !launch || reduceMotion)
+            .task {
+                guard launch && !reduceMotion else { finishLaunch(); return }
+                // Keep the deadline on the root, independent of player/overlay lifetime.
+                let deadline = launchDeadline ?? Date().addingTimeInterval(5.3)
+                launchDeadline = deadline
+                do { try await Task.sleep(for:.seconds(max(0,deadline.timeIntervalSinceNow))) }
+                catch { return }
+                finishLaunch()
+            }
+            .onChange(of:reduceMotion) { _, value in if value { finishLaunch() } }
+            .onChange(of:phase) { _, value in
+                if value == .background { clip = nil; finishLaunch() }
+            }
             .onReceive(NotificationCenter.default.publisher(for:KXReaction.event)) { event in
                 if clip == nil { clip = event.object as? KXMoment }
             }
             .overlay {
                 if launch && !reduceMotion {
                     ZStack(alignment:.topTrailing) {
-                        Color.black.ignoresSafeArea()
-                        KXFilm(name:"kurierx_launch",muted:true,cover:true,completion:{ launch = false }).ignoresSafeArea()
-                        Button("Пропустить") { launch = false }.buttonStyle(.bordered).tint(.white).padding()
-                    }.task { try? await Task.sleep(for:.seconds(5.3)); if !Task.isCancelled { launch = false } }
+                        if videoReady { Color.black.ignoresSafeArea().allowsHitTesting(false) }
+                        KXFilm(name:"kurierx_launch",muted:true,cover:true,ready:{
+                            if launch { videoReady = true }
+                        },completion:finishLaunch)
+                            .opacity(videoReady ? 1 : 0)
+                            .ignoresSafeArea()
+                            .allowsHitTesting(false)
+                        Button("Пропустить",action:finishLaunch)
+                            .buttonStyle(.borderedProminent).tint(.black.opacity(0.7))
+                            .foregroundStyle(.white).padding()
+                    }
                 }
             }
             .fullScreenCover(item:$clip) { item in
                 ZStack(alignment:.topTrailing) {
                     Color.black.ignoresSafeArea()
-                    KXFilm(name: !crowd && item.path == "memes/record" ? "memes/record-music" : item.path, completion:{clip = nil})
+                    KXFilm(name: !crowd && item.path == "memes/record" ? "memes/record-music" : item.path,
+                           muted:!memeSound, completion:{clip = nil})
                         .onTapGesture { clip = nil }
-                    Button { clip = nil } label: { Image(systemName:"xmark.circle.fill").font(.largeTitle).foregroundStyle(.white).padding() }.accessibilityLabel("Закрыть")
+                    HStack {
+                        Button { memeSound.toggle() } label: {
+                            Image(systemName:memeSound ? "speaker.wave.2.fill" : "speaker.slash.fill")
+                                .font(.title2).frame(width:48,height:48)
+                        }.accessibilityLabel(memeSound ? "Выключить звук" : "Включить звук")
+                        Spacer()
+                        Button { clip = nil } label: {
+                            Image(systemName:"xmark.circle.fill").font(.largeTitle).frame(width:48,height:48)
+                        }.accessibilityLabel("Закрыть")
+                    }.foregroundStyle(.white).padding()
                 }.task { try? await Task.sleep(for:.seconds(35)); if !Task.isCancelled { clip = nil } }
             }
+    }
+    private func finishLaunch() {
+        launch = false
+        videoReady = false
     }
 }

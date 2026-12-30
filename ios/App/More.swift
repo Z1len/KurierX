@@ -50,7 +50,7 @@ struct MoreView: View {
         }.scrollPosition(id:$position,anchor:.top).kxPageBackground().navigationBarHidden(true)
     }
     private func row<V:View>(_ id:Int,_ name:String,_ text:String,_ symbol:String,@ViewBuilder view:()->V) -> some View {
-        NavigationLink(destination:view()) { KXSectionRow(title:name,subtitle:text,icon:symbol) }
+        NavigationLink(destination:view().toolbar(.visible,for:.navigationBar)) { KXSectionRow(title:name,subtitle:text,icon:symbol) }
             .buttonStyle(.plain).id(id)
     }
 }
@@ -62,6 +62,7 @@ struct ShiftOptions: View {
     @AppStorage("kxReminders") private var reminders = false
     @AppStorage("kxHumor") private var humor = true
     @AppStorage("kxCrowd") private var crowd = true
+    @AppStorage("kxMemeSound") private var memeSound = true
     @AppStorage("kxSplash") private var splash = true
     var body: some View {
         KXCard {
@@ -78,7 +79,10 @@ struct ShiftOptions: View {
                 TripNavigationPicker()
                 Divider()
                 Toggle("Юмор",isOn:$humor)
-                if humor { Toggle("Звук толпы при рекорде",isOn:$crowd) }
+                if humor {
+                    Toggle("Звук мемов",isOn:$memeSound)
+                    Toggle("Звук толпы при рекорде",isOn:$crowd)
+                }
                 Toggle("Заставка при запуске",isOn:$splash)
                 NavigationLink("Как пользоваться KurierX") { TutorialView() }
             }
@@ -106,12 +110,15 @@ struct KXRate: Codable {
 }
 
 struct TutorialView: View {
+    @Environment(\.dismiss) private var dismiss
+    var firstLaunch = false
     private let steps = [
         ("Начни смену","В шапке открой календарь и проверь план. Нажми «Встать во фронту», выбери склад и укажи количество колец.","calendar"),
-        ("Сканируй заказы","После вызова нажми «Упала рампа», затем «Сканировать заказы». Держи экран в фокусе. Перед сохранением проверь адреса, пакеты и чаевые.","viewfinder"),
+        ("Задай норму трассы","После вызова нажми «Упала рампа», затем «Сканировать заказы». Укажи число заказов и километры, подтверди норму и открой сканер списка.","number.square"),
+        ("Сканируй карточки","Держи в кадре карточку клиента целиком: имя, адрес, ташки и чаевые. Внизу видны последние четыре заказа. Повторный кадр не должен увеличивать счётчик.","viewfinder"),
         ("Проверь трассу","Открой список адресов, проверь дубли и метки, расставь остановки. Старт трассы фиксирует время выезда.","point.topleft.down.to.point.bottomright.curvepath"),
-        ("Отмечай доставку","Открой навигатор из карточки клиента. После доставки перейди к следующей точке. Незакрытая трасса остаётся на вкладке «Трасса».","location.fill"),
-        ("Возвращение","Отметь возвращение на склад, проверь отмены, число заказов и километраж. После подтверждения проверь кольца и расчёт на вкладке «Смена».","checkmark.circle.fill"),
+        ("Выполни трассу","Открой навигацию из карточки клиента. Незакрытая трасса остаётся во вкладке «Трасса». Факт выполнения заказов проверяется по истории рабочего телефона.","location.fill"),
+        ("Сверь историю","После возвращения на склад нажми «Сверить», затем «Сканировать историю». Сверка сопоставляет историю с уже сохранёнными заказами трассы. Проверь расхождения и удали ошибочные записи перед закрытием.","checkmark.circle.fill"),
         ("Работа с историей","Для упрощённого учёта включи этот режим в настройках до начала смены. В конце дня считай Historie zakázek и проверь разбиение по трассам.","clock.arrow.circlepath"),
         ("Сверка с порталом","В «Ещё» выбери Kurýrní portál и загрузи снимки экрана. В версии Portal можно начать системную трансляцию. Заверши её сразу после просмотра нужных страниц и проверь импорт.","rectangle.inset.filled.and.person.filled"),
         ("Закрытие и расчёт","Нажми «Закрыть смену». Когда план не выполнен, укажи причину. Отчёты учитывают закрытые трассы, доплаты, штрафы и авансы.","chart.bar.fill")
@@ -120,6 +127,7 @@ struct TutorialView: View {
         ScrollView {
             VStack(spacing:12) {
                 KXArtwork(name:"kx_van").scaledToFit().clipShape(RoundedRectangle(cornerRadius:18))
+                    .aspectRatio(16.0/7.0,contentMode:.fit)
                 ForEach(steps.indices,id:\.self) { i in
                     KXCard {
                         VStack(alignment:.leading,spacing:8) {
@@ -130,5 +138,12 @@ struct TutorialView: View {
                 }
             }.padding(16)
         }.navigationTitle("Как пользоваться").navigationBarTitleDisplayMode(.inline).kxPageBackground()
+            .kxBackButton()
+            .safeAreaInset(edge:.bottom,spacing:0) {
+                if firstLaunch {
+                    KXPrimaryButton(title:"Понятно, начать работу",icon:"checkmark") { dismiss() }
+                        .padding(16).background(Color.kxBackground)
+                }
+            }
     }
 }

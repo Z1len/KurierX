@@ -41,12 +41,14 @@ private struct KXProgress {
 }
 
 struct KXProgressView: View {
+    @Environment(\.dismiss) private var dismiss
     @Query private var routes:[Route]
     @Query private var customers:[Customer]
     @Query private var shifts:[Shift]
     @Query private var marks:[AddressMark]
     @Query private var prefs:[AppPreference]
     @State private var category = 0
+    @State private var section = 0
     @State private var preview:Int?
     @State private var worn = Set<Int>()
     @State private var unlocked = Set<Int>()
@@ -54,37 +56,49 @@ struct KXProgressView: View {
     @State private var history = KXMoment.history
     @AppStorage("kxHumor") private var humor = true
     @AppStorage("kxProfileSound") private var sound = true
+    @AppStorage("kxMemeSound") private var memeSound = true
     private var storage:String { "kxWardrobe." + AddressMark.scope }
 
     var body: some View {
         let base = Int(prefs.first { $0.key == "ordersBaseline" }?.value ?? "") ?? 0
         let state = KXProgress(shifts:shifts,routes:routes,customers:customers,marks:marks,baseline:base)
-        ScrollView {
-            LazyVStack(alignment:.leading,spacing:14) {
-                avatar(state)
-                achievements(state)
-                Text("Гардероб").font(.title2.bold())
-                KXDressing(worn:preview.map { change($0) } ?? worn)
-                ScrollView(.horizontal,showsIndicators:false) {
-                    HStack {
-                        ForEach(KXCatalog.categories.indices,id:\.self) { i in
-                            KXChip(title:KXCatalog.categories[i],selected:category == i) { category = i }
+        VStack(spacing:0) {
+            Picker("Раздел прогресса",selection:$section) {
+                Text("Горилла").tag(0)
+                Text("Гардероб").tag(1)
+                Text("Звания").tag(2)
+                Text("Мемы").tag(3)
+            }.pickerStyle(.segmented).padding(.horizontal,16).padding(.vertical,12)
+
+            ScrollView {
+                LazyVStack(alignment:.leading,spacing:14) {
+                    switch section {
+                    case 1:
+                        wardrobe(state)
+                    case 2:
+                        achievements(state)
+                        ranks(state)
+                    case 3:
+                        moments
+                    default:
+                        avatar(state)
+                        achievements(state)
+                        Button { section = 1 } label: {
+                            KXSectionRow(title:"Гардероб",subtitle:"Открыто \(unlocked.count) из \(KXCatalog.gifts.count) · надето \(worn.count)",icon:"tshirt.fill")
                         }
+                        .buttonStyle(.plain)
                     }
-                }
-                ForEach(KXCatalog.gifts.filter { category == 0 || $0.category == category }) { gift in
-                    garment(gift,points:state.scores[gift.metric] ?? 0)
-                }
-                Text("Моменты").font(.title2.bold())
-                Toggle("Юмор",isOn:$humor)
-                if history.isEmpty { Text("Здесь сохраняются награды и реакции на доставку.").foregroundStyle(.secondary) }
-                ForEach(history) { moment in
-                    Button { KXReaction.play(moment) } label: {
-                        KXSectionRow(title:moment.title,subtitle:KXFormat.shortDate(moment.time),icon:"play.circle.fill")
-                    }.buttonStyle(.plain)
-                }
-            }.padding(16)
+                }.padding(.horizontal,16).padding(.bottom,16)
+            }.id(section)
         }.kxPageBackground().navigationTitle("Мой прогресс").navigationBarTitleDisplayMode(.inline)
+        .kxBackButton {
+            if section == 0 { dismiss() }
+            else { section = 0 }
+        }
+        .onChange(of:section) { _, value in
+            action = false
+            if value == 3 { history = KXMoment.history }
+        }
         .onAppear {
             let defaults = UserDefaults.standard
             worn = Set(defaults.array(forKey:storage) as? [Int] ?? [])
@@ -95,6 +109,71 @@ struct KXProgressView: View {
             history = KXMoment.history
         }
     }
+
+    private func wardrobe(_ state:KXProgress) -> some View {
+        VStack(alignment:.leading,spacing:14) {
+            KXDressing(worn:preview.map { change($0) } ?? worn)
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack {
+                    ForEach(KXCatalog.categories.indices,id:\.self) { i in
+                        KXChip(title:KXCatalog.categories[i],selected:category == i) { category = i }
+                    }
+                }
+            }
+            ForEach(KXCatalog.gifts.filter { category == 0 || $0.category == category }) { gift in
+                garment(gift,points:state.scores[gift.metric] ?? 0)
+            }
+        }
+    }
+
+    private func ranks(_ state:KXProgress) -> some View {
+        ForEach(KXCatalog.ranks.indices,id:\.self) { i in
+            let rank = KXCatalog.ranks[i]
+            let earned = state.total >= rank.0
+            KXCard {
+                HStack(spacing:12) {
+                    KXArtwork(name:"medals/\(i)").scaledToFit().frame(width:58,height:58)
+                        .saturation(earned ? 1 : 0).opacity(earned ? 1 : 0.45)
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(rank.1).font(.headline)
+                        Text("\(rank.0) заказов").font(.subheadline).foregroundStyle(.secondary)
+                        if !earned {
+                            Text("Осталось \(rank.0 - state.total)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer(minLength:0)
+                    Image(systemName:earned ? "checkmark.seal.fill" : "lock.fill")
+                        .foregroundStyle(earned ? Color.kxGreen : Color.secondary)
+                }
+            }
+        }
+    }
+
+    private var moments: some View {
+        VStack(alignment:.leading,spacing:14) {
+            KXCard {
+                VStack(alignment:.leading,spacing:12) {
+                    Toggle("Юмор",isOn:$humor)
+                    Toggle("Звук мемов",isOn:$memeSound)
+                    Text("Награды и реакции сохраняются здесь. Нажми на запись, чтобы посмотреть её снова.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("История мемов").font(.title2.bold())
+            if history.isEmpty {
+                KXCard {
+                    Label("Мемы появятся после достижений и событий на смене.",systemImage:"play.rectangle")
+                        .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                }
+            }
+            ForEach(history) { moment in
+                Button { KXReaction.play(moment) } label: {
+                    KXSectionRow(title:moment.title,subtitle:KXFormat.shortDate(moment.time),icon:"play.circle.fill")
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
     private func avatar(_ state:KXProgress) -> some View {
         let form = state.level
         let pose = KXCatalog.forms[form-1]
@@ -194,9 +273,10 @@ private struct KXAvatar: View {
     let level:Int, worn:Set<Int>, muted:Bool
     @Binding var action:Bool
     @State private var seconds:Double = 0
+    @State private var visible = true
     var body: some View {
         let name = String(format:"ape/%02d-",level)+(action ? "action" : "idle")
-        KXFilm(name:name,loop:!action,muted:muted,clock:{ value in
+        KXFilm(name:name,loop:!action,muted:muted || !visible,clock:{ value in
             if !worn.isEmpty && !action { seconds = value }
         }, completion:{ action = false })
         .aspectRatio(16.0/9.0,contentMode:.fit)
@@ -210,6 +290,8 @@ private struct KXAvatar: View {
                 }
             }
         }
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
     }
     private func frame(_ id:Int,_ size:CGSize) -> CGRect {
         let growth = CGFloat(level-1)/21, samples = KXCatalog.anchors[level-1]

@@ -295,6 +295,8 @@ final class Route {
 @Model
 final class Customer {
   var deliveredAt: Date?
+  // A list scan may contain suggested tips; only history/manual review verifies them.
+  var historyCheckedAt: Date?
   var cargo: String?
   var deliveryWindow: String?
   var deliveryFloor: String?

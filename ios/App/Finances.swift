@@ -140,7 +140,8 @@ struct FinancialEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear {
         kind = entry?.kind ?? defaultKind
@@ -263,7 +264,8 @@ struct FinanceOCRImportSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear { kind = defaultKind }
       .onChange(of: photoItem) { _, item in
@@ -464,7 +466,8 @@ struct AutoExpenseEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear {
         kind = entry?.kind ?? .fuel
@@ -627,7 +630,8 @@ struct AdvanceEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear {
         date = entry?.date ?? Date.now
@@ -796,7 +800,8 @@ struct SalaryPaymentEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear {
         receivedDate = payment?.receivedDate ?? Date.now
@@ -934,7 +939,8 @@ struct GoalEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .onAppear {
         if let goal {

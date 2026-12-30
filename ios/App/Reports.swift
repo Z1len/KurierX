@@ -96,8 +96,8 @@ struct StatisticsView: View {
           HStack(spacing: 8) {
             ForEach(Period.allCases) { item in
               KXChip(title: item.rawValue, selected: period == item) {
-                period = item
                 if item == .custom { showDateRange = true }
+                else { period = item }
               }
             }
           }
@@ -190,7 +190,8 @@ struct StatisticsView: View {
     .kxPageBackground()
     .navigationBarHidden(true)
     .sheet(isPresented: $showDateRange) {
-      CustomPeriodSheet(start: $customStart, end: $customEnd)
+      CustomPeriodSheet(start: $customStart, end: $customEnd) { period = .custom }
+        .presentationDetents([.large])
     }
   }
 
@@ -232,34 +233,105 @@ struct CustomPeriodSheet: View {
   @Environment(\.dismiss) private var dismiss
   @Binding var start: Date
   @Binding var end: Date
+  let onApply: () -> Void
+  @State private var draftStart: Date
+  @State private var draftEnd: Date
+  @State private var editingStart = true
   @State private var errorMessage = ""
+
+  init(start: Binding<Date>, end: Binding<Date>, onApply: @escaping () -> Void = {}) {
+    _start = start
+    _end = end
+    self.onApply = onApply
+    _draftStart = State(initialValue: start.wrappedValue.startOfDay)
+    _draftEnd = State(initialValue: max(start.wrappedValue, end.wrappedValue).startOfDay)
+  }
 
   var body: some View {
     NavigationStack {
       ScrollView {
-        VStack(spacing: 18) {
-          KXHeader(title: "Выбрать период")
+        VStack(alignment: .leading, spacing: 18) {
+          Text("Выбери начало и конец периода в календаре.")
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+
+          HStack(spacing: 10) {
+            dateButton("Начало", date: draftStart, selected: editingStart) { editingStart = true }
+            Image(systemName: "arrow.right").foregroundStyle(.secondary)
+            dateButton("Конец", date: draftEnd, selected: !editingStart) { editingStart = false }
+          }
+
           KXCard {
-            VStack(spacing: 14) {
-              DatePicker("Начало", selection: $start, displayedComponents: .date)
-              DatePicker("Конец", selection: $end, displayedComponents: .date)
+            Group {
+              if editingStart {
+                DatePicker("Начало периода", selection: $draftStart, displayedComponents: .date)
+              } else {
+                DatePicker("Конец периода", selection: $draftEnd, in: draftStart..., displayedComponents: .date)
+              }
             }
+            .datePickerStyle(.graphical)
+            .labelsHidden()
+            .tint(.kxGreen)
+            .environment(\.locale, Locale(identifier: "ru_RU"))
           }
+
+          Text("\(KXFormat.shortDate(draftStart)) — \(KXFormat.shortDate(draftEnd)) · включительно")
+            .font(.subheadline.weight(.semibold))
+            .frame(maxWidth: .infinity, alignment: .center)
           KXErrorText(text: errorMessage)
-          KXPrimaryButton(title: "Применить", icon: "checkmark") {
-            guard end >= start else {
-              errorMessage = "Дата окончания не может быть раньше начала."
-              return
-            }
-            dismiss()
-          }
-          KXSecondaryButton(title: "Отмена") { dismiss() }
         }
         .padding(18)
       }
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationTitle("Выбрать период")
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 10) {
+          KXPrimaryButton(title: "Применить период", icon: "checkmark", action: apply)
+          KXSecondaryButton(title: "Отмена") { dismiss() }
+        }
+        .padding(18)
+        .background(Color.kxBackground)
+      }
+      .onChange(of: draftStart) { _, value in
+        if draftEnd < value { draftEnd = value }
+        errorMessage = ""
+      }
     }
+  }
+
+  private func dateButton(_ title: String, date: Date, selected: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      VStack(alignment: .leading, spacing: 6) {
+        Text(title).font(.caption).foregroundStyle(.secondary)
+        Text(date.formatted(.dateTime.day().month(.abbreviated).year().locale(Locale(identifier: "ru_RU"))))
+          .font(.subheadline.weight(.semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.75)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(12)
+      .background(selected ? Color.kxGreen.opacity(0.16) : Color.kxSurface, in: RoundedRectangle(cornerRadius: 14))
+      .overlay {
+        RoundedRectangle(cornerRadius: 14)
+          .stroke(selected ? Color.kxGreen : Color.clear, lineWidth: 1.5)
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("\(title): \(KXFormat.shortDate(date))")
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+
+  private func apply() {
+    guard draftEnd.startOfDay >= draftStart.startOfDay else {
+      errorMessage = "Дата окончания не может быть раньше начала."
+      return
+    }
+    start = draftStart.startOfDay
+    end = draftEnd.startOfDay
+    onApply()
+    dismiss()
   }
 }
 

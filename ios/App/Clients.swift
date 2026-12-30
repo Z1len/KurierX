@@ -266,7 +266,8 @@ struct CustomerEditorSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .toolbar { KeyboardDoneToolbar() }
       .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
       .sheet(isPresented: $tagging) { TripAddressEditor(address: address, position: customer?.tripCoordinate) }

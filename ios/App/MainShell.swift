@@ -6,6 +6,7 @@ struct MainShell: View {
     let isOwner: Bool
     @Environment(\.modelContext) private var context
     @Environment(\.scenePhase) private var phase
+    @Environment(\.kxLaunchFinished) private var launchFinished
     @State private var tab = 0
     @State private var morePosition: Int?
     @State private var guide = false
@@ -25,8 +26,8 @@ struct MainShell: View {
                 switch tab {
                 case 0: NavigationStack { ShiftHome(openTrip: { tab = 1 }, fuel: { tab = 2 }) }
                 case 1: NavigationStack {
-                    if let draft { LiveTripView(route: draft).id(draft.id) }
-                    else { LiveScanView() }
+                    if let draft { LiveTripView(route: draft, onBack: { tab = 0 }).id(draft.id) }
+                    else { LiveScanView(onBack: { tab = 0 }) }
                 }
                 case 2: NavigationStack { FuelFinderView() }
                 case 3: NavigationStack { StatisticsView() }
@@ -51,10 +52,15 @@ struct MainShell: View {
         .background(Color.kxBackground.ignoresSafeArea())
         .onAppear {
             DataIntegrityService.repairSoftDeleteCascades(in: context)
-            if !seen { guide = true; seen = true }
         }
-        .sheet(isPresented: $guide) {
-            NavigationStack { TutorialView().toolbar { Button("Готово") { guide = false } } }
+        .onChange(of:launchFinished,initial:true) { _, finished in
+            if finished && !seen { guide = true }
+        }
+        .fullScreenCover(isPresented: $guide) {
+            NavigationStack { TutorialView(firstLaunch:true) }
+                .preferredColorScheme(.dark)
+                .tint(.kxGreen)
+                .onAppear { seen = true }
         }
         .onChange(of: phase) { _, value in
             if value == .background { try? context.save() }

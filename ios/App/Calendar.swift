@@ -410,7 +410,8 @@ struct CalendarPlanEditorSheet: View {
         .padding(18)
       }
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .onAppear {
         selectedDate = plan?.date ?? date
         warehouse = plan?.warehouse ?? .liboc
@@ -540,7 +541,8 @@ struct CalendarImportReviewSheet: View {
       }
       .scrollDismissesKeyboard(.interactively)
       .kxPageBackground()
-      .navigationBarHidden(true)
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .onAppear { drafts = result.entries }
     }
   }

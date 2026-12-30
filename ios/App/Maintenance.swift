@@ -111,7 +111,11 @@ struct TrashView: View {
     }
     trash("Клиенты", removedOrders) { customer in
       restore(customer.displayName + " · " + customer.address, customer.id) {
-        try DataIntegrityService.changeOrder(customer, routes: routes, restore: true)
+        if let route = routes.first(where: { $0.id == customer.routeID && !$0.confirmed && $0.deletedAt == nil }) {
+          try TripLedger.restoreOrder(customer, to: route, all: customers, context: context)
+        } else {
+          try DataIntegrityService.changeOrder(customer, routes: routes, restore: true)
+        }
       }
     }
   }
