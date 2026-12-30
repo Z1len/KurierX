@@ -27,6 +27,10 @@ private func plan(_ count: Int) -> KXScanDraft {
     return result
 }
 
+private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
+    Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: KXScanCard.day(day)!)!
+}
+
 @main private struct CaptureChecks {
     static func main() throws {
         // Full cards, not just addresses; fields must not leak to the next client.
@@ -86,20 +90,61 @@ private func plan(_ count: Int) -> KXScanDraft {
 
         // History uses address/identity, never final tip as an identity key.
         let saved = Customer(address: "Evropská 15, Praha 160 00", name: "Jiří Novák", bags: 3, tip: 0)
+        let window = DateInterval(start: time("2026-12-30", 10, 0), end: time("2026-12-30", 15, 0))
         var historyCard = order(15); historyCard.bags = 3; historyCard.tip = 7_000
+        historyCard.completedDay = "2026-12-30"; historyCard.completedMinute = 675
         var history = KXScanDraft()
-        history.receive(observed([historyCard]), existing: [saved], counters: false, orders: true, reconciling: true)
+        history.receive(observed([historyCard]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
         check(history.cards.count == 1 && history.cards[0].updateID == saved.id && history.newCount == 0, "history updates the preexisting zero-tip customer")
-        history.receive(observed([order(99)]), existing: [saved], counters: false, orders: true, reconciling: true)
+        history.receive(observed([order(99)]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
         check(history.cards.count == 1 && history.held.count == 1 && history.newCount == 0, "unmatched history is held, never inserted")
         check(history.acceptReviewed(order(99), existing: [saved], reconciling: true, limit: 18) != nil, "manual history entry cannot insert a new route order")
         let sameHouse = Customer(address: saved.address, name: saved.displayName, bags: 3, tip: 900)
         var ambiguous = KXScanDraft()
-        ambiguous.receive(observed([historyCard]), existing: [saved,sameHouse], counters: false, orders: true, reconciling: true)
+        ambiguous.receive(observed([historyCard]), existing: [saved,sameHouse], counters: false, orders: true, reconciling: true, historyWindow: window)
         check(ambiguous.cards.isEmpty && ambiguous.held.count == 1, "ambiguous history match requires explicit selection")
         var selected = ambiguous.held[0]; selected.updateID = saved.id
-        check(ambiguous.acceptReviewed(selected, existing: [saved,sameHouse], reconciling: true, limit: 18) == nil, "manual disambiguation can select an existing order")
+        check(ambiguous.acceptReviewed(selected, existing: [saved,sameHouse], reconciling: true, limit: 18, historyWindow: window) == nil, "manual disambiguation can select an existing order")
         check(ambiguous.newCount == 0 && ambiguous.cards.count == 1 && ambiguous.held.isEmpty, "disambiguation never produces an addition")
+
+        // Old/future and undated history must not silently update a matching customer.
+        let dated = photo(["Doručeno v 30.12.2026 11:15", "Jiří Novák", "Evropská 15, Praha 160 00", "Tašky: 3", "Dýško: 70 Kč"])
+        check(dated.cards.first?.completedDay == "2026-12-30" && dated.cards.first?.completedMinute == 675, "explicit delivery date is retained")
+        check(dated.cards[0].explicitCompletion() == time("2026-12-30", 11, 15), "actual date and minute produce the timestamp")
+        var yesterday = historyCard; yesterday.completedDay = "2026-12-29"
+        var oldHistory = KXScanDraft()
+        oldHistory.receive(observed([yesterday]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(oldHistory.cards.isEmpty && oldHistory.held.count == 1, "old event stays held even when identity matches")
+        check(oldHistory.acceptReviewed(oldHistory.held[0], existing: [saved], reconciling: true, limit: 18, historyWindow: window) != nil, "old explicit date must be corrected before manual confirmation")
+        var future = historyCard; future.completedMinute = 960
+        check(future.historyProblem(in: window) != nil, "delivery after the current time is not accepted")
+        var early = historyCard; early.completedMinute = 590
+        check(early.historyProblem(in: window) != nil, "delivery before departure is not accepted")
+        var departureMinute = historyCard; departureMinute.completedMinute = 600
+        let preciseWindow = DateInterval(start: window.start.addingTimeInterval(20), end: window.end)
+        check(departureMinute.historyProblem(in: preciseWindow) == nil, "history has minute precision, so seconds within the departure minute are tolerated")
+        var noDate = historyCard; noDate.completedDay = nil
+        var undated = KXScanDraft()
+        undated.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(undated.cards.isEmpty && undated.held.count == 1 && undated.held[0].updateID == saved.id, "cropped date retains suggested match for explicit review")
+        check(undated.acceptReviewed(undated.held[0], existing: [saved], reconciling: true, limit: 18, historyWindow: window) == nil, "user can explicitly confirm a plausible undated match")
+        undated.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(undated.cards.count == 1 && undated.held.isEmpty, "confirmed cropped card does not reopen on every frame")
+        var laterComplete = KXScanDraft()
+        laterComplete.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        laterComplete.receive(observed([historyCard]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(laterComplete.cards.count == 1 && laterComplete.held.isEmpty, "fully read date resolves its earlier cropped evidence")
+        let overnight = DateInterval(start: time("2026-12-30", 23, 0), end: time("2026-12-31", 1, 0))
+        var midnight = historyCard; midnight.completedDay = "2026-12-31"; midnight.completedMinute = 30
+        check(midnight.historyProblem(in: overnight) == nil, "a route spanning midnight accepts next-day delivery")
+        midnight.completedDay = nil
+        check(midnight.historyProblem(in: overnight) != nil, "missing date after midnight still requires confirmation")
+        check(midnight.historyProblem(in: overnight, requireDate: false) == nil, "confirmed cropped time can resolve across midnight")
+        check(midnight.possibleCompletions(in: overnight) == [time("2026-12-31", 0, 30)], "inferred day uses the actual route interval, not shift midnight")
+        midnight.completedDay = "2026-02-30"
+        check(midnight.explicitCompletion() == nil && midnight.historyProblem(in: overnight) != nil, "invalid calendar dates never roll into another month")
+        var missingStamp = historyCard; missingStamp.completedMinute = nil; missingStamp.completedDay = nil
+        check(missingStamp.explicitCompletion() == nil && missingStamp.possibleCompletions(in: window).isEmpty, "unread time never invents deliveredAt")
 
         var evidence = KXScanEvidence()
         check(evidence.confirmed([order(1)]).isEmpty, "single unstable camera reading waits for confirmation")

@@ -50,6 +50,13 @@ jobs:
         id: maps
         continue-on-error: true
         run: bash Checks/Maps/run.sh
+      - name: Require domain checks
+        if: always()
+        run: |
+          test "${{ steps.exam.outcome }}" = success
+          test "${{ steps.trips.outcome }}" = success
+          test "${{ steps.scanner.outcome }}" = success
+          test "${{ steps.maps.outcome }}" = success
       - uses: actions/cache@v4
         with:
           path: |
@@ -93,10 +100,3 @@ jobs:
             ${{ runner.temp }}/KurierX.log
             ${{ runner.temp }}/KurierXPortal.log
           retention-days: 7
-      - name: Require domain checks
-        if: always()
-        run: |
-          test "${{ steps.exam.outcome }}" = success
-          test "${{ steps.trips.outcome }}" = success
-          test "${{ steps.scanner.outcome }}" = success
-          test "${{ steps.maps.outcome }}" = success
