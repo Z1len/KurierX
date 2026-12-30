@@ -383,7 +383,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                 includeMissingTips=history)
             val found=anchors.toMutableList()
             // Interleave recovery with fresh full frames when several cards are already readable.
-            val recoveryTurn = !lowLightFrame || anchors.size < 2 || frameNumber % 2 == 0
+            val recoveryTurn = history || !lowLightFrame || anchors.size < 2 || frameNumber % 2 == 0
             if(wantList && recoveryTurn) {
                 val regions=CardRecovery.regions(raw,anchors,bitmap.height,history)
                 if (regions.isNotEmpty()) {
