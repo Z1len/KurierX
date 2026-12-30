@@ -12,7 +12,7 @@ jobs:
     timeout-minutes: 55
     env:
       LAB_ROOT: /tmp/kx-private-ocr-${{ github.run_id }}
-      SOURCE_SHA: bc482063854daa5ee81a83772e9de5b28831897c
+      SOURCE_SHA: 46f36adfc001c7916c845fc878c0554d7ad666d3
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       INPUT_BRANCH: test/ocr-replay-272
