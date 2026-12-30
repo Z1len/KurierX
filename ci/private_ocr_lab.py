@@ -125,7 +125,7 @@ def replay():
             for label in ('list','history'):t.add(inputs/label,arcname=label,filter=owner)
         device(['push',str(transfer),'/data/local/tmp/frames.tar'])
         device(['shell','run-as',APP,'mkdir','-p','files'])
-        device(['shell','run-as',APP,'tar','-xf','/data/local/tmp/frames.tar','-C','files'],check=False)
+        device(['shell','run-as',APP,'tar','-xf','/data/local/tmp/frames.tar','-C','files'])
         truth=json.loads((inputs/'truth.json').read_text())
         device(['shell','am','start','-n',APP+'/cz.courierledger.ui.PrivateOcrReplay','--ei','orders',str(len(truth['list']) if isinstance(truth['list'],list) else len(truth['list']['bags']))])
         deadline=time.time()+900
@@ -139,7 +139,13 @@ def replay():
         raw=device(['exec-out','run-as',APP,'cat','files/private-replay.jsonl'])
         frames=[json.loads(line) for line in raw.splitlines() if line.strip()]
         expected=sum(len(list((inputs/label).glob('*.png'))) for label in ('list','history'))
-        assert len(frames)==expected
+        if len(frames)!=expected:
+            raise RuntimeError('Incomplete device output')
+        for label in ('list','history'):
+            count=len(list((inputs/label).glob('*.png')))
+            stamps=[f.get('ms') for f in frames if f.get('video')==label]
+            if not count or stamps != [250+i*500 for i in range(count)]:
+                raise RuntimeError('Missing or reordered frames: '+label)
         result.update(status='ok',truth=truth,frames=frames)
     except Exception as e:
         result.update(status='error',error=str(e))
