@@ -28,13 +28,13 @@ class PrivateOcrReplay : Activity() {
                     val votes=ScanVotes()
                     var rows=emptyList<Stop>()
                     for ((index,file) in frames.withIndex()) {
-                        val ms=index*500L
+                        val ms=250L+index*500L
                         if(ms>end) break
                         val bitmap=BitmapFactory.decodeFile(file.path) ?: error("Unreadable private frame")
                         val start=SystemClock.elapsedRealtime()
                         val read=reader.read(bitmap,true,history)
                         val cards=read.cards.map{it.card}
-                        rows=if(history) collectDay(rows,votes.cards(cards,true,wholeDay=true))
+                        rows=if(history) votes.collectDay(rows,cards)
                             else capture.read(rows,read.cards,intent.getIntExtra("orders",999),bitmap.width,bitmap.height).rows
                         fun stop(s: Stop)=JSONObject().put("address",s.address).put("name",s.fullName)
                             .put("bags",s.bags).put("tip",s.tip).put("previewTip",s.suggestedTip).put("time",s.window)
