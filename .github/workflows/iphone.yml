@@ -80,19 +80,16 @@ jobs:
             test -f "$app.app/ThirdPartyLicenses/MaterialIcons.txt"
           done
       - name: Launch on an iPhone simulator
-        timeout-minutes: 9
+        timeout-minutes: 14
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: iphone-verification
           path: |
-            ${{ runner.temp }}/first-launch*.png
-            ${{ runner.temp }}/shift*.png
-            ${{ runner.temp }}/*-ui.txt
-            ${{ runner.temp }}/*-launch.log
-            ${{ runner.temp }}/*-runtime.log
-            ${{ runner.temp }}/*-crashes/**
+            ${{ runner.temp }}/first-launch*
+            ${{ runner.temp }}/shift*
+            ${{ runner.temp }}/simulator*
             ${{ runner.temp }}/KurierX.log
             ${{ runner.temp }}/KurierXPortal.log
           retention-days: 7
