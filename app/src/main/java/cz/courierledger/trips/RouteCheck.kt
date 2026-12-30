@@ -336,6 +336,49 @@ object RouteCheck {
     internal class NameEvidence {
         private val seen = mutableMapOf<Pair<String,String>, Int>()
         private var current = emptySet<Pair<String,String>>()
+        private var preexisting: List<Stop>? = null
+        private val restorations = mutableMapOf<Pair<ScanIdentity,String>, Int>()
+        private var currentRestorations = emptySet<Pair<ScanIdentity,String>>()
+
+        fun begin(rows: List<Stop>) {
+            if (preexisting == null) preexisting = rows.toList()
+        }
+
+        private fun restorationFields(prior: Stop, next: Stop): Boolean {
+            val complete = next.scanIdentity() ?: return false
+            val priorTip = prior.tip ?: prior.suggestedTip
+            return prior.key == complete.address && prior.bags == complete.bags &&
+                (priorTip == null || priorTip == complete.tip)
+        }
+
+        private fun restorable(prior: Stop, next: Stop): Boolean =
+            restorationFields(prior,next) && !prior.addressEdited && !prior.cancelled && prior.cargo.isEmpty() &&
+                preexisting.orEmpty().none { matches(it,prior) } &&
+                next.personKey.split(' ').count { it.length >= 2 } >= 2 &&
+                next.personKey.length > prior.personKey.length &&
+                next.personKey.replace("rn","m") == prior.personKey.replace("rn","m")
+
+        // A held rn/m variant may supply evidence, but only two independent
+        // complete raw fingerprints may release it. Do not mix bag/tip variants
+        // or count multiple crops of one frame as additional observations.
+        fun observeRestorations(rows: List<Stop>, cards: List<Card>) {
+            begin(rows)
+            currentRestorations = cards.mapNotNull { card ->
+                val next = card.stop()
+                val prior = rows.singleOrNull { restorationFields(it,next) } ?: return@mapNotNull null
+                if (!restorable(prior,next)) return@mapNotNull null
+                next.scanIdentity()!! to next.personKey
+            }.toSet()
+            currentRestorations.forEach { id ->
+                restorations[id] = 1 + (restorations[id] ?: 0).coerceAtMost(1)
+            }
+        }
+
+        fun canRestoreName(prior: Stop, next: Stop): Boolean {
+            if (!restorable(prior,next)) return false
+            val id = next.scanIdentity()!! to next.personKey
+            return id in currentRestorations && restorations[id] == 2
+        }
 
         fun observe(cards: List<Card>) {
             current = cards.map { it.key to it.personKey }.toSet()
@@ -390,6 +433,7 @@ object RouteCheck {
     /** Combine only observations of the same customer. Separate scans at one
      * house require two independent sightings of each distinctly different name. */
     internal fun extend(old: List<Stop>, frame: List<Card>, expected: Int, names: NameEvidence?): List<Stop> {
+        names?.begin(old)
         val incoming = frame.filter { it.key.isNotBlank() }.map { it.stop() }
         if (incoming.isEmpty() || old.size > expected) return old
         val result = old.toMutableList()
@@ -399,8 +443,25 @@ object RouteCheck {
             // A repeated recipient spelling must never manufacture another slot.
             val duplicate = result.indices.singleOrNull { sameScan(result[it],next) }
             if (duplicate != null) {
-                result[duplicate] = fill(result[duplicate], next)
+                val prior = result[duplicate]
+                val filled = fill(prior, next)
+                // rn often collapses to m in the first blurred view. A later
+                // independent pair may restore it on the same complete capture
+                // fingerprint. Never rewrite a preloaded/manual recipient or
+                // accept an arbitrary longer name from another customer.
+                result[duplicate] = if (names?.canRestoreName(prior,next) == true) filled.copy(
+                    firstName = next.firstName, lastName = next.lastName) else filled
                 cursor = maxOf(cursor,duplicate + 1)
+                return@forEachIndexed
+            }
+            // The first accepted spelling may have lacked a preview tip.
+            // Restore only the unique row confirmed by raw complete readings;
+            // a fuzzy name alone still cannot donate fields or add a new order.
+            val restoration = result.indices.singleOrNull { names?.canRestoreName(result[it],next) == true }
+            if (restoration != null) {
+                result[restoration] = fill(result[restoration],next).copy(
+                    firstName = next.firstName, lastName = next.lastName)
+                cursor = maxOf(cursor,restoration + 1)
                 return@forEachIndexed
             }
             val same = result.indices.filter { matches(result[it],next) }
@@ -418,7 +479,20 @@ object RouteCheck {
                 // A clipped card may have inherited the previous viewer's name
                 // from the voting window. Never transfer its fields to that viewer.
                 if (names != null && prior.fullName.isNotBlank() &&
-                    (next.fullName.isBlank() || !names.visible(next))) return@forEachIndexed
+                    (next.fullName.isBlank() || !names.visible(next))) {
+                    // A current anonymous reading can still complete numeric
+                    // fields on one exact saved address. It must not donate
+                    // text from another card or overwrite a known/manual value.
+                    if (next.fullName.isBlank() && names.visible(next) && same.size == 1 &&
+                        prior.key == next.key && next.bags >= 0 &&
+                        !prior.addressEdited && !prior.cancelled && prior.cargo.isEmpty()) {
+                        result[existing] = prior.copy(
+                            bags = if (prior.bags == UNKNOWN_BAGS) next.bags else prior.bags,
+                            suggestedTip = prior.suggestedTip ?: next.suggestedTip)
+                        cursor = existing + 1
+                    }
+                    return@forEachIndexed
+                }
                 val filled = fill(prior, next)
                 // A manual correction wins over an apparently more complete OCR reading.
                 result[existing] = if (!prior.addressEdited && same.size == 1 && prior.key.length < next.key.length &&

@@ -109,4 +109,67 @@ class OrderFieldsTest {
         assertNull(plan("Dýško:\nCena: 99,00 Kč").suggestedTip)
         assertTrue(FrameReader.cards(OcrText("Smyšlená 4\nDýško: 15,00",.9),true).isEmpty())
     }
+
+    @Test fun clippedPriceLabelAndMisreadCurrencyNeverSplitAnOrder() {
+        for (currency in listOf("Ko", "K0", "Kо")) {
+            val text = "Eva Vzorová\nModelová 123/4, Testov 10000\n" +
+                "ena 1 234,56 $currency\nDýško: 0,00 Kč\nTašky: A(3) - C(3) - F(0) - (6)"
+            val cards = FrameReader.cards(OcrText(text,.93),false)
+            assertEquals(currency,1,cards.size)
+            assertEquals("Modelová 123/4, Testov 10000",cards.single().address)
+            assertEquals(6,cards.single().bags)
+            assertEquals(0L,cards.single().suggestedTip)
+            val votes = ScanVotes()
+            votes.cards(cards,false)
+            val saved = RouteCheck.extend(emptyList(),votes.cards(cards,false),12)
+            assertEquals(1,saved.size)
+            assertEquals(6,saved.single().bags)
+        }
+    }
+
+    @Test fun numberedStreetsAndRealLocalitiesSurviveAmountExclusion() {
+        for (address in listOf("17. listopadu 123/4, Testov 10000", "Vzorová 72, Kopaniny 12345")) {
+            val card=FrameReader.cards(OcrText("Eva Vzorová\n$address\nDýško: 0,00 Kč\nTašky: 6",.93),false).single()
+            assertEquals(address,card.address)
+            assertEquals(6,card.bags)
+        }
+    }
+
+
+    @Test fun ambiguousCurrencyIsExcludedWithoutGuessingATip() {
+        val text="Eva Vzorová\nModelová 123/4, Testov 10000\nCena: 99,00 Kč\n" +
+            "Dýško: 20,00 Ko\nTašky: 6"
+        val card=FrameReader.cards(OcrText(text,.93),false).single()
+        assertEquals("Modelová 123/4, Testov 10000",card.address)
+        assertNull(card.suggestedTip)
+        assertTrue(FrameReader.cards(OcrText(text,.93),true).isEmpty())
+    }
+
+    @Test fun semicolonOnTipLabelPreservesInlineAndDetachedAmounts() {
+        for (history in listOf(false,true)) {
+            for ((printed,expected) in listOf("0,00 Kč" to 0L,"12,50 Kč" to 1250L)) {
+                for (detail in listOf("Dýško; $printed","Dýško;\n$printed")) {
+                    val text="Eva Vzorová\nSmyšlená 12/8, Testov 10000\n" +
+                        "Cena: 99,00 Kč\n$detail\nTašky: 6"
+                    val card=FrameReader.cards(OcrText(text,.93),history).single()
+                    assertEquals(detail,expected,if (history) card.tip else card.suggestedTip)
+                }
+            }
+        }
+    }
+
+    @Test fun semicolonNeverMakesANeighbouringPriceBecomeATip() {
+        for (detail in listOf(
+            "Cena;\nDýško;\n899,00 Kč",
+            "Cena;\nDýško;\n899,00 Kč\n20,00 Kč",
+            "Dýško;\n899,00 Kč\n20,00 Kč",
+            "Cena; 99,00 Kč\nDýško;",
+            "Dýško;\nCena: 99,00 Kč"
+        )) {
+            val frame=OcrText("Eva Vzorová\nSmyšlená 12/8, Testov 10000\n$detail\nTašky: 6",.93)
+            assertNull(detail,FrameReader.cards(frame,false).single().suggestedTip)
+            assertTrue(detail,FrameReader.cards(frame,true).isEmpty())
+        }
+    }
+
 }

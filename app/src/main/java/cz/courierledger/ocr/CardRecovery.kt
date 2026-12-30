@@ -83,7 +83,18 @@ internal object CardRecovery {
         if (!history && a.suggestedTip!=null && b.suggestedTip!=null && a.suggestedTip!=b.suggestedTip) return null
         val fullerName=needsName(a) && !needsName(b) && a.bags>=0 && a.bags==b.bags &&
             b.personKey.split(' ').any { nearToken(a.personKey.substringAfterLast(' '),it) }
-        if (a.personKey.isNotEmpty() && b.personKey.isNotEmpty() && a.personKey != b.personKey && !fullerName) return null
+        if (a.personKey.isNotEmpty() && b.personKey.isNotEmpty() && a.personKey != b.personKey && !fullerName) {
+            // Scaling this same isolated card can change "rn" to "m". Recover
+            // only its missing amount; keep the original name and other fields.
+            // A name change still needs independent camera-frame observations.
+            val missingAmount=if(history) a.tip==null && b.tip!=null
+                else a.suggestedTip==null && b.suggestedTip!=null
+            val sameCard=a.key==b.key && a.bags>=0 && a.bags==b.bags &&
+                !needsName(a) && !needsName(b) &&
+                a.personKey.replace("rn","m")==b.personKey.replace("rn","m")
+            if (!missingAmount || !sameCard) return null
+            return before.copy(card=if(history) a.copy(tip=b.tip) else a.copy(suggestedTip=b.suggestedTip))
+        }
         if (a.bags >= 0 && b.bags >= 0 && a.bags != b.bags) return null
         val address=if(prefix) b.address else a.address
         return before.copy(box=before.box.copy(text=address,

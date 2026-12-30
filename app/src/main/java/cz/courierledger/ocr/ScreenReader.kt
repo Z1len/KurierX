@@ -345,7 +345,7 @@ internal class ScreenReader(private val recognizer:TextRecognizer) {
                         nextRegion=(start+n+1)%regions.size
                         val before=anchors.getOrNull(zone.index)
                         retries++
-                        val part=region(bitmap,zone.top,zone.bottom,before?.card?.fullName.isNullOrBlank()) ?: continue
+                        val part=region(bitmap,zone.top,zone.bottom,before?.card?.let(CardRecovery::needsName) ?: true) ?: continue
                         val read=FrameReader.locate(part,history,startedAt,
                             includeMissingTips=history).singleOrNull() ?: continue
                         val better=CardRecovery.combine(zone,before,read,history) ?: continue
