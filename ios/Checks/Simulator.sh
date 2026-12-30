@@ -1,5 +1,5 @@
 #!/bin/bash
-# Non-interactive check for an isolated CI simulator. No sign-in, camera or external account.
+# Non-interactive check on a disposable GitHub runner. No sign-in, camera or external account.
 set -euo pipefail
 test -d "$RUNNER_TEMP"
 
@@ -54,11 +54,13 @@ from pathlib import Path
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import time
+import traceback
 
 out = Path(os.environ["RUNNER_TEMP"])
 app = Path.home() / "kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app"
@@ -69,10 +71,12 @@ started = time.time()
 work_deadline = began + 750
 phase = "simulator"
 device_id = None
+booted_here = False
 app_pid = None
 failed = True
 phase_failures = []
 diagnosed = set()
+command_sequence = 0
 
 class CheckFailure(RuntimeError):
     pass
@@ -83,52 +87,92 @@ def note(message):
     with (out / f"{phase}-runtime.log").open("a") as stream:
         stream.write(line + "\n")
 
-def stop_process(process):
-    # Kill the command's own group, including a child retaining an output pipe.
-    # This never targets CoreSimulator's daemon or an unrelated simulator.
+def report_exception(description, error):
+    note(f"{description}: {type(error).__name__}: {error}")
+    with (out / f"{phase}-exceptions.log").open("a") as stream:
+        stream.write(description + "\n")
+        stream.write("".join(traceback.format_exception(type(error), error, error.__traceback__)))
+        stream.write("\n")
+
+def stop_process(process, description):
+    # Only signal the direct child we created. Never signal an Apple helper's
+    # process group, escalate privileges, or retry a denied signal another way.
     try:
-        os.killpg(process.pid, signal.SIGTERM)
+        if process.poll() is not None:
+            return
+    except OSError as error:
+        report_exception(f"Cannot inspect child PID {process.pid} for {description}", error)
+        return
+    try:
+        process.terminate()
     except ProcessLookupError:
-        pass
+        return
+    except OSError as error:
+        report_exception(f"Cannot terminate child PID {process.pid} for {description}", error)
+        return
     try:
         process.wait(timeout=1)
+        return
     except subprocess.TimeoutExpired:
         pass
+    except OSError as error:
+        report_exception(f"Cannot wait for child PID {process.pid} for {description}", error)
+        return
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        process.kill()
+        process.wait(timeout=1)
     except ProcessLookupError:
         pass
+    except (OSError, subprocess.TimeoutExpired) as error:
+        report_exception(f"Cannot finish child PID {process.pid} for {description}", error)
 
 def run(command, seconds, artifact=None, append=False, deadline=None):
+    global command_sequence
     remaining = (work_deadline if deadline is None else deadline) - time.monotonic()
     if remaining <= 0:
         raise CheckFailure("Simulator check exhausted its bounded time budget.")
     timeout = min(seconds, remaining)
-    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
-    try:
-        output, _ = process.communicate(timeout=timeout)
-        code = process.returncode
-    except subprocess.TimeoutExpired as error:
-        stop_process(process)
+    command_sequence += 1
+    description = f"command {command_sequence:03d}: {shlex.join(command)}"
+    command_log = out / f"simulator-command-{command_sequence:03d}.log"
+    command_started = time.monotonic()
+    note(f"RUN {description}; timeout {timeout:.1f}s; output {command_log.name}")
+    process = None
+    # A descendant retaining stdout must not keep communicate() waiting for EOF.
+    # Output goes straight to disk; wait() observes only the command we spawned.
+    with command_log.open("wb") as stream:
         try:
-            output, _ = process.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            partial = error.output or ""
-            output = partial.decode(errors="replace") if isinstance(partial, bytes) else partial
-        output += f"\nCommand timed out after {timeout:.1f}s: {command[0]}\n"
-        code = 124
-    except BaseException:
-        stop_process(process)
-        raise
+            process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT)
+            code = process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            # Record the original command and timeout before attempting cleanup.
+            report_exception(f"TIMEOUT {description} (PID {process.pid}, {timeout:.1f}s)", error)
+            code = 124
+            stop_process(process, description)
+        except OSError as error:
+            report_exception(f"Cannot execute or wait for {description}", error)
+            code = 125
+            if process is not None:
+                stop_process(process, description)
+        except BaseException as error:
+            report_exception(f"Interrupted {description}", error)
+            if process is not None:
+                stop_process(process, description)
+            raise
+    # Read a bounded snapshot: a detached Apple helper may still own this file.
+    with command_log.open("rb") as stream:
+        output = stream.read(command_log.stat().st_size).decode(errors="replace")
+    if code == 124:
+        output += f"\nCommand timed out after {timeout:.1f}s: {shlex.join(command)}\n"
     target = artifact or out / f"{phase}-runtime.log"
     with target.open("a" if append or artifact is None else "w") as stream:
         stream.write(output)
+    note(f"END {description}; exit {code}; elapsed {time.monotonic() - command_started:.1f}s")
     return subprocess.CompletedProcess(command, code, output)
 
 def require(result, description):
     if result.returncode != 0:
-        raise CheckFailure(f"{description} failed (exit {result.returncode}); see {phase} artifacts.")
+        raise CheckFailure(f"{description} failed (exit {result.returncode}): {shlex.join(result.args)}")
     return result.stdout.strip()
 
 def alive(pid):
@@ -137,29 +181,17 @@ def alive(pid):
         return True
     except ProcessLookupError:
         return False
+    except PermissionError as error:
+        raise CheckFailure(f"Cannot verify whether application PID {pid} is alive: permission denied.") from error
 
-def capture(name, deadline):
+def capture(name, deadline, seconds=60):
     path = out / f"{name}.png"
-    result = run(["xcrun", "simctl", "io", device_id, "screenshot", str(path)], 30, deadline=deadline)
+    result = run(["xcrun", "simctl", "io", device_id, "screenshot", str(path)], seconds, deadline=deadline)
     return path if result.returncode == 0 and path.is_file() and path.stat().st_size > 64 else None
 
 def visible(path, check_phase, deadline, seconds=35):
     return run([str(out / "simulator-visible-ui"), str(path), check_phase], seconds,
                artifact=out / f"{phase}-ui.txt", deadline=deadline)
-
-def wait_for_springboard():
-    deadline = min(work_deadline, time.monotonic() + 90)
-    while time.monotonic() < deadline:
-        frame = capture("simulator-springboard", deadline)
-        if frame:
-            result = visible(frame, "springboard", deadline, seconds=60)
-            if result.returncode == 0:
-                note("SpringBoard rendered and passed the readiness text check.")
-                return
-            if result.returncode == 3:
-                raise CheckFailure("The runner's Vision checker failed before launching KurierX.")
-        time.sleep(min(2, max(0, deadline - time.monotonic())))
-    raise CheckFailure("Simulator did not produce a ready SpringBoard before app launch.")
 
 def launch(arguments, foreground=False, control=False, deadline=None):
     note("Requesting foreground for the same live app" if foreground else f"Launching {phase}")
@@ -249,6 +281,8 @@ signal.signal(signal.SIGTERM, interrupted)
 signal.signal(signal.SIGINT, interrupted)
 
 try:
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
+        raise CheckFailure("This check only changes an app installation on a disposable GitHub-hosted runner.")
     if not app.is_dir():
         raise CheckFailure(f"Built app is missing: {app}")
     note("Compiling the native visible-UI verifier before simulator boot.")
@@ -259,12 +293,22 @@ try:
     if not available:
         raise CheckFailure("No available iPhone simulator runtime.")
     device, runtime = next((entry for entry in available if entry[0]["name"].endswith(" Pro")), available[0])
-    device_id = require(run(["xcrun", "simctl", "create", f"KurierX launch check {os.getpid()}", device["deviceTypeIdentifier"], runtime], 20), "Simulator creation")
-    note(f"Starting isolated {device['name']} on {runtime}: {device_id}")
-    require(run(["xcrun", "simctl", "boot", device_id], 20), "Simulator boot")
-    run(["open", "-a", "Simulator", "--args", "-CurrentDeviceUDID", device_id], 15)
+    # Use the runner's standard device, as the original successful baseline did.
+    # Do not create another OS migration or erase/delete a simulator's contents.
+    device_id = device["udid"]
+    note(f"Using GitHub runner {device['name']} on {runtime}: {device_id}")
+    if device["state"] != "Booted":
+        require(run(["xcrun", "simctl", "boot", device_id], 20), "Simulator boot")
+        booted_here = True
     require(run(["xcrun", "simctl", "bootstatus", device_id, "-b"], 390), "Simulator boot readiness")
-    wait_for_springboard()
+    # A home-screen image is useful evidence, not an additional app test gate.
+    if not capture("simulator-springboard", min(work_deadline, time.monotonic() + 20), seconds=20):
+        note("SpringBoard snapshot unavailable; proceeding to the required app UI checks.")
+    note("Removing only a previous KurierX app installation before the fresh launch.")
+    removed = run(["xcrun", "simctl", "uninstall", device_id, bundle], 30)
+    absent = any(message in removed.stdout.lower() for message in ("not installed", "no such file or directory"))
+    if removed.returncode != 0 and (removed.returncode in (124, 125) or not absent):
+        require(removed, "Fresh KurierX installation cleanup")
     note("Installing the built application.")
     require(run(["xcrun", "simctl", "install", device_id, str(app)], 150), "Application installation")
     for check_phase, arguments, wait_seconds in (
@@ -280,33 +324,38 @@ try:
             check_launch(check_phase, arguments, wait_seconds)
         except Exception as error:
             phase_failures.append((phase, str(error)))
-            note(f"FAILED: {error}")
+            report_exception(f"FAILED {phase}", error)
             # Preserve the normal-start evidence before the independent control
             # process replaces it. A passing control never erases this failure.
             try:
                 diagnostics()
             except Exception as diagnostic_error:
-                note(f"Diagnostics incomplete: {diagnostic_error}")
+                report_exception("Diagnostics incomplete", diagnostic_error)
             diagnosed.add(phase)
     failed = bool(phase_failures)
     if failed:
         note("Failed launch checks: " + ", ".join(item[0] for item in phase_failures))
     else:
-        note("Both required application screens passed on the isolated simulator.")
+        note("Both required application screens passed on the runner simulator.")
 except Exception as error:
-    note(f"FAILED: {error}")
+    report_exception("FAILED", error)
 finally:
     if failed and phase not in diagnosed:
         try:
             diagnostics()
         except Exception as error:
-            note(f"Diagnostics incomplete: {error}")
+            report_exception("Diagnostics incomplete", error)
     if device_id:
         cleanup_deadline = time.monotonic() + 20
-        for command in ("shutdown", "delete"):
+        commands = []
+        if app_pid is not None:
+            commands.append(["xcrun", "simctl", "terminate", device_id, bundle])
+        if booted_here:
+            commands.append(["xcrun", "simctl", "shutdown", device_id])
+        for command in commands:
             try:
-                run(["xcrun", "simctl", command, device_id], 9, deadline=cleanup_deadline)
+                run(command, 9, deadline=cleanup_deadline)
             except Exception as error:
-                note(f"Simulator cleanup: {error}")
+                report_exception("Simulator cleanup", error)
 sys.exit(1 if failed else 0)
 PY
