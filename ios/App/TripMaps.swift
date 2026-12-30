@@ -40,6 +40,10 @@ struct KXMapCache<Key: Hashable, Value> {
   private var sequence: UInt64 = 0
   let capacity: Int
   let lifetime: TimeInterval
+  init(capacity: Int, lifetime: TimeInterval) {
+    self.capacity = capacity
+    self.lifetime = lifetime
+  }
   mutating func value(for key: Key, now: Date = .now) -> Value? {
     guard var entry = entries[key] else { return nil }
     guard now < entry.expires else { entries.removeValue(forKey: key); return nil }

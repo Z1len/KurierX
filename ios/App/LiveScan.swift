@@ -514,6 +514,32 @@ private struct KXScanDraft: Codable, Equatable {
         return nil
     }
 
+    /// Validate the resulting route, including untouched rows. Comparing only the
+    /// old values would miss two updates converging on one identity (or reject a
+    /// valid simultaneous change because a different row is about to move away).
+    func duplicateIssue(existing: [Customer]) -> String? {
+        var final: [String:(address: String, bags: Int?, tip: Int64?)] = [:]
+        for item in existing {
+            final["saved:" + item.id.uuidString] = (item.address, item.bags >= 0 ? item.bags : nil, item.tipsHellers)
+        }
+        for card in cards {
+            if let id = card.updateID, let item = existing.first(where: { $0.id == id }) {
+                final["saved:" + id.uuidString] = (item.address, card.bags ?? (item.bags >= 0 ? item.bags : nil), card.tip ?? item.tipsHellers)
+            } else {
+                final["new:" + card.id.uuidString] = (card.address, card.bags, card.tip)
+            }
+        }
+        var identities = Set<String>()
+        for row in final.values {
+            let key = KXScanCard.canonical(row.address)
+            guard !key.isEmpty, key.contains(where: \.isNumber), let bags = row.bags, let tip = row.tip else { continue }
+            if !identities.insert("\(key)|\(bags)|\(tip)").inserted {
+                return "Повтор заказа: совпадают адрес, ташки и чаевые. Проверьте карточки и устраните дубль."
+            }
+        }
+        return nil
+    }
+
     /// The same gate is used by manual entry, editing and held-card resolution.
     /// A failed admission leaves both the accepted list and held evidence intact.
     mutating func acceptReviewed(_ input: KXScanCard, existing: [Customer], reconciling: Bool, limit: Int, historyWindow: DateInterval? = nil) -> String? {
@@ -577,6 +603,10 @@ private struct KXScanDraft: Codable, Equatable {
                 }
                 if let reason = card.historyProblem(in: historyWindow) {
                     hold(card,reason:reason)
+                    continue
+                }
+                if cards.contains(where: { $0.updateID != item.id && $0.same(card) }) {
+                    hold(card,reason:"У другого заказа уже совпадают адрес, ташки и чаевые. Проверьте дубль перед сверкой.")
                     continue
                 }
                 heldCards?.removeAll { held in
@@ -1393,6 +1423,7 @@ struct LiveScanView: View {
         let wasSimple = simple
         let current = target
         let old = existing
+        if let issue = draft.duplicateIssue(existing: old) { message = issue; return }
         var editedIDs = Set<UUID>()
         var additions: [KXScanCard] = []
         var updates: [(KXScanCard,Customer)] = []
@@ -1400,10 +1431,10 @@ struct LiveScanView: View {
             if card.conflicting || card.key.isEmpty {
                 message = "Уточните данные заказа №\(i+1)."; return
             }
-            if draft.cards[..<i].contains(where: { $0.same(card) && $0.updateID == card.updateID }) {
+            if draft.cards[..<i].contains(where: { $0.same(card) }) {
                 message = "Заказ №\(i+1) повторяется. Совпадают адрес, ташки и чаевые."; return
             }
-            if old.contains(where: { card.same($0) && card.updateID != $0.id }) {
+            if !reconciling && old.contains(where: { card.same($0) && card.updateID != $0.id }) {
                 message = "Заказ №\(i+1) уже есть в трассе."; return
             }
             if reconciling, let issue = card.historyProblem(in: historyWindow, requireDate: !card.edited) {

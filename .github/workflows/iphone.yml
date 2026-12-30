@@ -34,21 +34,17 @@ jobs:
           plutil -lint KurierX.xcodeproj/project.pbxproj
       - name: Check Czech exam variants
         id: exam
-        continue-on-error: true
         run: |
           xcrun swiftc App/TrainingQuestions.swift Checks/Training/main.swift -o "$RUNNER_TEMP/exam"
           "$RUNNER_TEMP/exam"
       - name: Check route and backup round trips
         id: trips
-        continue-on-error: true
         run: bash Checks/Trips/run.sh
       - name: Check scanner rejection and reconciliation
         id: scanner
-        continue-on-error: true
         run: bash Checks/Capture/run.sh
       - name: Check map caching and cancellation
         id: maps
-        continue-on-error: true
         run: bash Checks/Maps/run.sh
       - name: Require domain checks
         if: always()

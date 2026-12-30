@@ -107,6 +107,22 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
         check(ambiguous.acceptReviewed(selected, existing: [saved,sameHouse], reconciling: true, limit: 18, historyWindow: window) == nil, "manual disambiguation can select an existing order")
         check(ambiguous.newCount == 0 && ambiguous.cards.count == 1 && ambiguous.held.isEmpty, "disambiguation never produces an addition")
 
+        // Different existing IDs and names never waive address + bags + final-tip identity.
+        let neighbor = Customer(address: saved.address, name: "Anna Dvořáková", bags: 3, tip: 900)
+        var neighborHistory = historyCard; neighborHistory.id = UUID(); neighborHistory.name = "Anna Dvořáková"
+        var converging = KXScanDraft()
+        converging.receive(observed([historyCard,neighborHistory]), existing: [saved,neighbor], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(converging.cards.count == 1 && converging.held.count == 1 && converging.newCount == 0, "two history IDs converging on one identity are held as a duplicate")
+        var firstUpdate = historyCard; firstUpdate.updateID = saved.id
+        var secondUpdate = neighborHistory; secondUpdate.updateID = neighbor.id
+        var legacyDuplicate = KXScanDraft(); legacyDuplicate.cards = [firstUpdate,secondUpdate]
+        check(legacyDuplicate.duplicateIssue(existing: [saved,neighbor]) != nil, "save validation catches equal final identities across different update IDs")
+        firstUpdate.tip = 900; secondUpdate.tip = 0
+        var swapped = KXScanDraft(); swapped.cards = [firstUpdate,secondUpdate]
+        check(swapped.duplicateIssue(existing: [saved,neighbor]) == nil, "simultaneous nonduplicate changes compare resulting rows, not stale old tips")
+        var unchangedCollision = KXScanDraft(); unchangedCollision.cards = [firstUpdate]
+        check(unchangedCollision.duplicateIssue(existing: [saved,neighbor]) != nil, "an update cannot collide with an untouched saved row")
+
         // Old/future and undated history must not silently update a matching customer.
         let dated = photo(["Doručeno v 30.12.2026 11:15", "Jiří Novák", "Evropská 15, Praha 160 00", "Tašky: 3", "Dýško: 70 Kč"])
         check(dated.cards.first?.completedDay == "2026-12-30" && dated.cards.first?.completedMinute == 675, "explicit delivery date is retained")

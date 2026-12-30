@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 vision = Path('Shared/KXVision.swift').read_text()
 scan = Path('App/LiveScan.swift').read_text()
-parts = ['import Foundation']
+parts = ['import Foundation\nimport CoreGraphics']
 parts.append(Path('Checks/Capture/stubs.swift').read_text())
 parts.append(vision[vision.index('struct KXBox:'):vision.index('enum KXVision {')])
 parts.append(vision[vision.index('enum KXText {'):])

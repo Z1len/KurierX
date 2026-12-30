@@ -28,8 +28,14 @@ enum FuelRanking {
   static func catalog() throws -> [FuelStation] { try cachedCatalog.get() }
 
   static func nearby(_ start: KXPoint, stations: [FuelStation]) -> [FuelResult] {
-    Array(stations.map { FuelResult(station: $0, distance: $0.point.meters(start)) }
-      .sorted { $0.distance == $1.distance ? $0.id < $1.id : $0.distance < $1.distance }.prefix(24))
+    var results: [FuelResult] = stations.map { station in
+      FuelResult(station: station, distance: station.point.meters(start))
+    }
+    results.sort { (left: FuelResult, right: FuelResult) -> Bool in
+      if left.distance != right.distance { return left.distance < right.distance }
+      return left.id < right.id
+    }
+    return Array(results.prefix(24))
   }
 
   /// Pick a candidate on every leg, then fill the remaining slots by extra distance.
