@@ -1,0 +1,3 @@
+// Change the prefix here once when signing with your own Apple ID.
+KX_APP_ID = cz.courierledger.ios
+// DEVELOPMENT_TEAM = ABCDE12345
