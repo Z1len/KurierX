@@ -9,8 +9,15 @@ concurrency:
   group: iphone-272
   cancel-in-progress: true
 jobs:
+  syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: find ios/App ios/Shared ios/Broadcast -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse
   xcode:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:
@@ -24,6 +31,10 @@ jobs:
           xcodebuild -version
           find App Shared Broadcast -name '*.swift' -print0 | xargs -0 xcrun swiftc -frontend -parse
           plutil -lint KurierX.xcodeproj/project.pbxproj
+      - name: Check Czech exam variants
+        run: |
+          xcrun swiftc App/TrainingQuestions.swift Checks/Training/main.swift -o "$RUNNER_TEMP/exam"
+          "$RUNNER_TEMP/exam"
       - uses: actions/cache@v4
         with:
           path: |
@@ -31,7 +42,21 @@ jobs:
             ~/kx-derived/SourcePackages
             ~/kx-derived/Build
           key: iphone-272-firebase12-${{ runner.arch }}-v1
-      - name: Resolve packages and build broadcast extension
+      - name: Build for iPhone Simulator
         run: |
-          xcodebuild -resolvePackageDependencies -project KurierX.xcodeproj -scheme KurierX -derivedDataPath "$HOME/kx-derived"
-          xcodebuild -quiet -project KurierX.xcodeproj -target KurierXBroadcast -configuration Debug -sdk iphonesimulator ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build
+          set -o pipefail
+          for scheme in KurierX KurierXPortal; do
+            xcodebuild -quiet -project KurierX.xcodeproj -scheme "$scheme" \
+              -configuration Debug -destination 'generic/platform=iOS Simulator' \
+              -derivedDataPath "$HOME/kx-derived" ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" \
+              CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/$scheme.log"
+          done
+      - name: Check both bundles
+        run: |
+          cd "$HOME/kx-derived/Build/Products/Debug-iphonesimulator"
+          test -f KurierX.app/KurierX
+          test -f KurierXPortal.app/PlugIns/KurierXBroadcast.appex/KurierXBroadcast
+          for app in KurierX KurierXPortal; do
+            test -f "$app.app/Media/kx_van.webp"
+            test -f "$app.app/stations.json"
+          done

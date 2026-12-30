@@ -1,0 +1,266 @@
+import Charts
+import CryptoKit
+import FirebaseCore
+import LocalAuthentication
+import PhotosUI
+import Security
+import SwiftData
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import Vision
+
+// MARK: - Statistics
+
+struct StatisticsView: View {
+  enum Period: String, CaseIterable, Identifiable {
+    case day = "День"
+    case week = "Неделя"
+    case month = "Месяц"
+    case custom = "Период"
+    case all = "Всё"
+    var id: String { rawValue }
+  }
+
+  @Query(sort: \Shift.date, order: .reverse) private var shifts: [Shift]
+  @Query(sort: \Route.date, order: .reverse) private var routes: [Route]
+  @Query(sort: \Customer.date, order: .reverse) private var customers: [Customer]
+  @Query(sort: \FinancialEntry.date, order: .reverse) private var finances: [FinancialEntry]
+  @Query(sort: \FuelEntry.date, order: .reverse) private var expenses: [FuelEntry]
+  @Query(sort: \AdvanceEntry.date, order: .reverse) private var advances: [AdvanceEntry]
+
+  @State private var period: Period = .month
+  @State private var customStart =
+    Calendar.current.date(byAdding: .day, value: -30, to: Date.now) ?? Date.now
+  @State private var customEnd = Date.now
+  @State private var showDateRange = false
+
+  private var visibleShiftIDs: Set<UUID> {
+    Set(shifts.filter { $0.deletedAt == nil }.map(\.id))
+  }
+
+  private var filteredRoutes: [Route] {
+    routes.filter {
+      $0.confirmed && $0.deletedAt == nil && visibleShiftIDs.contains($0.shiftID) && included($0.date)
+    }
+  }
+
+  private var filteredShifts: [Shift] {
+    shifts.filter { $0.deletedAt == nil && included($0.date) }
+  }
+
+  private var routeResults: [(Route, RouteMoney)] {
+    filteredRoutes.map { ($0, EarningsCalculator.route($0, customers: customers)) }
+  }
+
+  private var orders: Int { filteredRoutes.reduce(0) { $0 + $1.factualOrders } }
+  private var rings: Int { filteredRoutes.reduce(0) { $0 + $1.type.rings } }
+  private var minutes: Int { filteredShifts.reduce(0) { $0 + $1.durationMinutes } }
+  private var base: Int64 { routeResults.reduce(Int64(0)) { $0 + $1.1.base } }
+  private var regionBonus: Int64 { routeResults.reduce(Int64(0)) { $0 + $1.1.regionBonus } }
+  private var tips: Int64 { routeResults.reduce(Int64(0)) { $0 + $1.1.tips } }
+  private var routeGross: Int64 { routeResults.reduce(Int64(0)) { $0 + $1.1.gross } }
+  private var bonuses: Int64 {
+    finances.filter { $0.deletedAt == nil && included($0.date) && $0.kind == .bonus }
+      .reduce(Int64(0)) { $0 + $1.amountHellers }
+  }
+  private var compensations: Int64 {
+    finances.filter { $0.deletedAt == nil && included($0.date) && $0.kind == .compensation }
+      .reduce(Int64(0)) { $0 + $1.amountHellers }
+  }
+  private var penalties: Int64 {
+    finances.filter { $0.deletedAt == nil && included($0.date) && $0.kind == .penalty }
+      .reduce(Int64(0)) { $0 + $1.amountHellers }
+  }
+  private var diesel: Int64 {
+    expenses.filter { $0.deletedAt == nil && included($0.date) }
+      .reduce(Int64(0)) { $0 + $1.amountHellers }
+  }
+  private var advance: Int64 {
+    advances.filter { $0.deletedAt == nil && included($0.date) }
+      .reduce(Int64(0)) { $0 + $1.amountHellers }
+  }
+  private var total: Int64 {
+    routeGross + bonuses + compensations - penalties - diesel - advance
+  }
+
+  var body: some View {
+    ScrollView {
+      VStack(spacing: 16) {
+        KXHeader(
+          title: "Отчёты"
+        )
+        .padding(.top, 10)
+
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 8) {
+            ForEach(Period.allCases) { item in
+              KXChip(title: item.rawValue, selected: period == item) {
+                period = item
+                if item == .custom { showDateRange = true }
+              }
+            }
+          }
+        }
+
+        if period == .custom {
+          Button {
+            showDateRange = true
+          } label: {
+            Label(
+              "\(KXFormat.shortDate(customStart)) — \(KXFormat.shortDate(customEnd))",
+              systemImage: "calendar.badge.clock"
+            )
+            .foregroundStyle(Color.kxGreen)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+
+        ReportHeader(payout: total, routes: filteredRoutes, customers: customers, period: period, customStart: customStart, customEnd: customEnd)
+        KXCard {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("\(orders) заказов")
+              .font(.system(size: 34, weight: .bold, design: .rounded))
+            Text("\(rings) колечек · \(filteredShifts.count) смен · \(KXFormat.duration(minutes))")
+              .foregroundStyle(.secondary)
+            Divider()
+            Text(
+              "OT \(filteredRoutes.filter { $0.type == .ot }.count) · Region \(filteredRoutes.filter { $0.type == .region }.count) · Express \(filteredRoutes.filter { $0.type == .express }.count)"
+            )
+            Text("Базовая оплата \(KXFormat.money(base))")
+            Text("Region \(KXFormat.money(regionBonus)) · чаевые \(KXFormat.money(tips))")
+            Text("По трассам \(KXFormat.money(routeGross))")
+              .font(.title2.bold())
+          }
+        }
+
+        LazyVGrid(
+          columns: [GridItem(.flexible()), GridItem(.flexible())],
+          spacing: 12
+        ) {
+          metric(KXFormat.money(orders > 0 ? total / Int64(orders) : 0), "Kč / заказ")
+          metric(KXFormat.money(minutes > 0 ? total * 60 / Int64(minutes) : 0), "Kč / час")
+          metric(
+            String(format: "%.2f", minutes > 0 ? Double(orders) * 60 / Double(minutes) : 0),
+            "Заказов / час")
+          metric(
+            String(format: "%.2f", minutes > 0 ? Double(rings) * 60 / Double(minutes) : 0),
+            "Колечек / час")
+          metric(KXFormat.money(orders > 0 ? tips / Int64(orders) : 0), "Чаевые / заказ")
+          metric(KXFormat.money(total), "Итого")
+        }
+
+        KXCard {
+          VStack(alignment: .leading, spacing: 9) {
+            Text("Финансы за выбранный период")
+              .font(.title2.bold())
+            LabeledContent("Трассы", value: KXFormat.money(routeGross))
+            LabeledContent("Бонусы", value: KXFormat.money(bonuses))
+            LabeledContent("Компенсации", value: KXFormat.money(compensations))
+            LabeledContent("Штрафы", value: "− \(KXFormat.money(penalties))")
+            LabeledContent("Дизель и авторасходы", value: "− \(KXFormat.money(diesel))")
+            LabeledContent("Авансы", value: "− \(KXFormat.money(advance))")
+            Divider()
+            LabeledContent("Итог", value: KXFormat.money(total))
+              .font(.headline)
+          }
+        }
+
+        if !filteredRoutes.isEmpty {
+          KXCard {
+            VStack(alignment: .leading, spacing: 10) {
+              Text("Заработок по трассам")
+                .font(.headline)
+              Chart(filteredRoutes) { route in
+                BarMark(
+                  x: .value("Дата", route.date, unit: .day),
+                  y: .value(
+                    "Kč", Double(EarningsCalculator.route(route, customers: customers).gross) / 100)
+                )
+                .foregroundStyle(Color.kxGreen.gradient)
+              }
+              .frame(height: 190)
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 18)
+      .padding(.bottom, 24)
+    }
+    .kxPageBackground()
+    .navigationBarHidden(true)
+    .sheet(isPresented: $showDateRange) {
+      CustomPeriodSheet(start: $customStart, end: $customEnd)
+    }
+  }
+
+  private func included(_ date: Date) -> Bool {
+    let calendar = Calendar.current
+    let now = Date.now
+    switch period {
+    case .day:
+      return calendar.isDateInToday(date)
+    case .week:
+      return calendar.dateInterval(of: .weekOfYear, for: now)?.contains(date) ?? true
+    case .month:
+      return date.monthKey == now.monthKey
+    case .custom:
+      let start = customStart.startOfDay
+      let end = customEnd.adding(days: 1).startOfDay
+      return date >= start && date < end
+    case .all:
+      return true
+    }
+  }
+
+  private func metric(_ value: String, _ title: String) -> some View {
+    KXCard {
+      VStack(alignment: .leading, spacing: 5) {
+        Text(value)
+          .font(.title2.bold())
+          .lineLimit(1)
+          .minimumScaleFactor(0.72)
+        Text(title)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+  }
+}
+
+struct CustomPeriodSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @Binding var start: Date
+  @Binding var end: Date
+  @State private var errorMessage = ""
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(spacing: 18) {
+          KXHeader(title: "Выбрать период")
+          KXCard {
+            VStack(spacing: 14) {
+              DatePicker("Начало", selection: $start, displayedComponents: .date)
+              DatePicker("Конец", selection: $end, displayedComponents: .date)
+            }
+          }
+          KXErrorText(text: errorMessage)
+          KXPrimaryButton(title: "Применить", icon: "checkmark") {
+            guard end >= start else {
+              errorMessage = "Дата окончания не может быть раньше начала."
+              return
+            }
+            dismiss()
+          }
+          KXSecondaryButton(title: "Отмена") { dismiss() }
+        }
+        .padding(18)
+      }
+      .kxPageBackground()
+      .navigationBarHidden(true)
+    }
+  }
+}
+
+// MARK: - Scanner

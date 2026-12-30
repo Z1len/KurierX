@@ -1,0 +1,742 @@
+import SwiftUI
+import SwiftData
+import MapKit
+import CoreLocation
+
+extension Customer {
+  var tripCoordinate: KXPoint? {
+    guard address == geocodedAddress, let lat = latitude, let lon = longitude else { return nil }
+    let p = KXPoint(lat: lat, lon: lon)
+    return p.valid ? p : nil
+  }
+  var tripAddressKey: String { AddressMark.canonical(address) }
+  var tripCargoKey: String { (cargo ?? "").uppercased().filter { !$0.isWhitespace && $0 != "-" } }
+}
+
+struct TripIssue: LocalizedError {
+  let reason: String
+  init(_ message: String) { reason = message }
+  var errorDescription: String? { reason }
+}
+
+@MainActor
+enum TripLedger {
+  static func orders(_ route: Route, in all: [Customer]) -> [Customer] {
+    all.filter { $0.routeID == route.id && $0.deletedAt == nil }.sorted {
+      if $0.position != $1.position { return $0.position < $1.position }
+      return $0.photoOrder < $1.photoOrder
+    }
+  }
+
+  static func validate(_ route: Route, shift: Shift?, all: [Customer], closing: Bool) throws -> [Customer] {
+    guard !route.confirmed, route.deletedAt == nil, let shift, shift.id == route.shiftID,
+      shift.deletedAt == nil, shift.status == .active else { throw TripIssue("Смена или трасса уже изменилась.") }
+    let rows = orders(route, in: all)
+    guard (1...999).contains(route.factualOrders), rows.count == route.factualOrders else {
+      throw TripIssue("В списке \(rows.count) из \(route.factualOrders). Проверь количество и пропуски.")
+    }
+    var cargos = Set(all.filter { $0.routeID != nil && $0.routeID != route.id && $0.deletedAt == nil &&
+      !$0.cancelled && $0.date.sameDay(as: route.date) }.map(\.tripCargoKey).filter { !$0.isEmpty })
+    for (i, row) in rows.enumerated() {
+      guard !row.tripAddressKey.isEmpty && (-1...999).contains(row.bags) else {
+        throw TripIssue("Проверь адрес и пакеты заказа №\(i + 1).")
+      }
+      if let cargo = row.cargo, !cargo.isEmpty {
+        guard !row.tripCargoKey.isEmpty, cargos.insert(row.tripCargoKey).inserted else {
+          throw TripIssue("Проверь карго заказа №\(i + 1). Такой номер уже есть или он пустой.")
+        }
+      }
+      if closing && !row.cancelled {
+        guard let tips = row.tipsHellers, (0...99_999_999).contains(tips) else {
+          throw TripIssue("Сверь чаевые заказа №\(i + 1). Если чаевых нет, укажи 0.")
+        }
+      }
+    }
+    let paid = rows.filter { !$0.cancelled }
+    if paid.isEmpty { throw TripIssue("Нет выполненных заказов. Можно удалить черновик.") }
+    return paid
+  }
+
+  static func finish(_ route: Route, shift: Shift, all: [Customer], context: ModelContext) throws {
+    guard route.startedAt != nil else { throw TripIssue("Сначала начни трассу.") }
+    let paid = try validate(route, shift: shift, all: all, closing: true)
+    let rows = orders(route, in: all)
+    let timestamp = Date()
+    for row in rows {
+      if row.cancelled { row.deletedAt = timestamp }
+      row.routeType = route.type
+      row.routeSequence = route.sequence
+    }
+    route.factualOrders = paid.count
+    route.confirmed = true
+    route.finishedAt = timestamp
+    route.queuedAt = shift.queuedAt
+    route.rampAt = shift.rampAt
+    shift.queuedAt = nil; shift.rampAt = nil
+    audit(context, action: "TRIP_COMPLETE", entityType: "Route", entityID: route.id.uuidString,
+          details: "Доставлено \(paid.count) из \(rows.count). Отменено \(rows.count - paid.count).")
+    try context.save()
+    KXReaction.closed(route, context: context)
+  }
+}
+
+private enum TripPanel: Int { case overview, list, review }
+private enum TripFilter: Int { case all, hard, repeated, pending }
+
+struct LiveTripView: View {
+  let route: Route
+  @Environment(\.modelContext) private var context
+  @Environment(\.dismiss) private var dismiss
+  @Environment(\.scenePhase) private var phase
+  @Query private var all: [Customer]
+  init(route: Route) {
+    self.route = route
+    let identity: UUID? = route.id
+    _all = Query(filter: #Predicate<Customer> { $0.routeID == identity })
+  }
+  @Query private var shifts: [Shift]
+  @Query private var marks: [AddressMark]
+  @StateObject private var gps = TripGPS()
+  @AppStorage("kxRouteMaps") private var maps = true
+  @AppStorage("kxReadShared") private var read = true
+  @AppStorage("kxTripArrival") private var arrival = false
+  @State private var panel: TripPanel = .overview
+  @State private var filter: TripFilter = .all
+  @State private var detail: Customer?
+  @State private var edit: Customer?
+  @State private var newOrder = false
+  @State private var plan = false
+  @State private var scan = false
+  @State private var fuel = false
+  @State private var discard = false
+  @State private var finish = false
+  @State private var expanded = false
+  @State private var issue = ""
+  @State private var common: [String: TripHints] = [:]
+  @State private var depot: KXPoint?
+  @State private var road: TripShape?
+  @State private var finding = false
+  @State private var refresh = 0
+  @State private var arrived = false
+  @State private var leftDepot = false
+  @AppStorage("kxTripAutoNext") private var autoNext = true
+  @AppStorage("kxManualStopToken") private var manual = ""
+  @State private var motion = TripMotion()
+  @State private var showing = false
+  @State private var committed = false
+
+  private var rows: [Customer] { TripLedger.orders(route, in: all) }
+  private var shift: Shift? { shifts.first { $0.id == route.shiftID && $0.deletedAt == nil } }
+  private var started: Bool { route.startedAt != nil }
+  private var current: Int { max(0, min(route.selectedStop, rows.count - 1)) }
+  private var stop: Customer? { let list = rows; return list.indices.contains(current) ? list[current] : nil }
+  private var remaining: [String] {
+    rows.dropFirst(started ? current : 0).filter { !$0.cancelled }.map(\.address)
+  }
+  private var repeated: Set<String> {
+    Set(Dictionary(grouping: rows, by: \.tripAddressKey).filter { $0.value.count > 1 }.keys)
+  }
+  private var hard: [Customer] { rows.filter { flags($0).contains(where: \.warning) } }
+  private var pending: [Customer] { rows.filter { !$0.cancelled && $0.tipsHellers == nil } }
+  private var duplicates: [Customer] { let keys = repeated; return rows.filter { keys.contains($0.tripAddressKey) } }
+  private var paid: [Customer] { rows.filter { !$0.cancelled } }
+  private var bags: String {
+    let count = paid.reduce(0) { $0 + max(0, $1.bags) }
+    return String(count) + (paid.contains(where: { $0.bags < 0 }) ? " + ?" : "")
+  }
+  private var mapID: [String] { rows.map(\.address) + [route.warehouse.tripAddress, String(maps), String(refresh)] }
+  private var title: String {
+    switch panel {
+    case .overview: return String(format: "Трасса %02d", route.sequence)
+    case .list: return "Адреса трассы"
+    case .review: return "Сверка доставок"
+    }
+  }
+  private var monitor: Bool {
+    guard let start = route.startedAt else { return false }
+    let age = Date.now.timeIntervalSince(start)
+    return showing && phase == .active && maps && arrival && route.returnedAt == nil && !route.confirmed &&
+      route.deletedAt == nil && !committed && (0..<43_200).contains(age)
+  }
+  private func mark(_ row: Customer) -> AddressMark? {
+    let key = AddressMark.keyFor(row.address)
+    return marks.first { $0.key == key }
+  }
+  private func flags(_ row: Customer) -> Set<KXFlag> {
+    let remote = read ? common[row.address] : nil
+    return KXFlag.merged(mark(row)?.flags ?? [], remote?.mine ?? [], remote?.others ?? [])
+  }
+  private func pins(_ row: Customer) -> [KXPin] {
+    (mark(row)?.points ?? []) + (read ? common[row.address]?.pins ?? [] : [])
+  }
+  private func destination(_ row: Customer) -> KXPoint? {
+    pins(row).first { $0.kind == "ENTRANCE" }?.point ?? row.tripCoordinate
+  }
+
+  var body: some View {
+    presentation
+      .navigationTitle(title)
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            if panel == .overview { list(.all) } else { panel = .overview }
+          } label: {
+            Image(systemName: panel == .overview ? "list.bullet" : "map")
+          }.accessibilityLabel(panel == .overview ? "Адреса трассы" : "Обзор")
+        }
+      }
+      .task(id: mapID) { await geocode() }
+      .task(id: rows.map(\.address) + [String(read), String(refresh)]) { await loadHints() }
+      .onAppear { showing = true }
+      .onDisappear { showing = false; gps.stop() }
+      .onChange(of: monitor, initial: true) { _, enabled in
+        if enabled { gps.request(continuous: true) } else { gps.stop() }
+      }
+      .onReceive(gps.$fix) { fix in observeReturn(fix) }
+      .onReceive(gps.$failure) { if let message = $0 { issue = message } }
+      .alert("Неподалёку склад", isPresented: $arrived) {
+        Button("Я уже на складе") { returned() }
+        Button("Продолжить путь", role: .cancel) { leftDepot = false }
+      } message: { Text("Отметить возвращение и перейти к сверке?") }
+      .alert("Удалить незакрытую трассу?", isPresented: $discard) {
+        Button("Удалить", role: .destructive) { removeDraft() }
+        Button("Назад", role: .cancel) {}
+      } message: { Text("Её заказы не попадут в расчёт. Предыдущие трассы сохранятся.") }
+      .alert("Закрыть трассу?", isPresented: $finish) {
+        Button("Подтвердить") { complete() }
+        Button("Назад", role: .cancel) {}
+      } message: { Text("Доставок · \(paid.count). Отменено · \(rows.count - paid.count).") }
+  }
+
+  private var presentation: some View {
+    content
+      .sheet(item: $detail, onDismiss: { refresh += 1 }) { customer in
+        TripStopDetail(customer: customer, remote: read ? common[customer.address] : nil,
+                       repeated: repeated.contains(customer.tripAddressKey), active: started) {
+          if let index = rows.firstIndex(where: { $0.id == customer.id }) { choose(index); panel = .overview }
+        } edit: { detail = nil; edit = customer }
+      }
+      .sheet(item: $edit) { customer in TripOrderEditor(route: route, customer: customer) }
+      .sheet(isPresented: $newOrder) { TripOrderEditor(route: route, customer: nil) }
+      .sheet(isPresented: $plan) { TripPlanEditor(route: route, count: rows.count) }
+      .sheet(isPresented: $scan) {
+        NavigationStack {
+          LiveScanView(route: route)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { scan = false } } }
+        }
+      }
+      .navigationDestination(isPresented: $fuel) { FuelFinderView(stops: remaining, depot: route.warehouse.tripAddress) }
+      .fullScreenCover(isPresented: $expanded) {
+        NavigationStack {
+          mapView.navigationTitle("Карта трассы").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { expanded = false } } }
+        }
+      }
+  }
+
+  private var content: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 13) {
+        if route.deletedAt != nil || route.confirmed || committed {
+          Text("Трасса закрыта или удалена.").foregroundStyle(.secondary)
+        } else {
+          HStack {
+            Text("\(route.type.rawValue)   /   \(rows.count) ЗАК.").font(.caption.bold()).foregroundStyle(Color.kxGreen)
+            Spacer()
+            if let date = route.startedAt {
+              if let end = route.returnedAt { Text("Склад · \(KXFormat.time(end))") }
+              else { Text("● В пути").foregroundStyle(.mint); Text(date, style: .timer).monospacedDigit().fixedSize() }
+            } else { Text(route.warehouse.rawValue) }
+          }.font(.subheadline)
+          if !issue.isEmpty {
+            Button { issue = "" } label: { Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.footnote) }
+          }
+          if panel == .overview { overview }
+          else {
+            if panel == .review { review }
+            orderList
+          }
+        }
+      }.padding(.horizontal, 16).padding(.vertical, 10)
+    }
+    .id(panel)
+    .background(Color.kxBackground)
+    .safeAreaInset(edge: .bottom) {
+      if !route.confirmed && !committed && route.deletedAt == nil { actions.padding(14).background(.ultraThinMaterial) }
+    }
+  }
+
+  @ViewBuilder private var overview: some View {
+    if maps {
+      mapView.aspectRatio(1.48, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .overlay(alignment: .topTrailing) {
+          Button { expanded = true } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right").padding(12).background(.ultraThinMaterial, in: Circle())
+          }.padding(9).accessibilityLabel("На весь экран")
+        }
+      HStack {
+        if finding { ProgressView().controlSize(.small) }
+        Text(mapCaption).font(.caption).foregroundStyle(.secondary)
+        Spacer()
+        Button("Обновить") { refresh += 1 }.font(.caption)
+      }
+    } else {
+      Button("Включить карту и расчёт дорог") { maps = true }
+    }
+    if started, let stop {
+      customerLine(stop, index: current)
+      if monitor && autoNext && manual == route.id.uuidString {
+        Button("Вернуть автопереход к следующему адресу") { manual = ""; motion = TripMotion() }.font(.caption)
+      }
+      HStack {
+        Button { choose(current - 1) } label: { Image(systemName: "arrow.left").frame(width: 44, height: 44) }.disabled(current == 0)
+        Spacer()
+        Text("Точка \(current + 1) из \(rows.count)").font(.subheadline)
+        Spacer()
+        Button("Далее →") { choose(current + 1) }.buttonStyle(.bordered).disabled(current + 1 >= rows.count)
+      }
+    } else {
+      HStack(spacing: 5) {
+        metric("\(rows.count) / \(route.factualOrders)", "Заказов")
+        metric(bags, "Пакетов")
+        metric(distance, route.distanceKm == nil ? "По дорогам" : "План")
+      }
+    }
+    VStack(spacing: 0) {
+      if let index = rows.firstIndex(where: { !$0.cancelled && $0.bags < 0 }) {
+        link("Уточнить пакеты", "pencil", "№\(index + 1)", .yellow) { edit = rows[index] }
+        Divider()
+      }
+      link("Сложные адреса", "exclamationmark.triangle", String(hard.count), .orange) { list(.hard) }
+      Divider()
+      link("Одинаковый адрес", "square.on.square", String(duplicates.count), .cyan) { list(.repeated) }
+      Divider()
+      link("АЗС по пути", "fuelpump.fill", "FuelFinder", .kxGreen) { fuel = true }
+    }.padding(.horizontal, 14).background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 15))
+    if started {
+      if route.returnedAt == nil {
+        KXSecondaryButton(title: "Я уже на складе", icon: "building.2") { returned(openReview: false) }
+      } else { Text("Приезд отмечен. Можно сверить позже.").font(.footnote).foregroundStyle(.secondary) }
+      HStack {
+        Button("Сверить сейчас") { returned() }
+        Spacer()
+        Button("Отмена трассы", role: .destructive) { discard = true }.font(.footnote)
+      }
+    } else {
+      Button("Изменить план и склад") { plan = true }
+      HStack {
+        Button("Сканировать") { scan = true }
+        Spacer()
+        Button("+ Вручную") { newOrder = true }
+      }
+      Button("Удалить черновик", role: .destructive) { discard = true }.font(.footnote)
+    }
+    if maps { Text("Карты Apple обрабатывают адреса, OSRM получает координаты остановок.").font(.caption2).foregroundStyle(.secondary) }
+  }
+
+  private var distance: String {
+    if let km = route.distanceKm { return KXFormat.number(km) + " км" }
+    if let road { return KXFormat.number(road.meters / 1000) + " км" }
+    return "—"
+  }
+  private func metric(_ value: String, _ label: String) -> some View {
+    VStack(spacing: 5) {
+      Text(value).font(.title3.bold()).lineLimit(1).minimumScaleFactor(0.65)
+      Text(label).font(.caption).foregroundStyle(.secondary)
+    }.frame(maxWidth: .infinity).padding(.vertical, 10)
+  }
+  private func link(_ title: String, _ icon: String, _ value: String, _ color: Color, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(systemName: icon).foregroundStyle(color).frame(width: 24)
+        Text(title).font(.subheadline.weight(.semibold))
+        Spacer()
+        Text(value).foregroundStyle(color).font(.subheadline.bold())
+        Image(systemName: "chevron.right").foregroundStyle(.secondary).font(.caption)
+      }.frame(minHeight: 52).contentShape(Rectangle())
+    }.buttonStyle(.plain)
+  }
+
+  private var actions: some View {
+    HStack(spacing: 9) {
+      if panel == .review {
+        KXSecondaryButton(title: "К трассе") { panel = .overview }
+        KXPrimaryButton(title: "Закрыть трассу", disabled: !pending.isEmpty || paid.isEmpty) { finish = true }
+      } else if panel == .list {
+        KXSecondaryButton(title: "Обзор", icon: "map") { panel = .overview }
+        if started { KXPrimaryButton(title: "Сверить") { returned() } }
+        else { KXPrimaryButton(title: "Вручную", icon: "plus") { newOrder = true } }
+      } else if started {
+        KXSecondaryButton(title: "К складу", icon: "building.2") {
+          TripNavigator.open(route.warehouse.tripAddress, point: depot) { issue = $0 }
+        }
+        KXPrimaryButton(title: "В навигатор", icon: "location.fill", disabled: stop == nil) {
+          guard let stop else { return }
+          TripNavigator.open(stop.address, point: destination(stop)) { issue = $0 }
+        }
+      } else {
+        KXSecondaryButton(title: "Адреса", icon: "list.bullet") { list(.all) }
+        KXPrimaryButton(title: "Начать трассу", disabled: rows.isEmpty) { depart() }
+      }
+    }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)
+  }
+
+  @ViewBuilder private var orderList: some View {
+    Picker("Заказы", selection: $filter) {
+      Text("Все \(rows.count)").tag(TripFilter.all)
+      if panel == .review { Text("Сверить \(pending.count)").tag(TripFilter.pending) }
+      else { Text("Сложные \(hard.count)").tag(TripFilter.hard) }
+      Text("Совпадения").tag(TripFilter.repeated)
+    }.pickerStyle(.segmented)
+    let candidates = filteredRows
+    if candidates.isEmpty { Text("Нет заказов по этому фильтру.").font(.footnote).foregroundStyle(.secondary) }
+    ForEach(candidates) { row in
+      let index = rows.firstIndex(where: { $0.id == row.id }) ?? 0
+      HStack {
+        customerLine(row, index: index)
+        if !started && filter == .all && rows.count > 1 {
+          VStack {
+            Button { move(index, -1) } label: { Image(systemName: "chevron.up").frame(width: 40, height: 38) }.disabled(index == 0)
+            Button { move(index, 1) } label: { Image(systemName: "chevron.down").frame(width: 40, height: 38) }.disabled(index == rows.count - 1)
+          }
+        }
+      }
+      Divider()
+    }
+  }
+  private var filteredRows: [Customer] {
+    switch filter { case .all: return rows; case .hard: return hard; case .repeated: return duplicates; case .pending: return pending }
+  }
+
+  private func customerLine(_ row: Customer, index: Int) -> some View {
+    let tags = flags(row)
+    let warning = tags.contains(where: \.warning)
+    return Button {
+      if panel == .review { edit = row } else { detail = row }
+    } label: {
+      HStack(alignment: .top, spacing: 10) {
+        Text(String(format: "%02d", index + 1)).font(.headline.bold())
+          .foregroundStyle(warning ? Color.orange : Color.kxGreen).padding(8)
+          .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 10))
+        VStack(alignment: .leading, spacing: 5) {
+          TripOrderSummary(row: row)
+          if !tags.isEmpty { Text(KXFlag.caption(tags)).font(.caption).foregroundStyle(warning ? Color.orange : Color.secondary) }
+          if let note = mark(row)?.note, !note.isEmpty { Text(note).lineLimit(2).font(.caption) }
+          if repeated.contains(row.tripAddressKey) { Text("Один адрес · отдельный заказ").font(.caption).foregroundStyle(.cyan) }
+          if !pins(row).isEmpty { Text("📍 Точек · \(pins(row).count)").font(.caption) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+        Image(systemName: "chevron.right").foregroundStyle(.secondary).font(.caption)
+      }.contentShape(Rectangle()).padding(.vertical, 5)
+    }.buttonStyle(.plain)
+  }
+
+  private var review: some View {
+    let tips = paid.reduce(Int64.zero) { $0 + $1.tipValue }
+    let bill = EarningsCalculator.preview(date: route.date, type: route.type, orders: paid.count, tips: tips)
+    return VStack(alignment: .leading, spacing: 12) {
+      KXCard {
+        VStack(alignment: .leading, spacing: 7) {
+          Text("ИТОГ ТРАССЫ  ·  \(route.type.rings) К").font(.caption.bold()).foregroundStyle(Color.kxGreen)
+          Text(KXFormat.money(bill.gross)).font(.largeTitle.bold())
+          LabeledContent("Заказы \(paid.count) / \(route.factualOrders)", value: KXFormat.money(bill.base))
+          LabeledContent("Пакеты", value: bags)
+          LabeledContent("Километраж", value: distance)
+          if bill.regionBonus > 0 { LabeledContent("Region", value: KXFormat.money(bill.regionBonus)) }
+          LabeledContent("Чаевые", value: KXFormat.money(bill.tips))
+          if paid.count < rows.count { Text("Отменено · \(rows.count - paid.count)").foregroundStyle(.orange) }
+        }
+      }
+      Button("Сканировать историю") { scan = true }
+      Text("Открой заказ для сверки чаевых, карго или отмены. Если чаевых нет, укажи 0.").font(.footnote).foregroundStyle(.secondary)
+      if !pending.isEmpty { Button("Показать пропуски · \(pending.count)") { filter = .pending } }
+      if paid.isEmpty { Text("Все заказы отменены. Вернись к трассе и удали черновик.").foregroundStyle(.orange) }
+    }
+  }
+
+  private var known: [TripDot] {
+    let repeatedKeys = repeated
+    return rows.enumerated().compactMap { i, row in
+      guard let point = destination(row) else { return nil }
+      let warning = flags(row).contains(where: \.warning)
+      let color: Color = warning ? .orange : (repeatedKeys.contains(row.tripAddressKey) ? .cyan : .kxGreen)
+      return TripDot(id: row.id, index: i, point: point, color: color)
+    }
+  }
+  private var mapCaption: String {
+    if finding { return "Ищем точки · \(known.count) / \(rows.count)" }
+    if route.warehouse == .opatovice && route.warehouse.tripAddress == "Opatovice nad Labem" {
+      return "Уточни адрес склада в «Метки адресов»."
+    }
+    if road != nil { return "Маршрут · OSRM · © OpenStreetMap" }
+    if known.count < rows.count { return "Найдено точек · \(known.count) / \(rows.count). Проверь адреса." }
+    return "Схема по прямой"
+  }
+  private var mapView: some View {
+    let dots = known
+    let warehouse = depot.map { [$0] } ?? []
+    let path = road?.line ?? (warehouse + dots.map(\.point) + warehouse)
+    return Map {
+      if path.count >= 2 {
+        MapPolyline(coordinates: path.map(\.coordinate))
+          .stroke(Color.blue.opacity(0.9), style: StrokeStyle(lineWidth: 4, dash: road == nil ? [6, 6] : []))
+      }
+      if let depot {
+        Annotation("Склад", coordinate: depot.coordinate) {
+          Button { TripNavigator.open(route.warehouse.tripAddress, point: depot) { issue = $0 } } label: {
+            Image(systemName: "building.2.fill").padding(9).background(Color.kxPurple, in: Circle()).foregroundStyle(.white)
+          }
+        }
+      }
+      if monitor, let fix = gps.fix { Marker("Я", systemImage: "location.fill", coordinate: fix.coordinate).tint(.blue) }
+      ForEach(dots) { dot in
+        Annotation("", coordinate: dot.point.coordinate) {
+          Button {
+            expanded = false
+            if let order = rows.first(where: { $0.id == dot.id }) { detail = order }
+          } label: {
+            Text("\(dot.index + 1)").font(.caption.bold()).foregroundStyle(.black)
+              .frame(width: 32, height: 32).background(dot.color, in: Circle())
+              .overlay { Circle().stroke(Color.white, lineWidth: started && current == dot.index ? 4 : 1) }
+          }
+        }
+      }
+    }
+    .mapControls { MapCompass(); MapScaleView() }
+  }
+
+  private func list(_ selected: TripFilter) { filter = selected; panel = .list }
+  private func observeReturn(_ location: CLLocation?) {
+    guard monitor, let location, let start = route.startedAt, location.timestamp >= start,
+          location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 120 else { return }
+    if autoNext && manual != route.id.uuidString, let row = stop, !row.cancelled, let point = destination(row) {
+      let list = rows
+      let neighbor = list.indices.contains(current + 1) ? list[current + 1] : nil
+      let next = neighbor.flatMap { $0.cancelled || $0.tripAddressKey == row.tripAddressKey ? nil : destination($0) }
+      let update = motion.receive(location, key: row.id.uuidString + row.tripAddressKey, point: point, next: next)
+      if let duration = update.duration {
+        let identity = "kxVisit." + row.id.uuidString
+        let query = FetchDescriptor<AppPreference>(predicate: #Predicate { $0.key == identity })
+        if (try? context.fetchCount(query)) == 0 {
+          transact { context.insert(AppPreference(key: identity, value: String(duration))) }
+        }
+      }
+      if update.advance { choose(current + 1, automatic: true) }
+    }
+    guard let depot else { return }
+    if route.warehouse == .opatovice && route.warehouse.tripAddress == "Opatovice nad Labem" { return }
+    let distance = location.distance(from: depot.location)
+    if distance - location.horizontalAccuracy > 800 { leftDepot = true }
+    if leftDepot && distance + location.horizontalAccuracy < 300 { arrived = true }
+  }
+
+  @MainActor private func geocode() async {
+    road = nil; depot = nil; finding = maps
+    guard maps, !committed, route.deletedAt == nil, !route.confirmed else { return }
+    defer { if !Task.isCancelled { finding = false } }
+    let snapshot = rows
+    let warehouse = route.warehouse.tripAddress
+    let origin = try? await KXPoint.resolve(warehouse)
+    guard !Task.isCancelled, maps, warehouse == route.warehouse.tripAddress else { return }
+    depot = origin
+    var cache: [String: KXPoint] = [:]
+    for customer in snapshot {
+      guard !Task.isCancelled, !committed, maps, route.deletedAt == nil, !route.confirmed else { return }
+      let original = customer.address
+      if let point = customer.tripCoordinate { cache[original] = point; continue }
+      let found: KXPoint?
+      if let cached = cache[original] { found = cached }
+      else { found = try? await KXPoint.resolve(original) }
+      guard !Task.isCancelled, !committed, maps, route.deletedAt == nil, !route.confirmed else { return }
+      if let found, customer.address == original, customer.deletedAt == nil {
+        customer.geocodedAddress = original
+        customer.latitude = found.lat; customer.longitude = found.lon
+        cache[original] = found
+      }
+    }
+    guard let origin, !snapshot.isEmpty, cache.count == Set(snapshot.map(\.address)).count else { return }
+    let path = [origin] + snapshot.compactMap { cache[$0.address] } + [origin]
+    let shape = try? await TripRoad.shared.route(path)
+    if !Task.isCancelled && maps { road = shape }
+  }
+
+  @MainActor private func loadHints() async {
+    guard read, AddressMark.uid != nil else { common = [:]; return }
+    let addresses = Set(rows.map(\.address))
+    for address in addresses {
+      guard !Task.isCancelled, !committed, read else { return }
+      let hint = try? await TripHints.load(address)
+      if let hint, !Task.isCancelled, read { common[address] = hint }
+    }
+  }
+
+  private func transact(_ work: () throws -> Void) {
+    guard !committed, !route.confirmed, route.deletedAt == nil else { return }
+    do {
+      issue = ""
+      try work()
+      if context.hasChanges { try context.save() }
+    } catch { context.rollback(); issue = error.localizedDescription }
+  }
+  private func move(_ from: Int, _ delta: Int) {
+    var ordered = rows
+    let to = from + delta
+    guard !started, ordered.indices.contains(from), ordered.indices.contains(to) else { return }
+    transact {
+      ordered.swapAt(from, to)
+      for (i, row) in ordered.enumerated() { row.position = i + 1; row.photoOrder = i + 1 }
+    }
+  }
+  private func choose(_ index: Int, automatic: Bool = false) {
+    guard rows.indices.contains(index) else { return }
+    if !automatic { manual = route.id.uuidString }
+    transact { route.selectedStop = index }
+  }
+  private func todaysCustomers() throws -> [Customer] {
+    let identity: UUID? = route.id
+    let start = route.date.startOfDay
+    let end = start.adding(days: 1)
+    let query = FetchDescriptor<Customer>(predicate: #Predicate {
+      $0.routeID == identity || ($0.date >= start && $0.date < end)
+    })
+    return try context.fetch(query)
+  }
+  private func depart() {
+    transact {
+      guard route.startedAt == nil else { return }
+      _ = try TripLedger.validate(route, shift: shift, all: todaysCustomers(), closing: false)
+      route.startedAt = Date(); route.selectedStop = 0
+      audit(context, action: "TRIP_START", entityType: "Route", entityID: route.id.uuidString,
+            details: "Трасса №\(route.sequence), заказов \(route.factualOrders)")
+    }
+  }
+  private func returned(openReview: Bool = true) {
+    guard started else { return }
+    transact { if route.returnedAt == nil { route.returnedAt = .now } }
+    if openReview && issue.isEmpty { filter = .all; panel = .review }
+  }
+  private func complete() {
+    guard !committed, let shift else { issue = "Смена недоступна."; return }
+    do {
+      try TripLedger.finish(route, shift: shift, all: todaysCustomers(), context: context)
+      committed = true; gps.stop(); dismiss()
+    } catch { context.rollback(); issue = error.localizedDescription }
+  }
+  private func removeDraft() {
+    guard !committed, !route.confirmed, route.deletedAt == nil else { return }
+    let related = all.filter { $0.routeID == route.id }
+    do {
+      audit(context, action: "TRIP_DISCARD", entityType: "Route", entityID: route.id.uuidString,
+            details: "Черновик №\(route.sequence) удалён без начислений.")
+      for row in related { context.delete(row) }
+      context.delete(route)
+      try context.save()
+      committed = true; gps.stop(); dismiss()
+    } catch { context.rollback(); issue = error.localizedDescription }
+  }
+}
+
+private struct TripDot: Identifiable {
+  let id: UUID
+  let index: Int
+  let point: KXPoint
+  let color: Color
+}
+
+struct TripOrderSummary: View {
+  let row: Customer
+  private var facts: String {
+    if row.cancelled { return "Заказ отменён" }
+    let bags = row.bags < 0 ? "?" : String(row.bags)
+    let tips = row.tipsHellers.map(KXFormat.money) ?? "?"
+    let floor = row.deliveryFloor.flatMap { $0.isEmpty ? nil : " · \($0)" } ?? ""
+    return "Пакеты \(bags)\(floor) · Чаевые \(tips)"
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack {
+        Text(row.displayName.isEmpty ? "Добавить имя" : row.displayName).font(.headline)
+        if let window = row.deliveryWindow, !window.isEmpty { Spacer(); Text(window).font(.caption) }
+      }
+      Text(facts).font(.subheadline.weight(.semibold)).foregroundStyle(row.cancelled ? Color.orange : Color.kxGreen)
+      Text(row.address).font(.subheadline)
+      if let cargo = row.cargo, !cargo.isEmpty { Text("Карго · " + cargo).font(.caption).foregroundStyle(.secondary) }
+      if !row.note.isEmpty { Text(row.note).font(.footnote).foregroundStyle(.secondary) }
+    }
+  }
+}
+
+struct ClosedTripsView: View {
+  @Query(sort: \Route.date, order: .reverse) private var routes: [Route]
+  @Query private var customers: [Customer]
+  @Query private var shifts: [Shift]
+  @State private var selected: Route?
+  @State private var mileage: Route?
+  @State private var term = ""
+  var shiftID: UUID? = nil
+
+  private var visible: [Route] {
+    let existing = Set(shifts.filter { $0.deletedAt == nil }.map(\.id))
+    let matched = Set(customers.filter {
+      $0.deletedAt == nil && ($0.address + " " + $0.displayName + " " + ($0.cargo ?? "")).localizedCaseInsensitiveContains(term)
+    }.compactMap(\.routeID))
+    return routes.filter {
+      $0.confirmed && $0.deletedAt == nil && existing.contains($0.shiftID) && (shiftID == nil || $0.shiftID == shiftID) &&
+        (term.isEmpty || matched.contains($0.id) || KXFormat.shortDate($0.date).contains(term) || $0.warehouseRaw.localizedCaseInsensitiveContains(term))
+    }
+  }
+  var body: some View {
+    let groups = Dictionary(grouping: visible, by: { $0.date.startOfDay })
+    let orders = Dictionary(grouping: customers.filter { $0.deletedAt == nil && !$0.cancelled }, by: \.routeID)
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 12) {
+        if groups.isEmpty { Text("После сверки и закрытия здесь появятся трассы.").foregroundStyle(.secondary) }
+        ForEach(groups.keys.sorted(by: >), id: \.self) { date in
+          let day = (groups[date] ?? []).sorted { $0.sequence > $1.sequence }
+          Text(KXFormat.date(date)).font(.headline)
+          daySummary(day)
+          ForEach(day) { row in
+            tripCard(row, customers: orders[row.id] ?? [])
+          }
+        }
+      }.padding(16)
+    }
+    .background(Color.kxBackground)
+    .navigationTitle("Закрытые трассы")
+    .navigationBarTitleDisplayMode(.inline)
+    .searchable(text: $term, prompt: "Дата, клиент, адрес или карго")
+    .sheet(item: $selected) { row in RouteDetailSheet(route: row) }
+    .sheet(item: $mileage) { row in TripPlanEditor(route: row, count: row.factualOrders) }
+  }
+  private func daySummary(_ day: [Route]) -> some View {
+    let distances = day.compactMap(\.distanceKm)
+    let km = distances.isEmpty ? "—" : KXFormat.number(distances.reduce(0, +))
+    let rings = day.reduce(0) { $0 + $1.type.rings }
+    return Text("Колец · \(rings)    \(km) км    Пробег · \(distances.count) / \(day.count)")
+      .font(.footnote).foregroundStyle(.secondary)
+  }
+  private func tripCard(_ row: Route, customers: [Customer]) -> some View {
+    let money = EarningsCalculator.route(row, customers: customers)
+    return KXCard {
+      VStack(alignment: .leading, spacing: 9) {
+        Button { selected = row } label: {
+          VStack(alignment: .leading, spacing: 9) {
+            HStack {
+              Text("\(row.type.rawValue) · \(row.warehouseRaw)").font(.headline)
+              Spacer(); Text("№\(row.sequence)").foregroundStyle(.secondary)
+            }
+            Text(KXFormat.money(money.gross)).font(.title.bold()).foregroundStyle(Color.kxGreen)
+            Text("Заказов \(row.factualOrders)  ·  Чаевые \(KXFormat.money(money.tips))").font(.subheadline)
+            if let start = row.startedAt, let end = row.returnedAt ?? row.finishedAt {
+              Text("\(KXFormat.time(start)) — \(KXFormat.time(end))").font(.caption).foregroundStyle(.secondary)
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+        Button { mileage = row } label: {
+          Label(row.distanceKm.map { KXFormat.number($0) + " км" } ?? "Добавить км", systemImage: "pencil")
+        }
+      }
+    }
+  }
+}
