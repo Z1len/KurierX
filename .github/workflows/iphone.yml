@@ -1,0 +1,37 @@
+name: KurierX iPhone
+on:
+  push:
+    branches: [feature/iphone-272]
+    paths: ['ios/**', '.github/workflows/iphone.yml']
+permissions:
+  contents: read
+concurrency:
+  group: iphone-272
+  cancel-in-progress: true
+jobs:
+  xcode:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate Swift and project
+        run: |
+          xcodebuild -version
+          find App Shared Broadcast -name '*.swift' -print0 | xargs -0 xcrun swiftc -frontend -parse
+          plutil -lint KurierX.xcodeproj/project.pbxproj
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/kx-derived/SourcePackages
+            ~/kx-derived/Build
+          key: iphone-272-firebase12-${{ runner.arch }}-v1
+      - name: Resolve packages and build broadcast extension
+        run: |
+          xcodebuild -resolvePackageDependencies -project KurierX.xcodeproj -scheme KurierX -derivedDataPath "$HOME/kx-derived"
+          xcodebuild -quiet -project KurierX.xcodeproj -target KurierXBroadcast -configuration Debug -sdk iphonesimulator ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build

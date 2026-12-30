@@ -1,0 +1,23 @@
+--- a/firebase/firestore.rules
++++ b/firebase/firestore.rules
+@@ -113,6 +113,7 @@
+           'manufacturer',
+           'model',
+           'androidVersion',
++          'iosVersion',
+           'appVersion',
+           'status',
+           'createdAt',
+@@ -120,7 +121,11 @@
+         ])
+         && request.resource.data.uid == request.auth.uid
+         && request.resource.data.deviceId == deviceId
+-        && (request.resource.data.platform == 'ANDROID' || (request.resource.data.platform == 'WEB' &&
++        && (request.resource.data.platform == 'ANDROID' ||
++          (request.resource.data.platform == 'IOS' && request.resource.data.manufacturer == 'Apple' &&
++            request.resource.data.iosVersion is string && !('androidVersion' in request.resource.data) &&
++            getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('test',false) == false &&
++            getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('coordinator',false) == false) || (request.resource.data.platform == 'WEB' &&
+           (getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('test',false) == true ||
+            getAfter(keyPath(getAfter(userPath(request.auth.uid)).data.activationKeyId)).data.get('coordinator',false) == true)))
+         && request.resource.data.status == 'ACTIVE'
