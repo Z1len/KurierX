@@ -184,6 +184,24 @@ internal class ListCapture {
             after.indexOfFirst { it === before[slot] }.takeIf { it >= 0 }
                 ?: after.indexOf(before[slot]).takeIf { it >= 0 } ?: slot
         }
-        return ListReading(after,slots,uncertain,hidden)
+        // A later night frame can resolve the preview amount after the order
+        // has been saved. Keep the saved spelling and all confirmed fields.
+        if (frame.none { it.lowLight }) return ListReading(after,slots,uncertain,hidden)
+        val completed = after.map { saved ->
+            if (saved.suggestedTip != null || saved.tip != null || saved.cancelled ||
+                saved.addressEdited || saved.cargo.isNotEmpty() || saved.bags <= 0 ||
+                after.count { it.key == saved.key } != 1) return@map saved
+            val index = frame.indices.singleOrNull { frame[it].card.key == saved.key }
+                ?: return@map saved
+            val seen = frame[index]
+            val card = seen.card
+            if (!seen.lowLight || card.bags != saved.bags || card.suggestedTip == null ||
+                !before.any { it.key == saved.key && it.bags == saved.bags } ||
+                saved.firstName.isBlank() || !saved.firstName.equals(card.firstName, ignoreCase = true) ||
+                minOf(saved.lastName.length, card.lastName.length) < 5 ||
+                !closeText(saved.lastName.lowercase(), card.lastName.lowercase())) return@map saved
+            saved.copy(suggestedTip = card.suggestedTip)
+        }
+        return ListReading(completed,slots,uncertain,hidden)
     }
 }
