@@ -14,3 +14,6 @@ Run 52696898581 targets 8443a29. Input transfer started. The runner's truth.json
 
 ## Night replay, frames 6–10 per clip
 Revision ed7fab5489f17c4c9e7c3b1b5cb8a942158c1499, Android replay 52776704983. On 10 frames with fresh state per clip, list saved 4 of 6 visible orders (baseline 1), history saved 2 of 5 (baseline 2). No duplicate saved rows. The history order with 50 CZK tip was still missed. Median time per list frame 5.738 s and per history frame 9.434 s on emulator. Aggregate median 9.346 s. Counts measure saved orders, not exact field accuracy. Test branch only.
+
+## Night replay, frames 11–15 per clip
+Android run 52779140224, unchanged ed7fab5, fresh state per clip. Saved 3/4 identifiable orders in list and 3/4 in history, no duplicate rows. Bag totals correct on all six saved rows. History captured the 50 CZK tip. One list preview tip missing, names and streets still have OCR errors. Emulator median per frame 5.866 s list, 9.614 s history.
