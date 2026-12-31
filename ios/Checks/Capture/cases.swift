@@ -14,6 +14,35 @@ private func observed(_ cards: [KXScanCard]) -> KXScanBatch {
     return batch
 }
 
+// Fictional geometry equivalents of the courier screen. No real photos,
+// recipients or addresses are included in these public regression fixtures.
+private func courierCard(top: Double, name: String, address: String, clock: String,
+                         price: String = "1 257,00 Kč", tip: String = "25,00 Kč",
+                         bags: String = "A(3) - C(4) - F(1) - (8)", point: Bool = false,
+                         history: Bool = true) -> [KXBox] {
+    func box(_ text: String, _ x: Double, _ y: Double, _ width: Double, _ height: Double = 0.018) -> KXBox {
+        KXBox(text: text, rect: CGRect(x: x, y: top+y, width: width, height: height))
+    }
+    var boxes = [
+        box(history ? "Doručeno v" : "Plánovaný příjezd", 0.20,0,0.22),
+        box("Objednáno na",0.66,0,0.23),
+        box("30. 12. 2026 \(clock)",0.13,0.028,0.39),
+        box("18:00 - 19:00",0.66,0.028,0.25),
+        box(name,0.08,0.065,0.71,0.025),
+        box(address,0.08,0.100,0.72),
+        box("Cena:",0.08,0.135,0.16),
+        box(price,0.49,0.161,0.28),
+        box("Dýško:",0.08,0.160,0.16),
+        box(tip,0.49,0.186,0.28),
+        box("Tašky:",0.08,0.210,0.16),
+        box(bags,0.39,0.214,0.39),
+        box("Typ platby:",0.08,0.242,0.22),
+        box("Placeno kartou",0.49,0.245,0.29)
+    ]
+    if point { boxes.append(KXBox(text: "", rect: CGRect(x: 0.84, y: top+0.148, width: 0.034, height: 0.035), symbol: "rohlikPoint")) }
+    return boxes
+}
+
 private func order(_ number: Int, name: String = "Jiří Novák") -> KXScanCard {
     KXScanCard(name: name, address: "Evropská \(number), Praha 160 00", bags: 2 + number % 4, tip: Int64(number % 3) * 1_000)
 }
@@ -70,6 +99,44 @@ private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: 
         check(blankTip.cards.count == 1 && blankTip.cards[0].tip == nil, "price is not a tip")
         let zeroBags = photo(["Jan Dvořák", "Bělohorská 14, Praha 169 00", "Tašky: A[0] C[0] F[0] [0]", "Dýško: 0 Kč"])
         check(zeroBags.cards.first?.bags == 0, "explicit zero bags is known zero")
+
+        let columns = KXScanBatch(boxes:
+            courierCard(top: 0.04, name: "▲ Simona Testová", address: "Zkušební 21, Testov 10000", clock: "17:42") +
+            courierCard(top: 0.38, name: "△ Vzorové Služby s.r.o.", address: "Modelová 8, Testov 10000", clock: "17:35", price: "846,50 Kč", tip: "0,00 Kč", bags: "A(0) - C(7) - F(0) - (7)"))
+        check(columns.cards.count == 2, "real two-column geometry returns exactly two customer cards")
+        check(columns.cards.map(\.name) == ["Simona Testová","Vzorové Služby s.r.o."], "warning glyphs are removed while company suffixes survive")
+        check(columns.cards.map(\.tip) == [2_500,0] && columns.cards.map(\.bags) == [8,7], "tilted price and tip columns do not assign Cena as Dýško")
+        check(columns.cards.map(\.completedDay) == ["2026-12-30","2026-12-30"] && columns.cards.map(\.completedMinute) == [1062,1055], "left delivered timestamps remain separate from the planned right-hand window")
+        check(columns.cards.allSatisfy { $0.window == "18:00 - 19:00" && $0.isRohlikPoint == nil }, "planned windows and absent locker symbols remain independent fields")
+        let joinedHeader = photo(["Doručeno v Objednáno na", "30. 12. 2026 17:42 18:00 - 19:00", "Simona Testová",
+                                  "Zkušební 21, Testov 10000", "Tašky: A(3) - C(4) - F(1) - (8)", "Dýško: 25 Kč"])
+        check(joinedHeader.cards.count == 1 && joinedHeader.cards[0].completedDay == "2026-12-30" && joinedHeader.cards[0].completedMinute == 1062,
+              "Vision merging the two column captions still preserves the delivered timestamp")
+        let plannedOnly = KXScanBatch(boxes: courierCard(top: 0.04, name: "Simona Testová", address: "Zkušební 21, Testov 10000", clock: "18:00", history: false))
+        check(plannedOnly.cards.count == 1 && plannedOnly.cards[0].completedMinute == nil && plannedOnly.cards[0].completedDay == nil,
+              "planned arrival and the end of its time window are never a delivery timestamp")
+        func grid(_ text: String, _ x: Double, _ y: Double, _ width: Double = 0.17) -> KXBox {
+            KXBox(text: text, rect: CGRect(x: x, y: y, width: width, height: 0.025))
+        }
+        let counters = KXScanBatch(boxes: [
+            grid("Sklad",0.05,0.08),grid("Teplota",0.29,0.08),grid("Zbývající",0.53,0.08),grid("Čas do příjezdu",0.77,0.08),
+            grid("trasa",0.53,0.112),grid("44 km",0.55,0.15,0.13),grid("03:18",0.79,0.15,0.13),
+            grid("Zbýv. zakázek",0.05,0.23),grid("Odjetých kol",0.29,0.23),grid("Odchylka od plánu",0.53,0.23),grid("K další zakázce",0.77,0.23),
+            grid("18",0.105,0.28,0.06),grid("3",0.35,0.28,0.05),grid("00:22",0.56,0.28,0.13),grid("00:27",0.79,0.28,0.13)
+        ])
+        check(counters.orders == 18 && counters.kilometers == 44 && counters.cards.isEmpty,
+              "dashboard values are paired spatially with their captions across four columns")
+
+        let pointScreen = KXScanBatch(boxes:
+            courierCard(top: 0.04, name: "Alice Testová", address: "Modelová 70, Testov 10000", clock: "17:42", tip: "0,00 Kč", bags: "A(7) - C(3) - F(0) - (10)", point: true) +
+            courierCard(top: 0.38, name: "Boris Ukázkový", address: "Modelová 70, Testov 10000", clock: "17:35", tip: "0,00 Kč", bags: "A(5) - C(5) - F(0) - (10)", point: true))
+        check(pointScreen.cards.count == 2 && pointScreen.cards.allSatisfy { $0.isRohlikPoint == true && $0.bags == 10 && $0.tip == 0 },
+              "each locker marker belongs to its own complete Point customer card")
+        var noLockerBoxes = courierCard(top: 0.22, name: "Simona Testová", address: "Zkušební 21, Testov 10000", clock: "17:42")
+        noLockerBoxes.append(KXBox(text: "",rect: CGRect(x: 0.84, y: 0.05, width: 0.034, height: 0.035),symbol: "rohlikPoint"))
+        let croppedPrevious = KXScanBatch(boxes: noLockerBoxes)
+        check(croppedPrevious.cards.count == 1 && croppedPrevious.cards[0].isRohlikPoint == nil,
+              "a locker marker belonging to the cropped preceding card is not assigned to the next client")
 
         var eighteen = plan(18)
         for i in 1...18 { eighteen.receive(observed([order(i)]), existing: [], counters: false, orders: true, expected: 18) }
@@ -316,6 +383,81 @@ private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: 
         sameHouseOrder.receive(observed([petrCard,janCard]), existing: [], counters: false, orders: true)
         check(sameHouseOrder.cards.count == 2 && sameHouseOrder.cards.map(\.name) == [jan.displayName,petr.displayName],
               "a later reversed frame cannot merge or swap two named same-house stops")
+
+        // A shared Point is not an ordinary address+bags+tips fingerprint.
+        var pointCapture = plan(18), pointEvidence = KXScanEvidence()
+        camera(pointScreen.cards, evidence: &pointEvidence, draft: &pointCapture)
+        check(pointCapture.cards.isEmpty, "one visual locker reading is not yet a confirmed Point")
+        camera(pointScreen.cards, evidence: &pointEvidence, draft: &pointCapture)
+        check(pointCapture.cards.count == 2 && pointCapture.held.isEmpty && pointCapture.cards.allSatisfy { $0.isRohlikPoint == true },
+              "two Point recipients with equal address bags10 and tips0 remain two separate orders")
+        for _ in 0..<4 { camera(Array(pointScreen.cards.reversed()), evidence: &pointEvidence, draft: &pointCapture) }
+        check(pointCapture.cards.count == 2 && pointCapture.held.isEmpty && pointCapture.planned == 18,
+              "Point overlap and reverse scroll never create copies or change the norm")
+        var separatePoint = plan(18), separatePointEvidence = KXScanEvidence()
+        for card in pointScreen.cards {
+            camera([card], evidence: &separatePointEvidence, draft: &separatePoint)
+            camera([card], evidence: &separatePointEvidence, draft: &separatePoint)
+        }
+        check(separatePoint.cards.count == 2 && separatePoint.held.isEmpty, "Point customers read in separate views still keep independent identities")
+        var anonymousPoint = pointScreen.cards[0]; anonymousPoint.name = ""
+        var waitingPoint = plan(18), waitingPointEvidence = KXScanEvidence()
+        camera([anonymousPoint], evidence: &waitingPointEvidence, draft: &waitingPoint)
+        camera([anonymousPoint], evidence: &waitingPointEvidence, draft: &waitingPoint)
+        check(waitingPoint.cards.isEmpty && waitingPoint.held.isEmpty, "a nameless Point card waits for recipient evidence instead of adding or merging")
+        camera([pointScreen.cards[0]], evidence: &waitingPointEvidence, draft: &waitingPoint)
+        check(waitingPoint.cards.isEmpty, "one later complete name does not yet resolve the anonymous Point crop")
+        camera([pointScreen.cards[0]], evidence: &waitingPointEvidence, draft: &waitingPoint)
+        check(waitingPoint.cards.count == 1 && waitingPoint.cards[0].isRohlikPoint == true,
+              "two complete Point recipient readings resolve the earlier anonymous crop")
+        var cargoPointA = anonymousPoint, cargoPointB = anonymousPoint
+        cargoPointA.cargo = "POINT-101"; cargoPointB.cargo = "POINT-102"
+        var cargoPointDraft = plan(18), cargoPointEvidence = KXScanEvidence()
+        camera([cargoPointA,cargoPointB], evidence: &cargoPointEvidence, draft: &cargoPointDraft)
+        camera([cargoPointA,cargoPointB], evidence: &cargoPointEvidence, draft: &cargoPointDraft)
+        check(cargoPointDraft.cards.count == 2 && cargoPointDraft.held.isEmpty && cargoPointDraft.duplicateIssue(existing: []) == nil,
+              "two explicit distinct Cargo IDs distinguish Point orders even when names are cropped")
+        var missedMarker = pointScreen.cards[0]; missedMarker.isRohlikPoint = nil
+        var markerEvidence = KXScanEvidence()
+        _ = markerEvidence.confirmed([pointScreen.cards[0]])
+        check(markerEvidence.confirmed([missedMarker]).isEmpty, "a single positive symbol is not enough even if text is stable")
+        let markerConfirmed = markerEvidence.confirmed([pointScreen.cards[0]])
+        check(markerConfirmed.count == 1 && markerConfirmed[0].isRohlikPoint == true, "two positive symbols can confirm a Point across one obscured frame")
+        var spelling = pointScreen.cards[0]; spelling.name = "Testova Alice"
+        check(pointScreen.cards[0].same(spelling), "recipient name order and diacritics do not duplicate a Point order")
+        var ordinaryA = pointScreen.cards[0], ordinaryB = pointScreen.cards[1]
+        ordinaryA.isRohlikPoint = nil; ordinaryB.isRohlikPoint = nil
+        check(ordinaryA.same(ordinaryB), "ordinary address bags and tips deduplication remains unchanged")
+
+        let pointSaved = pointScreen.cards.map { card in
+            Customer(address: card.address, name: card.name, bags: 10, tip: 0, isRohlikPoint: true)
+        }
+        var pointHistory = KXScanDraft()
+        let pointWindow = KXScanDraft.historyInterval(shiftDay: time("2026-12-30",0,0), startedAt: time("2026-12-30",17,50), now: time("2026-12-30",19,0))
+        pointHistory.receive(pointScreen, existing: pointSaved, counters: false, orders: true, reconciling: true, historyWindow: pointWindow)
+        check(pointHistory.cards.count == 2 && pointHistory.newCount == 0 && pointHistory.held.isEmpty && pointHistory.duplicateIssue(existing: pointSaved) == nil,
+              "Point history updates both corresponding existing recipients without a duplicate or new delivery")
+        var duplicatePoint = pointHistory.cards[0]; duplicatePoint.id = UUID(); duplicatePoint.updateID = nil
+        var duplicatePointDraft = pointHistory; duplicatePointDraft.cards.append(duplicatePoint)
+        check(duplicatePointDraft.duplicateIssue(existing: pointSaved) != nil, "the same Point recipient still cannot be paid twice")
+        var missingPointRecipient = pointScreen.cards[0]; missingPointRecipient.name = ""
+        var incompletePointDraft = plan(18); incompletePointDraft.cards = [missingPointRecipient]
+        check(incompletePointDraft.duplicateIssue(existing: []) != nil, "a legacy nameless Point cannot bypass final recipient validation")
+        var pointArchive = try JSONSerialization.jsonObject(with: JSONEncoder().encode(pointScreen.cards[0])) as! [String:Any]
+        pointArchive.removeValue(forKey: "isRohlikPoint")
+        let oldPointCard = try JSONDecoder().decode(KXScanCard.self, from: JSONSerialization.data(withJSONObject: pointArchive))
+        check(oldPointCard.isRohlikPoint == nil, "old cached cards without the new Point field still decode")
+        let persistedPointCard = try JSONDecoder().decode(KXScanCard.self, from: JSONEncoder().encode(pointScreen.cards[0]))
+        check(persistedPointCard.isRohlikPoint == true,
+              "a confirmed Point flag survives draft persistence")
+        var knownPointFrame = pointScreen
+        for index in knownPointFrame.cards.indices { knownPointFrame.cards[index].isRohlikPoint = nil }
+        knownPointFrame.applyKnownPoints([AddressMark.canonical(pointScreen.cards[0].address)])
+        var knownPointDraft = plan(18), knownPointEvidence = KXScanEvidence()
+        camera(knownPointFrame.cards, evidence: &knownPointEvidence, draft: &knownPointDraft)
+        camera(knownPointFrame.cards, evidence: &knownPointEvidence, draft: &knownPointDraft)
+        check(knownPointDraft.cards.count == 2 && knownPointDraft.cards.allSatisfy { $0.isRohlikPoint == true },
+              "a saved personal Point address preserves distinct recipients when the icon is cropped")
         let numbered = photo(["1. Adam Novák", "Testovací 21, Praha", "Tašky: 3", "Dýško: 0 Kč",
                               "[2] Eva Malá", "Ukázková 7, Praha", "Tašky: 4", "Dýško: 10 Kč"])
         check(numbered.cards.count == 2 && numbered.cards.map(\.sourcePosition) == [1,2], "printed source numbers are read independently of address house numbers")

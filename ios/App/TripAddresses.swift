@@ -56,6 +56,8 @@ struct KXPin: Codable, Identifiable, Hashable {
 
 @Model
 final class AddressMark {
+  // Point recognition is a personal address tag; it is never sent with shared KXFlag reports.
+  static let rohlikPointTag = "ROHLIK_POINT"
   @Attribute(.unique) var key: String
   var address: String
   var labels: [String] = []
@@ -67,6 +69,7 @@ final class AddressMark {
     self.address = address
   }
   var flags: Set<KXFlag> { Set(labels.compactMap(KXFlag.init(rawValue:))) }
+  var isRohlikPoint: Bool { labels.contains(Self.rohlikPointTag) }
   var points: [KXPin] {
     guard let pins else { return [] }
     return (try? JSONDecoder().decode([KXPin].self, from: pins)) ?? []
@@ -94,12 +97,26 @@ final class AddressMark {
     return try context.fetch(query).first
   }
 
+  /// Participates in the caller's save transaction so a scan and its local tag stay together.
+  @MainActor static func recordRohlikPoint(_ address: String, context: ModelContext) throws {
+    guard !canonical(address).isEmpty else { return }
+    let existing = try lookup(address, context)
+    let mark = existing ?? AddressMark(key: keyFor(address), address: address)
+    if existing == nil { context.insert(mark) }
+    if !mark.isRohlikPoint { mark.labels.append(rohlikPointTag) }
+    if !canonical(mark.note).contains("rohlik point") {
+      mark.note = [mark.note, "Rohlík Point"].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+  }
+
   @MainActor static func transfer(from: String, to: String, context: ModelContext) throws {
     guard keyFor(from) != keyFor(to), let old = try lookup(from, context) else { return }
     let existing = try lookup(to, context)
     let target = existing ?? AddressMark(key: keyFor(to), address: to)
     if existing == nil { context.insert(target) }
+    let point = target.isRohlikPoint || old.isRohlikPoint
     target.labels = KXFlag.merged(target.flags, old.flags).map(\.rawValue)
+    if point { target.labels.append(rohlikPointTag) }
     target.note = [target.note, old.note].filter { !$0.isEmpty }.joined(separator: "\n")
     target.pins = try JSONEncoder().encode(target.points + old.points)
     context.delete(old)
@@ -167,6 +184,17 @@ enum AddressError: LocalizedError {
   var errorDescription: String? { "Для общих меток войди в аккаунт курьера." }
 }
 
+struct KXRohlikPointBadge: View {
+  var body: some View {
+    Label("Rohlík Point", systemImage: "shippingbox.fill")
+      .font(.caption.bold())
+      .foregroundStyle(Color(red: 0.56, green: 0.86, blue: 0.30))
+      .padding(.horizontal, 10).padding(.vertical, 6)
+      .background(Color(red: 0.12, green: 0.21, blue: 0.08), in: Capsule())
+      .accessibilityLabel("Rohlík Point, постамат")
+  }
+}
+
 struct AddressBookView: View {
   @SwiftData.Query(sort: \AddressMark.address) private var marks: [AddressMark]
   @SwiftData.Query(sort: \Customer.date, order: .reverse) private var customers: [Customer]
@@ -223,6 +251,7 @@ struct AddressBookView: View {
             KXCard {
               VStack(alignment: .leading, spacing: 7) {
                 Text(mark.address).font(.headline)
+                if mark.isRohlikPoint { KXRohlikPointBadge() }
                 if !mark.flags.isEmpty { Text(KXFlag.caption(mark.flags)).font(.subheadline) }
                 if !mark.note.isEmpty { Text(mark.note).font(.footnote) }
                 Text("Точек · \(mark.points.count)    Заказов · \(history[AddressMark.canonical(mark.address), default: 0])")
@@ -254,6 +283,7 @@ struct TripAddressEditor: View {
   @State private var personal = Set<KXFlag>()
   @State private var shared = Set<KXFlag>()
   @State private var note = ""
+  @State private var rohlikPoint = false
   @State private var privatePins: [KXPin] = []
   @State private var common = TripHints()
   @State private var publicMode = false
@@ -274,6 +304,7 @@ struct TripAddressEditor: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
           Text(address).font(.title3.bold())
+          if rohlikPoint { KXRohlikPointBadge() }
           if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(.orange) }
           if maps { pinMap }
           if !allPins.isEmpty { pins }
@@ -287,8 +318,11 @@ struct TripAddressEditor: View {
             if !common.others.isEmpty { Text("От других курьеров · " + KXFlag.caption(common.others)).font(.footnote) }
             KXSecondaryButton(title: "Выбрать как в личных", icon: "doc.on.doc", compact: true) { shared = personal }
           } else {
+            Toggle("Rohlík Point · постамат", isOn: $rohlikPoint)
             TextField("Личная заметка", text: $note, axis: .vertical)
               .lineLimit(2...5).textFieldStyle(.roundedBorder)
+            Text("Метка и заметка сохраняются для этого адреса на iPhone.")
+              .font(.caption).foregroundStyle(.secondary)
             Text("Не добавляй имена, коды и телефоны.").font(.caption).foregroundStyle(.secondary)
           }
           flags
@@ -308,6 +342,7 @@ struct TripAddressEditor: View {
           owner = AddressMark.scope
           let row = try AddressMark.lookup(address, context)
           personal = row?.flags ?? []; note = row?.note ?? ""; privatePins = row?.points ?? []
+          rohlikPoint = row?.isRohlikPoint ?? false
           loaded = true
         } catch { message = "Ошибка чтения личных меток."; return }
         base = position
@@ -407,8 +442,9 @@ struct TripAddressEditor: View {
       if existing == nil { context.insert(row) }
       row.note = String(note.prefix(1200))
       row.labels = personal.map(\.rawValue)
+      if rohlikPoint { row.labels.append(AddressMark.rohlikPointTag) }
       row.pins = try JSONEncoder().encode(privatePins)
-      if personal.isEmpty && row.note.isEmpty && privatePins.isEmpty { context.delete(row) }
+      if row.labels.isEmpty && row.note.isEmpty && privatePins.isEmpty { context.delete(row) }
       try context.save()
       if close { dismiss() }
     } catch { context.rollback(); message = error.localizedDescription }

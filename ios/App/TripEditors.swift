@@ -88,6 +88,8 @@ struct TripOrderEditor: View {
   @State private var bags = ""
   @State private var tips = ""
   @State private var note = ""
+  @State private var rohlikPoint = false
+  @State private var addressNotes = false
   @State private var cancelled = false
   @State private var transfer = false
   @State private var warning = ""
@@ -108,6 +110,10 @@ struct TripOrderEditor: View {
         VStack(alignment: .leading, spacing: 12) {
           HStack { KXInput(title: "Имя", text: $first); KXInput(title: "Фамилия", text: $last) }
           KXInput(title: "Адрес", text: $address)
+          Toggle("Доставка в Rohlík Point", isOn: $rohlikPoint)
+          if rohlikPoint { KXRohlikPointBadge() }
+          KXSecondaryButton(title: "Метки и заметка адреса", icon: "note.text",
+                            disabled: AddressMark.canonical(address).isEmpty, compact: true) { addressNotes = true }
           addressActions
           if editedAddress {
             Toggle("Перенести мои личные метки, заметки и точки", isOn: $transfer)
@@ -150,6 +156,10 @@ struct TripOrderEditor: View {
         .overlay(alignment: .top) { Divider() }
       }
       .onAppear { install() }
+      .sheet(isPresented: $addressNotes) {
+        TripAddressEditor(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
+                          position: customer?.tripCoordinate)
+      }
       .alert("Удалить ошибочный заказ из трассы?", isPresented: $remove) {
         Button("Удалить", role: .destructive) { deleteOrder() }
         Button("Назад", role: .cancel) {}
@@ -192,7 +202,7 @@ struct TripOrderEditor: View {
     bags = row.bags < 0 ? "" : String(row.bags)
     if let value = row.tipsHellers { tips = KXFormat.number(Double(value) / 100, digits: 2) }
     floor = row.deliveryFloor ?? ""; window = row.deliveryWindow ?? ""; cargo = row.cargo ?? ""
-    note = row.note; cancelled = row.cancelled
+    note = row.note; cancelled = row.cancelled; rohlikPoint = row.isRohlikPoint == true
   }
   private func deleteOrder() {
     guard let customer else { return }
@@ -216,14 +226,21 @@ struct TripOrderEditor: View {
     let wasChecked = customer?.historyCheckedAt != nil
     let updatedTip = amount.map { Int64(($0 * 100).rounded()) }
     let updatedCargo = cargo.trimmingCharacters(in: .whitespacesAndNewlines)
+    let updatedPoint: Bool? = rohlikPoint ? true : (customer?.isRohlikPoint == true ? false : customer?.isRohlikPoint)
+    let identity = KXOrderIdentity(address: text, bags: count, tips: updatedTip,
+                                   name: first + " " + last, cargo: updatedCargo, isRohlikPoint: updatedPoint)
     let changedFacts = customer.map {
       $0.tripAddressKey != AddressMark.canonical(text) || $0.bags != count ||
-      $0.tipsHellers != updatedTip || ($0.cargo ?? "") != updatedCargo || $0.cancelled != cancelled
+      $0.tipsHellers != updatedTip || ($0.cargo ?? "") != updatedCargo || $0.cancelled != cancelled ||
+      $0.isRohlikPoint != updatedPoint || identity.hasChangedPointRecipient(from: $0.tripIdentity)
     } ?? true
     do {
       if customer == nil {
         try TripLedger.validateAddition(to: route, all: all, address: text, bags: count,
-                                        tips: updatedTip)
+                                        tips: updatedTip, name: first + " " + last,
+                                        cargo: updatedCargo, isRohlikPoint: updatedPoint)
+      } else {
+        try TripLedger.validateIdentity(identity, against: list.filter { $0.id != customer?.id }.map(\.tripIdentity))
       }
       if transfer, editedAddress, let original = customer?.address { try AddressMark.transfer(from: original, to: text, context: context) }
       let row = customer ?? Customer(routeID: route.id, date: route.date, routeSequence: route.sequence,
@@ -236,6 +253,8 @@ struct TripOrderEditor: View {
       row.address = text; row.addressVerified = text == checked; row.normalizedAddress = RuianAddressService.normalize(text)
       row.bags = count; row.deliveryFloor = floor; row.deliveryWindow = window; row.note = note
       row.cargo = updatedCargo
+      row.isRohlikPoint = updatedPoint
+      if rohlikPoint { try AddressMark.recordRohlikPoint(text, context: context) }
       row.cancelled = cancelled
       if cancelled {
         row.tipsHellers = nil; row.deliveredAt = nil
@@ -305,7 +324,7 @@ struct TripStopDetail: View {
       }
       .safeAreaInset(edge: .bottom) {
         HStack {
-          KXSecondaryButton(title: "Метка", icon: "plus") { tagging = true }
+          KXSecondaryButton(title: "Метки и заметки", icon: "note.text") { tagging = true }
           KXPrimaryButton(title: parking == nil ? "В навигатор" : "К парковке", icon: "location.fill") {
             if active { choose() }
             TripNavigator.open(customer.address, point: parking ?? destination) { issue = $0 }
@@ -324,6 +343,7 @@ struct TripStopDetail: View {
     return KXCard {
       VStack(alignment: .leading, spacing: 6) {
         Text("Метки адреса").font(.headline)
+        if local?.isRohlikPoint == true { KXRohlikPointBadge() }
         Text(labels.isEmpty ? "Добавить метку" : KXFlag.caption(labels)).font(.subheadline)
         if let note = local?.note, !note.isEmpty { Text(note).font(.footnote).foregroundStyle(.secondary) }
       }

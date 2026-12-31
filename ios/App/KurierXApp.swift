@@ -315,6 +315,8 @@ final class Route {
 @Model
 final class Customer {
   var deliveredAt: Date?
+  // Optional so existing iPhone databases and older backups keep their unknown state.
+  var isRohlikPoint: Bool? = nil
   // A list scan may contain suggested tips; only history/manual review verifies them.
   var historyCheckedAt: Date?
   var cargo: String?

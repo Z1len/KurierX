@@ -121,6 +121,7 @@ enum KXUIVerification {
       let row = Customer(routeID: route.id, date: route.date, routeSequence: 1, position: index + 1,
                          photoOrder: index + 1, firstName: first, lastName: last, address: address,
                          addressVerified: true, bags: index == 0 ? 3 : 4, tipsHellers: 0)
+      if index == 0 { row.isRohlikPoint = true }
       context.insert(row)
     }
     try! context.save()

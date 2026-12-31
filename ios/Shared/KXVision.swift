@@ -1,5 +1,6 @@
 import Foundation
 import CoreMedia
+import CoreImage
 import ImageIO
 import Vision
 
@@ -7,24 +8,68 @@ struct KXBox: Codable, Equatable {
     let text: String
     let rect: CGRect
     var confidence: Float = 1
+    var symbol: String? = nil
 }
 
 enum KXVision {
+    private static let imageContext = CIContext(options: [.cacheIntermediates: false])
+
     static func read(_ buffer: CMSampleBuffer, orientation: CGImagePropertyOrientation, fast: Bool = false) throws -> [KXBox] {
         guard let pixel = CMSampleBufferGetImageBuffer(buffer) else { return [] }
+        return try read(VNImageRequestHandler(cvPixelBuffer: pixel, orientation: orientation, options: [:]),
+                        image: CIImage(cvPixelBuffer: pixel).oriented(orientation), fast: fast, correctLanguage: false)
+    }
+
+    static func read(_ image: CGImage, orientation: CGImagePropertyOrientation, fast: Bool = false,
+                     correctLanguage: Bool = false) throws -> [KXBox] {
+        try read(VNImageRequestHandler(cgImage: image, orientation: orientation, options: [:]),
+                 image: CIImage(cgImage: image).oriented(orientation), fast: fast, correctLanguage: correctLanguage)
+    }
+
+    private static func read(_ handler: VNImageRequestHandler, image: CIImage, fast: Bool, correctLanguage: Bool) throws -> [KXBox] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = fast ? .fast : .accurate
-        request.usesLanguageCorrection = false
+        request.usesLanguageCorrection = correctLanguage
         let supported = (try? request.supportedRecognitionLanguages()) ?? []
-        let preferred = ["cs-CZ", "en-US", "ru-RU", "uk-UA"].filter { supported.contains($0) }
+        let languages = correctLanguage ? ["ru-RU", "uk-UA", "cs-CZ", "en-US"] : ["cs-CZ", "en-US", "ru-RU", "uk-UA"]
+        let preferred = languages.filter { supported.contains($0) }
         if !preferred.isEmpty { request.recognitionLanguages = preferred }
         request.minimumTextHeight = 0.007
-        try VNImageRequestHandler(cvPixelBuffer: pixel, orientation: orientation, options: [:]).perform([request])
-        return (request.results ?? []).compactMap { observation -> KXBox? in
+        try handler.perform([request])
+        let text = (request.results ?? []).compactMap { observation -> KXBox? in
             guard let word = observation.topCandidates(1).first else { return nil }
             let b = observation.boundingBox
             let rect = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
             return KXBox(text: word.string, rect: rect, confidence: word.confidence)
+        }
+        return text + symbols(in: image)
+    }
+
+    static func symbols(in image: CGImage, orientation: CGImagePropertyOrientation = .up) -> [KXBox] {
+        symbols(in: CIImage(cgImage: image).oriented(orientation))
+    }
+
+    private static func symbols(in image: CIImage) -> [KXBox] {
+        let extent = image.extent
+        guard !extent.isEmpty, extent.width.isFinite, extent.height.isFinite else { return [] }
+        let scale = min(1, 1280 / max(extent.width, extent.height))
+        let width = max(1, Int((extent.width * scale).rounded())), height = max(1, Int((extent.height * scale).rounded()))
+        let prepared = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let raster = imageContext.createCGImage(prepared, from: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))) else { return [] }
+        let rowBytes = width * 4
+        var rgba = [UInt8](repeating: 0, count: rowBytes * height)
+        let rendered = rgba.withUnsafeMutableBytes { data -> Bool in
+            guard let context = CGContext(data: data.baseAddress, width: width, height: height,
+                bitsPerComponent: 8, bytesPerRow: rowBytes, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.draw(raster, in: CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height)))
+            return true
+        }
+        guard rendered else { return [] }
+        return KXPointSymbol.detect(rgba: rgba, width: width, height: height, rowBytes: rowBytes).map {
+            KXBox(text: "", rect: $0.rect, confidence: $0.confidence, symbol: "rohlikPoint")
         }
     }
 }

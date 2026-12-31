@@ -14,6 +14,7 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
     var completedMinute: Int?
     var completedDay: String?
     var sourcePosition: Int?
+    var isRohlikPoint: Bool?
     var floor = ""
     var cargo = ""
     var updateID: UUID?
@@ -28,6 +29,12 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
     var key: String { Self.canonical(address) }
     var nameKey: String { Self.canonical(name) }
     var cargoKey: String { Self.canonical(cargo) }
+    var identity: KXOrderIdentity {
+        KXOrderIdentity(address: address, bags: bags ?? -1, tips: tip, name: name, cargo: cargo, isRohlikPoint: isRohlikPoint)
+    }
+    var readablePointRecipient: Bool {
+        !cargoKey.isEmpty || KXOrderIdentity.nameKey(name).split(separator: " ").count >= 2
+    }
 
     static func addressMatches(_ a: String, _ b: String) -> Bool {
         let x = canonical(a), y = canonical(b)
@@ -60,6 +67,9 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
 
     func samePerson(_ other: KXScanCard) -> Bool {
         if nameKey.isEmpty || other.nameKey.isEmpty { return true }
+        if isRohlikPoint == true || other.isRohlikPoint == true {
+            return KXOrderIdentity.nameKey(name) == KXOrderIdentity.nameKey(other.name)
+        }
         if nameKey == other.nameKey { return true }
         let x = KXText.clean(name).split(separator: " ").sorted()
         let y = KXText.clean(other.name).split(separator: " ").sorted()
@@ -74,8 +84,18 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
             (cargoKey.isEmpty || other.cargoKey.isEmpty || cargoKey == other.cargoKey)
     }
 
+    func distinctPointRecipient(_ other: KXScanCard) -> Bool {
+        guard isRohlikPoint == true || other.isRohlikPoint == true else { return false }
+        if !cargoKey.isEmpty && !other.cargoKey.isEmpty { return cargoKey != other.cargoKey }
+        let a = KXOrderIdentity.nameKey(name), b = KXOrderIdentity.nameKey(other.name)
+        return !a.isEmpty && !b.isEmpty && a != b
+    }
+
     func couldBeRepeat(_ other: KXScanCard) -> Bool {
-        guard !nameKey.isEmpty, !other.nameKey.isEmpty, samePerson(other),
+        if (isRohlikPoint == true || other.isRohlikPoint == true),
+           !cargoKey.isEmpty, !other.cargoKey.isEmpty, cargoKey != other.cargoKey { return false }
+        guard !nameKey.isEmpty, !other.nameKey.isEmpty,
+              samePerson(other) || ((isRohlikPoint == true || other.isRohlikPoint == true) && Self.closeText(nameKey,other.nameKey)),
               key.filter(\.isNumber) == other.key.filter(\.isNumber) else { return false }
         return Self.closeText(key,other.key)
     }
@@ -83,11 +103,13 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
     func same(_ other: KXScanCard) -> Bool {
         guard !key.isEmpty, key == other.key, key.contains(where: \.isNumber),
               let bags, let tip else { return false }
-        return other.bags == bags && other.tip == tip
+        return other.bags == bags && other.tip == tip && identity.comparison(with: other.identity) == .duplicate
     }
     func same(_ customer: Customer) -> Bool {
         guard let bags, let tip, bags == customer.bags, tip == customer.tipsHellers else { return false }
-        return !key.isEmpty && key.contains(where: \.isNumber) && key == Self.canonical(customer.address)
+        guard !key.isEmpty, key.contains(where: \.isNumber), key == Self.canonical(customer.address) else { return false }
+        return identity.comparison(with: KXOrderIdentity(address: customer.address, bags: customer.bags, tips: customer.tipsHellers,
+            name: customer.displayName, cargo: customer.cargo, isRohlikPoint: customer.isRohlikPoint)) == .duplicate
     }
 
     mutating func complete(from next: KXScanCard) {
@@ -97,6 +119,7 @@ private struct KXScanCard: Identifiable, Codable, Equatable {
         if completedMinute == nil { completedMinute = next.completedMinute }
         if completedDay == nil { completedDay = next.completedDay }
         if sourcePosition == nil { sourcePosition = next.sourcePosition }
+        if next.isRohlikPoint == true { isRohlikPoint = true }
         if floor.isEmpty { floor = next.floor }
         if cargo.isEmpty { cargo = next.cargo }
         if window.isEmpty { window = next.window }
@@ -179,10 +202,20 @@ private struct KXScanBatch {
     var frames: [CGRect] = []
     var quality: Float = 0
 
+    mutating func applyKnownPoints(_ addresses: Set<String>) {
+        guard !addresses.isEmpty else { return }
+        for index in cards.indices where addresses.contains(AddressMark.canonical(cards[index].address)) {
+            cards[index].isRohlikPoint = true
+        }
+    }
+
     init(boxes: [KXBox]) {
         guard !boxes.isEmpty, boxes.count < 400 else { return }
-        quality = boxes.reduce(Float.zero) { $0 + $1.confidence } / Float(boxes.count)
-        let rows = KXText.rows(boxes)
+        let symbols = boxes.filter { $0.symbol == "rohlikPoint" }
+        let textBoxes = boxes.filter { $0.symbol == nil && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !textBoxes.isEmpty else { return }
+        quality = textBoxes.reduce(Float.zero) { $0 + $1.confidence } / Float(textBoxes.count)
+        let rows = KXText.rows(textBoxes)
         let lines = rows.map { row in
             row.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         }
@@ -195,6 +228,9 @@ private struct KXScanBatch {
            let value = Double(km.replacingOccurrences(of: ",", with: ".")), (0.01...2000).contains(value) {
             kilometers = value
         }
+        if let n = Self.gridValue(textBoxes, caption: #"\b(?:zbyv(?:ajici)?\.?\s*zakaz(?:ek|ky)|pocet objednavek)\b"#, continuation: #"\bzakaz(?:ek|ky)\b"#, number: #"^(\d{1,3})$"#).flatMap(Int.init), (1...250).contains(n) { orders = n }
+        if let n = Self.gridValue(textBoxes, caption: #"\b(?:zbyvajici\s+trasa|vzdalenost|trasa)\b"#, continuation: #"\btrasa\b"#, number: #"^(\d{1,4}(?:[.,]\d{1,2})?)\s*km$"#),
+           let km = Double(n.replacingOccurrences(of: ",", with: ".")), (0.01...2000).contains(km) { kilometers = km }
 
         var anchors: [(begin: Int, end: Int, address: String)] = []
         let banned = #"(?i)^(?:praha\s*\d|zakazk|odjet|odchylka|teplota|zbyv|sklad|planov|navigovat|liboc\b|objedn|doru|task|patro|cena|dysko|rampa|cargo|platba|poschod|vchod|zvonek|id\b|telefon|vaha|cislo|bali[ck]|kuryr|soucet|typ platby|placeno|historie|seznam|vyzved|trasa\b|poznam|naklad|celkem|zakaznik|spropitne|payment|total|price|tips?\b|истори|заказ|список|скан|сверк|начисл|чаев|кольц|маршрут|достав|очеред|сумма|закры|history|order\s*(?:history|list|count)|customer\s*list|remaining|delivery\s*history|prehled|zpet\b)"#
@@ -230,8 +266,10 @@ private struct KXScanBatch {
 
         let namePattern = #"^[\p{L}][\p{L} .'’\-]{1,69}$"#
         func name(_ raw: String) -> String? {
-            let candidate = raw.replacingOccurrences(of: #"^(?:\[\s*\d{1,3}\s*\]\s*|#?\d{1,3}[.)\]]?\s+)"#, with: "", options: .regularExpression)
+            let candidate = raw.replacingOccurrences(of: #"^[\s▲△⚠!›>•]+"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"^(?:\[\s*\d{1,3}\s*\]\s*|#?\d{1,3}[.)\]]?\s+|[AΔIl]\]?\s+(?=\p{L}{2}))"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: #"\s*\(.*$"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: #"\s*[>›»]+\s*$"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !excluded(candidate), (2...70).contains(candidate.count),
                   candidate.range(of: namePattern, options: .regularExpression) != nil else { return nil }
@@ -276,12 +314,13 @@ private struct KXScanBatch {
                 }
             }
             let body = KXText.clean(lines[detailStart..<detailEnd].joined(separator: " "))
+            let detailBoxes = rows[detailStart..<detailEnd].flatMap { $0 }
             var card = KXScanCard()
             card.address = anchor.address
             card.name = headers[index].name
             card.sourcePosition = headers[index].position
             card.window = KXText.first(labels, #"((?:[01]?\d|2[0-3]):[0-5]\d\s*[-–—]\s*(?:[01]?\d|2[0-3]):[0-5]\d)"#) ?? ""
-            let deliveryText = KXText.clean(labels) + " " + body
+            let deliveryText = Self.deliveryHeader(Array(rows[from..<anchor.begin]).flatMap { $0 }) + " " + body
             let stamp = KXText.groups(deliveryText, #"\bdoruceno\s*(?:v\s*)?:?\s*(?:\d{1,2}[., ]+\s*\d{1,2}[., ]+\s*\d{4}\s+)?([01]?\d|2[0-3]):([0-5]\d)(?!\d|\s*-)"#)
             if stamp.count == 3, let hour = Int(stamp[1]), let minute = Int(stamp[2]) { card.completedMinute = hour*60+minute }
             let day = KXText.groups(deliveryText, #"\bdoruceno\s*(?:v\s*)?:?\s*(\d{1,2})[., ]+\s*(\d{1,2})[., ]+\s*(\d{4})(?!\d)"#)
@@ -292,27 +331,116 @@ private struct KXScanBatch {
             card.floor = KXText.first(body, #"\bpatro\s*[:.]?\s*(-?\d{1,3}|prizemi|suteren)"#) ?? ""
             card.cargo = KXText.first(body, #"\bcargo\s*[:.]?\s*([a-z0-9-]{1,12})"#)?.uppercased() ?? ""
             card.bags = Self.bags(body)
-            if let t = KXText.first(body, #"\b(?:d\s*[yÿ]\s*[s58]\s*k\s*[o0]|spropitne|tips?|чаевые)\s*[:.]?\s*(\d{1,5}(?:[.,]\s*\d{1,2})?)\s*(?:k\s*[ce]|czk)\b"#),
-               let amt = Double(t.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ",", with: ".")) {
-                card.tip = Int64((amt*100).rounded())
-            }
+            card.tip = Self.tips(detailBoxes)
             // An address and a generic nearby heading are not enough. Require an order field.
             let hasDetails = card.bags != nil || card.tip != nil || !card.cargo.isEmpty
             let hasHeader = !card.name.isEmpty && (!card.window.isEmpty || card.completedMinute != nil)
             guard hasDetails || hasHeader else { continue }
             let first = from
             let last = max(anchor.end,detailEnd-1)
-            let rect = rows[first...last].flatMap { $0 }.reduce(CGRect.null) { $0.union($1.rect) }
+            var rect = rows[first...last].flatMap { $0 }.reduce(CGRect.null) { $0.union($1.rect) }
+            let addressBottom = rows[anchor.end].map { $0.rect.maxY }.max() ?? rect.minY
+            let bodyBottom = detailBoxes.map { $0.rect.maxY }.max() ?? addressBottom
+            let pointMarkers = symbols.filter { marker in
+                marker.rect.midY > addressBottom && marker.rect.midY <= bodyBottom + min(0.012, marker.rect.height/2) &&
+                    marker.rect.midX >= rect.minX && marker.rect.midX <= 1
+            }
+            if !pointMarkers.isEmpty {
+                card.isRohlikPoint = true
+                for marker in pointMarkers { rect = rect.union(marker.rect) }
+            }
             guard rect.width > 0, rect.height > 0 else { continue }
             cards.append(card)
             frames.append(rect.insetBy(dx:-0.006,dy:-0.004).intersection(CGRect(x:0,y:0,width:1,height:1)))
         }
     }
 
+    private static func gridValue(_ boxes: [KXBox], caption: String, continuation: String, number: String) -> String? {
+        var labels = boxes.filter { KXText.clean($0.text).range(of: caption, options: .regularExpression) != nil }
+        for box in boxes where KXText.clean(box.text).range(of: continuation, options: .regularExpression) != nil {
+            if let above = boxes.first(where: { candidate in
+                let word = KXText.clean(candidate.text)
+                return word.range(of: #"^zbyv(?:ajici)?\.?$"#, options: .regularExpression) != nil &&
+                    candidate.rect.midY < box.rect.midY && box.rect.minY - candidate.rect.maxY < max(candidate.rect.height*2,0.035) &&
+                    abs(candidate.rect.midX-box.rect.midX) < max(candidate.rect.width,box.rect.width)*0.55
+            }) {
+                labels.append(KXBox(text: above.text+" "+box.text, rect: above.rect.union(box.rect)))
+            }
+        }
+        let readings = labels.compactMap { label -> String? in
+            let candidates = boxes.compactMap { value -> (String,CGFloat)? in
+                guard let amount = KXText.first(KXText.clean(value.text),number) else { return nil }
+                let gap = value.rect.minY-label.rect.maxY
+                guard gap >= -0.008, gap <= max(label.rect.height*5,0.10),
+                      abs(value.rect.midX-label.rect.midX) <= max(label.rect.width*0.45,value.rect.width*0.6)+0.018 else { return nil }
+                return (amount,gap)
+            }.sorted { $0.1 < $1.1 }
+            return candidates.first?.0
+        }
+        return Set(readings).count == 1 ? readings.first : nil
+    }
+
+    private static func deliveryHeader(_ boxes: [KXBox]) -> String {
+        let delivered = boxes.first { KXText.clean($0.text).contains("doruceno") }
+        let ordered = boxes.first { KXText.clean($0.text).contains("objednano na") }
+        let selected: [KXBox]
+        if let delivered, let ordered, delivered != ordered, delivered.rect.midX < ordered.rect.minX {
+            selected = boxes.filter { box in
+                let text = KXText.clean(box.text)
+                return !text.contains("objednano na") &&
+                    (box.rect.midX < ordered.rect.minX || (box.rect.minX < ordered.rect.minX && text.range(of: #"\d{1,2}[., ]+\s*\d{1,2}[., ]+\s*\d{4}"#, options: .regularExpression) != nil))
+            }
+        } else { selected = boxes }
+        // A single Vision box can contain both column labels. Removing only
+        // the right-hand label preserves the left date/time; the time parser
+        // explicitly rejects the planned delivery-window range that follows.
+        return KXText.clean(KXText.rows(selected).flatMap { $0.map(\.text) }.joined(separator: " "))
+            .replacingOccurrences(of: #"\bobjednano\s+na\b"#, with: "", options: .regularExpression)
+    }
+
+    private static func tips(_ boxes: [KXBox]) -> Int64? {
+        let label = #"\b(?:d\s*[yÿ]\s*[s58]\s*k\s*[o0]|spropitne|tips?|чаевые)\s*[:.]?\s*"#
+        func money(_ text: String) -> Int64? {
+            guard let amount = KXText.first(KXText.clean(text), #"^(\d{1,5}(?:\s\d{3})*(?:[.,]\s*\d{1,2})?)\s*(?:k\s*[ce]|czk)\b"#),
+                  let value = Double(amount.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: ",", with: ".")),
+                  value.isFinite, (0...999_999.99).contains(value) else { return nil }
+            return Int64((value*100).rounded())
+        }
+        var labels: [KXBox] = []
+        var inline: [Int64] = []
+        for box in boxes {
+            let text = KXText.clean(box.text)
+            guard let range = text.range(of: label,options: .regularExpression) else { continue }
+            labels.append(box)
+            if let value = money(String(text[range.upperBound...])) { inline.append(value) }
+        }
+        if !inline.isEmpty { return Set(inline).count == 1 ? inline[0] : nil }
+        guard labels.count == 1, let tipLabel = labels.first else { return nil }
+        let amounts = boxes.compactMap { box in money(box.text).map { (box,$0) } }.sorted { $0.0.rect.midY < $1.0.rect.midY }
+        let prices = boxes.filter { KXText.clean($0.text).range(of: #"^ce\s*na\s*[:.]?\s*$"#,options: .regularExpression) != nil }
+        if prices.count == 1, let priceLabel = prices.first {
+            // In the actual two-column screen both amounts end in one column.
+            // Their vertical order, not nearest raw Y alone, distinguishes the
+            // potentially large price from the following Dýško on a tilted photo.
+            guard amounts.count == 2, priceLabel.rect.midY < tipLabel.rect.midY else { return nil }
+            let labelStep = tipLabel.rect.midY-priceLabel.rect.midY
+            let valueStep = amounts[1].0.rect.midY-amounts[0].0.rect.midY
+            guard valueStep >= labelStep*0.35, valueStep <= labelStep*2.5,
+                  abs(amounts[0].0.rect.maxX-amounts[1].0.rect.maxX) < max(amounts[0].0.rect.width,amounts[1].0.rect.width)*0.65+0.02 else { return nil }
+            return amounts[1].1
+        }
+        guard amounts.count == 1, let amount = amounts.first else { return nil }
+        let gap = amount.0.rect.midY-tipLabel.rect.midY
+        guard gap >= -max(tipLabel.rect.height,amount.0.rect.height)*0.55,
+              gap <= max(tipLabel.rect.height,amount.0.rect.height)*3.2,
+              amount.0.rect.minX >= tipLabel.rect.minX-0.02 else { return nil }
+        return amount.1
+    }
+
     private static func bags(_ s: String) -> Int? {
         let value = s.replacingOccurrences(of: #"(?<=[(\[])o(?=[)\]])"#, with: "0", options: .regularExpression)
-        let terms = KXText.groups(value, #"\ba\s*[\[(](\d{1,3})[\])][\s+\-]*c\s*[\[(](\d{1,3})[\])][\s+\-]*f\s*[\[(](\d{1,3})[\])]"#)
-        let total = KXText.first(value, #"(?:f\s*[\[(]\d{1,3}[\])]\s*[-=]?\s*[\[(]|=\s*[\[(]?)\s*(\d{1,3})\s*[\])]?"#).flatMap(Int.init)
+        let terms = KXText.groups(value, #"\ba\s*[\[(]\s*(\d{1,3})\s*[\])][\s+\-]*c\s*[\[(]\s*(\d{1,3})\s*[\])][\s+\-]*f\s*[\[(]\s*(\d{1,3})\s*[\])]"#)
+        let total = KXText.first(value, #"(?:f\s*[\[(]\s*\d{1,3}\s*[\])]\s*[-=]?\s*[\[(]|=\s*[\[(]?)\s*(\d{1,3})\s*[\])]?"#).flatMap(Int.init)
         if terms.count == 4 {
             let sum = terms.dropFirst().compactMap { Int($0) }.reduce(0, +)
             if let total, total != sum { return nil }
@@ -521,7 +649,7 @@ private struct KXScanDraft: Codable, Equatable {
     }
 
     static func signature(_ card: KXScanCard) -> String {
-        [card.key,card.nameKey,card.bags.map(String.init) ?? "?",card.tip.map(String.init) ?? "?",card.window,card.cargoKey,card.completedDay ?? "?",card.completedMinute.map(String.init) ?? "?"].joined(separator:"|")
+        [card.key,card.nameKey,card.bags.map(String.init) ?? "?",card.tip.map(String.init) ?? "?",card.window,card.cargoKey,card.completedDay ?? "?",card.completedMinute.map(String.init) ?? "?",card.isRohlikPoint == true ? "point" : "?"].joined(separator:"|")
     }
 
     mutating func hold(_ card: KXScanCard, reason: String) {
@@ -551,6 +679,11 @@ private struct KXScanDraft: Codable, Equatable {
             if let bags = card.bags, item.bags >= 0, bags != item.bags { return false }
             var old = KXScanCard()
             old.name = item.displayName
+            old.isRohlikPoint = item.isRohlikPoint
+            if card.isRohlikPoint == true || item.isRohlikPoint == true {
+                let commonCargo = !card.cargoKey.isEmpty && !cargo.isEmpty && card.cargoKey == cargo
+                if !commonCargo && (card.nameKey.isEmpty || KXScanCard.canonical(item.displayName).isEmpty) { return false }
+            }
             return card.samePerson(old)
         }
     }
@@ -632,6 +765,7 @@ private struct KXScanDraft: Codable, Equatable {
             var other = KXScanCard(name: item.displayName, address: item.address,
                                    bags: item.bags >= 0 ? item.bags : nil)
             other.cargo = item.cargo ?? ""
+            other.isRohlikPoint = item.isRohlikPoint
             return card.compatibleIdentity(other)
         }
         guard !previous.isEmpty else { return nil }
@@ -745,23 +879,30 @@ private struct KXScanDraft: Codable, Equatable {
     /// old values would miss two updates converging on one identity (or reject a
     /// valid simultaneous change because a different row is about to move away).
     func duplicateIssue(existing: [Customer]) -> String? {
-        var final: [String:(address: String, bags: Int?, tip: Int64?)] = [:]
+        var final: [String:KXOrderIdentity] = [:]
         for item in existing {
-            final["saved:" + item.id.uuidString] = (item.address, item.bags >= 0 ? item.bags : nil, item.tipsHellers)
+            final["saved:" + item.id.uuidString] = KXOrderIdentity(address: item.address, bags: item.bags, tips: item.tipsHellers,
+                name: item.displayName, cargo: item.cargo, isRohlikPoint: item.isRohlikPoint)
         }
         for card in cards {
             if let id = card.updateID, let item = existing.first(where: { $0.id == id }) {
-                final["saved:" + id.uuidString] = (item.address, card.bags ?? (item.bags >= 0 ? item.bags : nil), card.tip ?? item.tipsHellers)
+                let name = !card.name.isEmpty && (item.displayName.isEmpty || card.edited) ? card.name : item.displayName
+                let point = item.isRohlikPoint == false && !card.edited ? false : (card.isRohlikPoint ?? item.isRohlikPoint)
+                final["saved:" + id.uuidString] = KXOrderIdentity(address: item.address, bags: card.bags ?? item.bags,
+                    tips: card.tip ?? item.tipsHellers, name: name, cargo: card.cargo.isEmpty ? item.cargo : card.cargo, isRohlikPoint: point)
             } else {
-                final["new:" + card.id.uuidString] = (card.address, card.bags, card.tip)
+                final["new:" + card.id.uuidString] = card.identity
             }
         }
-        var identities = Set<String>()
-        for row in final.values {
-            let key = KXScanCard.canonical(row.address)
-            guard !key.isEmpty, key.contains(where: \.isNumber), let bags = row.bags, let tip = row.tip else { continue }
-            if !identities.insert("\(key)|\(bags)|\(tip)").inserted {
-                return "Повтор заказа: совпадают адрес, ташки и чаевые. Проверьте карточки и устраните дубль."
+        let rows = Array(final.values)
+        for (index,row) in rows.enumerated() {
+            if row.isRohlikPoint && !row.hasRecipient { return "Для Rohlík Point нужно имя клиента или Cargo. Покажите карточку целиком." }
+            for other in rows[..<index] {
+                switch row.comparison(with: other) {
+                case .duplicate: return "Повтор заказа: совпадают адрес, ташки и чаевые либо Cargo. Для Rohlík Point также проверяется получатель."
+                case .unresolved: return "Уточните имя клиента или Cargo у заказа Rohlík Point, чтобы отличить его от соседнего заказа."
+                case .distinct: break
+                }
             }
         }
         return nil
@@ -773,6 +914,7 @@ private struct KXScanDraft: Codable, Equatable {
                                  historyWindow: DateInterval? = nil, earlier: [Customer] = []) -> String? {
         var card = input
         guard !card.key.isEmpty else { return "Укажите адрес заказа." }
+        if card.isRohlikPoint == true && !card.identity.hasRecipient { return "Укажите имя клиента или Cargo для Rohlík Point." }
         if reconciling && card.updateID == nil { card.updateID = Self.matchingCustomer(card,in:existing)?.id }
         if reconciling && card.updateID == nil { return "Выберите, с каким заказом трассы сопоставить карточку." }
         if reconciling, let problem = card.historyProblem(in: historyWindow) { return problem }
@@ -827,6 +969,11 @@ private struct KXScanDraft: Codable, Equatable {
         for original in batch.cards {
             var card = original
             guard !(ignoredReadings ?? []).contains(Self.signature(card)) else { continue }
+            let pointAddress = card.isRohlikPoint == true ||
+                reading.contains { $0.isRohlikPoint == true && KXScanCard.addressMatches($0.address,card.address) } ||
+                cards.contains { $0.isRohlikPoint == true && KXScanCard.addressMatches($0.address,card.address) } ||
+                existing.contains { $0.isRohlikPoint == true && KXScanCard.addressMatches($0.address,card.address) }
+            if pointAddress && !card.readablePointRecipient { continue }
             if reconciling {
                 guard let item = Self.matchingCustomer(card,in:existing) else {
                     // History also contains other routes. Ignore an unrelated
@@ -837,6 +984,8 @@ private struct KXScanDraft: Codable, Equatable {
                     continue
                 }
                 card.updateID = item.id
+                if item.isRohlikPoint == true { card.isRohlikPoint = true }
+                if item.isRohlikPoint == false { card.isRohlikPoint = false }
                 if let reason = card.historyProblem(in: historyWindow) {
                     hold(card,reason:reason)
                     continue
@@ -883,6 +1032,7 @@ private struct KXScanDraft: Codable, Equatable {
             let compatible = sameAddress.filter { i in
                 let old = cards[i]
                 return !matched.contains(old.id) && old.samePerson(card) &&
+                    !((old.isRohlikPoint == true || card.isRohlikPoint == true) && !old.cargoKey.isEmpty && !card.cargoKey.isEmpty && old.cargoKey != card.cargoKey) &&
                     (old.completedMinute == nil || card.completedMinute == nil || old.completedMinute == card.completedMinute) &&
                     (old.window.isEmpty || card.window.isEmpty || old.window == card.window)
             }
@@ -896,7 +1046,13 @@ private struct KXScanDraft: Codable, Equatable {
                 continue
             }
             if !card.manual && !card.edited {
-                if existing.contains(where: { KXScanCard.addressMatches($0.address,card.address) }) {
+                let savedHere = existing.filter { KXScanCard.addressMatches($0.address,card.address) }
+                let distinctSavedPoint = !savedHere.isEmpty && savedHere.allSatisfy { item in
+                    var old = KXScanCard(name: item.displayName, address: item.address, isRohlikPoint: item.isRohlikPoint)
+                    old.cargo = item.cargo ?? ""
+                    return card.distinctPointRecipient(old)
+                }
+                if !savedHere.isEmpty && !distinctSavedPoint {
                     hold(card,reason:"По этому адресу уже есть сохранённый заказ. Проверьте клиента и сопоставление.")
                     continue
                 }
@@ -910,7 +1066,8 @@ private struct KXScanDraft: Codable, Equatable {
                     let distinct = !card.nameKey.isEmpty && sameAddress.allSatisfy {
                         !cards[$0].nameKey.isEmpty && !cards[$0].samePerson(card)
                     }
-                    if !together || !distinct {
+                    let separatePointRecipient = sameAddress.allSatisfy { card.distinctPointRecipient(cards[$0]) }
+                    if (!together || !distinct) && !separatePointRecipient {
                         hold(card,reason:"По этому адресу уже есть заказ. Подтвердите, что это другой клиент.")
                         continue
                     }
@@ -958,6 +1115,16 @@ private struct KXScanEvidence {
             }
             let amounts = (peers + [card]).compactMap(\.tip)
             stable.tip = amounts.count >= 2 && Set(amounts).count == 1 ? amounts.first : nil
+            let observations = peers + [card]
+            if observations.contains(where: { $0.isRohlikPoint == true }) {
+                guard observations.filter({ $0.isRohlikPoint == true }).count >= 2 else { return nil }
+                stable.isRohlikPoint = true
+                let names = observations.map { KXOrderIdentity.nameKey($0.name) }.filter { $0.split(separator: " ").count >= 2 }
+                let cargo = observations.map(\.cargoKey).filter { !$0.isEmpty }
+                let named = names.count >= 2 && Set(names).count == 1
+                let identifiedCargo = cargo.count >= 2 && Set(cargo).count == 1
+                guard named || identifiedCargo else { return nil }
+            }
             return stable
         }
     }
@@ -981,6 +1148,7 @@ private struct KXCaptureView: View {
     let expected: Int?
     let historyWindow: DateInterval?
     let earlier: [Customer]
+    let knownPoints: Set<String>
     @State private var paused = false
     @State private var zoom: CGFloat = 1
     @State private var torch = false
@@ -1005,6 +1173,9 @@ private struct KXCaptureView: View {
         }
         if paused { return "Поставьте нужную карточку в кадр и продолжите." }
         if camera.batch.quality < 0.48 { return "Коснитесь текста для фокусировки. Уберите блики и держите телефон ровно." }
+        if camera.batch.cards.contains(where: { $0.isRohlikPoint == true && !$0.readablePointRecipient }) {
+            return "Rohlík Point: покажите полное имя клиента или Cargo. Заказы на один шкафчик учитываются отдельно."
+        }
         if reconciling && !camera.batch.cards.isEmpty && camera.batch.cards.allSatisfy({ $0.tip == nil }) {
             return "Клиент виден. Покажите строку Dýško с суммой чаевых."
         }
@@ -1048,12 +1219,15 @@ private struct KXCaptureView: View {
                 distanceVote = shot.kilometers
             } else {
                 let previous = progress
-                var stable = shot
-                stable.cards = evidence.confirmed(shot.cards)
+                var reading = shot
+                let remembered = knownPoints.union(draft.cards.filter { $0.isRohlikPoint == true }.map { AddressMark.canonical($0.address) })
+                reading.applyKnownPoints(remembered)
+                var stable = reading
+                stable.cards = evidence.confirmed(reading.cards)
                 draft.receive(stable, existing: existing, counters: false, orders: true,
                               reconciling: reconciling, expected: expected,
                               historyWindow: historyWindow.map { DateInterval(start: $0.start, end: max($0.start, Date.now)) },
-                              ordering: shot.cards, earlier: earlier)
+                              ordering: reading.cards, earlier: earlier)
                 if progress > previous { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
             }
         }
@@ -1121,6 +1295,7 @@ private struct KXCaptureView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(card.name.isEmpty ? "Клиент" : card.name).font(.caption.bold()).foregroundStyle(Color.kxGreen).lineLimit(1)
                                 Text(card.address).font(.caption).lineLimit(2)
+                                if card.isRohlikPoint == true { Text("Rohlík Point").font(.caption2.bold()).foregroundStyle(Color.green) }
                                 Text(card.summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                             }.frame(width: 148, alignment: .leading).padding(10)
                                 .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 10))
@@ -1195,6 +1370,7 @@ private struct KXScanEditor: View {
                         KXInput(title: "Этаж", text: $card.floor)
                         KXInput(title: "Cargo", text: $card.cargo)
                     }
+                    Toggle("Rohlík Point", isOn: Binding(get: { card.isRohlikPoint == true }, set: { card.isRohlikPoint = $0 }))
                     KXInput(title: "Окно доставки", text: $card.window)
                     KXInput(title: "Доставлено, ЧЧ:ММ", text: $completed, keyboard: .numbersAndPunctuation)
                     if reconciling || card.completedDay != nil {
@@ -1270,6 +1446,7 @@ struct LiveScanView: View {
     @Query(sort: \Shift.date, order: .reverse) private var shifts: [Shift]
     @Query(sort: \Route.sequence) private var routes: [Route]
     @Query(sort: \Customer.position) private var customers: [Customer]
+    @Query private var addressMarks: [AddressMark]
     private let route: Route?
     private let purpose: LiveScanPurpose
     private let onBack: (() -> Void)?
@@ -1320,6 +1497,12 @@ struct LiveScanView: View {
         }
     }
     private var expected: Int? { reconciling ? existing.count : (simple ? nil : draft.planned) }
+    private var knownPointKeys: Set<String> {
+        let scope = AddressMark.scope
+        let personal = addressMarks.filter { $0.isRohlikPoint && $0.key.hasPrefix(scope) }.map { AddressMark.canonical($0.address) }
+        let current = existing.filter { $0.isRohlikPoint == true }.map { AddressMark.canonical($0.address) }
+        return Set(personal + current)
+    }
     private var earlier: [Customer] {
         guard reconciling, let target else { return [] }
         let ids = Set(dayRoutes.filter { $0.sequence < target.sequence }.map(\.id))
@@ -1391,7 +1574,7 @@ struct LiveScanView: View {
             if let pendingEdit { self.pendingEdit = nil; edit = pendingEdit }
         }) { card in recovery(card) }
         .fullScreenCover(item: $mode) { setting in
-            KXCaptureView(draft: $draft, mode: setting, existing: existing, reconciling: reconciling, expected: expected, historyWindow: historyWindow, earlier: earlier)
+            KXCaptureView(draft: $draft, mode: setting, existing: existing, reconciling: reconciling, expected: expected, historyWindow: historyWindow, earlier: earlier, knownPoints: knownPointKeys)
         }
         .confirmationDialog("Удалить текущий черновик?", isPresented: $confirmDiscard) {
             Button("Очистить", role: .destructive) { empty() }
@@ -1493,6 +1676,7 @@ struct LiveScanView: View {
                     KXIconButton(title: "Изменить заказ", icon: "pencil") { KXKeyboard.dismiss(); edit = card }
                 }
                 Text(card.address).font(.subheadline)
+                if card.isRohlikPoint == true { Label("Rohlík Point", systemImage: "shippingbox.fill").font(.caption.weight(.semibold)).foregroundStyle(Color.green) }
                 Text(card.summary).font(.footnote).foregroundStyle(needsReview(card) ? Color.orange : Color.kxGreen)
                 if let minute = card.completedMinute { Text("Доставлено \(card.completedDay.map { "\($0) " } ?? "")\(KXFormat.minutesToTime(minute))").font(.caption) }
                 if card.conflicting { Text("Данные на кадрах отличаются. Проверьте вручную.").font(.caption).foregroundStyle(.orange) }
@@ -1721,13 +1905,18 @@ struct LiveScanView: View {
             // Fictional in-memory fixtures enter through the same parser,
             // independent-frame evidence and admission as the actual camera.
             // No date/cargo is supplied: that is the failed real-world layout.
-            let lines = existing.sorted { $0.position < $1.position }.prefix(2).enumerated().flatMap { offset, item in
+            let clients = Array(existing.sorted { $0.position < $1.position }.prefix(2))
+            let lines = clients.enumerated().flatMap { offset, item in
                 ["\(item.position). \(item.displayName)", item.address,
                  "Tašky: \(item.bags)", "Dýško: \(offset == 0 ? 40 : 0) Kč"]
             }
-            let batch = KXScanBatch(boxes: lines.enumerated().map { index, text in
+            var boxes = lines.enumerated().map { index, text in
                 KXBox(text: text, rect: CGRect(x: 0.08, y: 0.04+Double(index)*0.045, width: 0.76, height: 0.025))
-            })
+            }
+            for (offset,item) in clients.enumerated() where item.isRohlikPoint == true {
+                boxes.append(KXBox(text: "", rect: CGRect(x: 0.87, y: 0.04+Double(offset*4+2)*0.045, width: 0.035, height: 0.03), symbol: "rohlikPoint"))
+            }
+            let batch = KXScanBatch(boxes: boxes)
             var evidence = KXScanEvidence()
             for _ in 0..<2 {
                 var stable = batch
@@ -1776,8 +1965,10 @@ struct LiveScanView: View {
                       let image = UIImage(data: data) else { failed = true; continue }
                 let document = try await OCRService.recognize(image, correctLanguage: false)
                 guard key == file else { return }
-                let boxes = document.lines.map { KXBox(text: $0.text, rect: $0.rect, confidence: $0.confidence) }
-                draft.receive(KXScanBatch(boxes: boxes), existing: existing, counters: false, orders: true,
+                let boxes = document.lines.map { KXBox(text: $0.text, rect: $0.rect, confidence: $0.confidence) } + document.symbols
+                var batch = KXScanBatch(boxes: boxes)
+                batch.applyKnownPoints(knownPointKeys.union(draft.cards.filter { $0.isRohlikPoint == true }.map { AddressMark.canonical($0.address) }))
+                draft.receive(batch, existing: existing, counters: false, orders: true,
                               reconciling: reconciling, expected: expected, historyWindow: historyWindow, earlier: earlier)
             } catch { failed = true }
         }
@@ -1898,6 +2089,10 @@ struct LiveScanView: View {
             audit(context, action: reconciling ? "reconcile" : "import", entityType: "orders",
                   entityID: destination?.id.uuidString ?? shift.id.uuidString,
                   details: "Добавлено \(additions.count), обновлено \(updates.count).")
+            for card in draft.cards where card.isRohlikPoint == true {
+                if let id = card.updateID, updates.first(where: { $0.1.id == id })?.1.isRohlikPoint == false { continue }
+                try AddressMark.recordRohlikPoint(card.address, context: context)
+            }
             try context.save()
             KXReaction.closed(finished, context: context)
             if let oldURL { try? FileManager.default.removeItem(at: oldURL) }
@@ -1927,6 +2122,7 @@ struct LiveScanView: View {
     }
 
     private func fill(_ customer: Customer, with card: KXScanCard, date: Date) {
+        if let point = card.isRohlikPoint, customer.isRohlikPoint != false || card.edited { customer.isRohlikPoint = point }
         if !card.name.isEmpty && (customer.displayName.isEmpty || card.edited) {
             let parts = card.name.split(separator: " ", maxSplits: 1)
             customer.firstName = parts.first.map(String.init) ?? ""

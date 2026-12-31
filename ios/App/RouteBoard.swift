@@ -11,6 +11,56 @@ extension Customer {
   }
   var tripAddressKey: String { AddressMark.canonical(address) }
   var tripCargoKey: String { (cargo ?? "").uppercased().filter { !$0.isWhitespace && $0 != "-" } }
+  var tripIdentity: KXOrderIdentity {
+    KXOrderIdentity(address: address, bags: bags, tips: tipsHellers, name: displayName,
+                    cargo: cargo, isRohlikPoint: isRohlikPoint)
+  }
+}
+
+/// A shared Point can receive separate orders with identical bags and tips.
+/// Recipient evidence distinguishes those orders without weakening ordinary address deduplication.
+struct KXOrderIdentity {
+  enum Match: Equatable { case distinct, duplicate, unresolved }
+  let addressKey: String
+  let bags: Int
+  let tips: Int64?
+  let nameKey: String
+  let cargoKey: String
+  let isRohlikPoint: Bool
+
+  init(address: String, bags: Int, tips: Int64?, name: String = "", cargo: String? = nil,
+       isRohlikPoint: Bool? = nil) {
+    addressKey = AddressMark.canonical(address)
+    self.bags = bags
+    self.tips = tips
+    nameKey = Self.nameKey(name)
+    cargoKey = (cargo ?? "").uppercased().filter { !$0.isWhitespace && $0 != "-" }
+    self.isRohlikPoint = isRohlikPoint == true
+  }
+
+  static func nameKey(_ name: String) -> String {
+    name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "cs_CZ"))
+      .components(separatedBy: CharacterSet.alphanumerics.inverted)
+      .filter { !$0.isEmpty }.sorted().joined(separator: " ")
+  }
+
+  var hasRecipient: Bool { !nameKey.isEmpty || !cargoKey.isEmpty }
+
+  func hasChangedPointRecipient(from previous: KXOrderIdentity) -> Bool {
+    (isRohlikPoint || previous.isRohlikPoint) && nameKey != previous.nameKey
+  }
+
+  func comparison(with other: KXOrderIdentity) -> Match {
+    if !cargoKey.isEmpty && cargoKey == other.cargoKey { return .duplicate }
+    guard !addressKey.isEmpty, addressKey == other.addressKey,
+          bags >= 0, bags == other.bags, let tips, tips == other.tips else { return .distinct }
+    guard isRohlikPoint || other.isRohlikPoint else { return .duplicate }
+    if !cargoKey.isEmpty && !other.cargoKey.isEmpty {
+      return cargoKey == other.cargoKey ? .duplicate : .distinct
+    }
+    guard !nameKey.isEmpty, !other.nameKey.isEmpty else { return .unresolved }
+    return nameKey == other.nameKey ? .duplicate : .distinct
+  }
 }
 
 struct TripIssue: LocalizedError {
@@ -48,16 +98,16 @@ enum TripLedger {
     try context.save()
   }
 
-  static func validateAddition(to route: Route, all: [Customer], address: String, bags: Int, tips: Int64?) throws {
+  static func validateAddition(to route: Route, all: [Customer], address: String, bags: Int, tips: Int64?,
+                               name: String = "", cargo: String? = nil, isRohlikPoint: Bool? = nil) throws {
     let rows = orders(route, in: all)
     guard !route.confirmed, route.deletedAt == nil, route.startedAt == nil,
           route.factualOrders > 0, rows.count < route.factualOrders else {
       throw TripIssue("Норма \(route.factualOrders) заказов уже заполнена. Измени норму явно, если она указана неверно.")
     }
-    let key = AddressMark.canonical(address)
-    if bags >= 0, let tips, rows.contains(where: {
-      $0.tripAddressKey == key && $0.bags == bags && $0.tipsHellers == tips
-    }) { throw TripIssue("Такой адрес с теми же пакетами и чаевыми уже есть в списке.") }
+    let identity = KXOrderIdentity(address: address, bags: bags, tips: tips, name: name,
+                                   cargo: cargo, isRohlikPoint: isRohlikPoint)
+    try validateIdentity(identity, against: rows.map(\.tripIdentity))
   }
 
   static func restoreOrder(_ customer: Customer, to route: Route, all: [Customer], context: ModelContext) throws {
@@ -67,11 +117,7 @@ enum TripLedger {
     guard rows.count < route.factualOrders else {
       throw TripIssue("Норма трассы уже заполнена. Сначала удали ошибочную строку или явно измени норму.")
     }
-    guard !rows.contains(where: {
-      (!$0.tripCargoKey.isEmpty && $0.tripCargoKey == customer.tripCargoKey) ||
-      (customer.bags >= 0 && customer.tipsHellers != nil && $0.tripAddressKey == customer.tripAddressKey &&
-       $0.bags == customer.bags && $0.tipsHellers == customer.tipsHellers)
-    }) else { throw TripIssue("Этот заказ уже есть в трассе. Восстановление создало бы дубль.") }
+    try validateIdentity(customer.tripIdentity, against: rows.map(\.tripIdentity))
     let selectedID = rows.indices.contains(route.selectedStop) ? rows[route.selectedStop].id : nil
     rows.insert(customer, at: max(0, min(customer.position - 1, rows.count)))
     customer.deletedAt = nil
@@ -87,6 +133,23 @@ enum TripLedger {
     else if factsChanged { row.historyCheckedAt = nil }
   }
 
+  static func validateIdentity(_ identity: KXOrderIdentity, against existing: [KXOrderIdentity]) throws {
+    guard !identity.isRohlikPoint || identity.hasRecipient else {
+      throw TripIssue("Для Rohlík Point нужно имя получателя или карго. Уточни карточку заказа.")
+    }
+    for other in existing {
+      switch identity.comparison(with: other) {
+      case .duplicate:
+        throw TripIssue(identity.isRohlikPoint || other.isRohlikPoint
+          ? "Этот получатель или карго уже есть в Rohlík Point. Проверь повторную карточку."
+          : "Такой заказ уже есть: совпадают карго или адрес, пакеты и чаевые.")
+      case .unresolved:
+        throw TripIssue("На Rohlík Point есть похожий заказ. Уточни имя получателя или карго, чтобы отличить заказы.")
+      case .distinct: break
+      }
+    }
+  }
+
   static func validate(_ route: Route, shift: Shift?, all: [Customer], closing: Bool) throws -> [Customer] {
     guard !route.confirmed, route.deletedAt == nil, let shift, shift.id == route.shiftID,
       shift.deletedAt == nil, shift.status == .active else { throw TripIssue("Смена или трасса уже изменилась.") }
@@ -96,7 +159,7 @@ enum TripLedger {
     }
     var cargos = Set(all.filter { $0.routeID != nil && $0.routeID != route.id && $0.deletedAt == nil &&
       !$0.cancelled && $0.date.sameDay(as: route.date) }.map(\.tripCargoKey).filter { !$0.isEmpty })
-    var identities = Set<String>()
+    var identities: [KXOrderIdentity] = []
     for (i, row) in rows.enumerated() {
       guard !row.tripAddressKey.isEmpty && (-1...999).contains(row.bags) else {
         throw TripIssue("Проверь адрес и пакеты заказа №\(i + 1).")
@@ -111,12 +174,8 @@ enum TripLedger {
           throw TripIssue("Сверь чаевые заказа №\(i + 1). Если чаевых нет, укажи 0.")
         }
       }
-      if row.bags >= 0, let tips = row.tipsHellers {
-        let identity = "\(row.tripAddressKey)|\(row.bags)|\(tips)"
-        guard identities.insert(identity).inserted else {
-          throw TripIssue("Повтор заказа №\(i + 1): совпадают адрес, пакеты и чаевые. Удали ошибочную строку.")
-        }
-      }
+      try validateIdentity(row.tripIdentity, against: identities)
+      identities.append(row.tripIdentity)
     }
     let paid = rows.filter { !$0.cancelled }
     if paid.isEmpty { throw TripIssue("Нет выполненных заказов. Можно удалить черновик.") }
@@ -543,7 +602,10 @@ struct LiveTripView: View {
           }
           if !tags.isEmpty { Text(KXFlag.caption(tags)).font(.caption).foregroundStyle(warning ? Color.orange : Color.secondary) }
           if let note = mark(row)?.note, !note.isEmpty { Text(note).lineLimit(2).font(.caption) }
-          if repeated.contains(row.tripAddressKey) { Text("Повтор адреса · проверь пакеты и чаевые").font(.caption).foregroundStyle(.cyan) }
+          if repeated.contains(row.tripAddressKey) {
+            Text(row.isRohlikPoint == true ? "В этом постамате есть другие заказы" : "Повтор адреса · проверь пакеты и чаевые")
+              .font(.caption).foregroundStyle(.cyan)
+          }
           if !pins(row).isEmpty { Text("📍 Точек · \(pins(row).count)").font(.caption) }
         }.frame(maxWidth: .infinity, alignment: .leading)
         Image(systemName: "chevron.right").foregroundStyle(.secondary).font(.caption)
@@ -807,6 +869,7 @@ struct TripOrderSummary: View {
         if let window = row.deliveryWindow, !window.isEmpty { Spacer(); Text(window).font(.caption) }
       }
       Text(facts).font(.subheadline.weight(.semibold)).foregroundStyle(row.cancelled ? Color.orange : Color.kxGreen)
+      if row.isRohlikPoint == true { KXRohlikPointBadge() }
       Text(row.address).font(.subheadline)
       if let cargo = row.cargo, !cargo.isEmpty { Text("Карго · " + cargo).font(.caption).foregroundStyle(.secondary) }
       if !row.note.isEmpty { Text(row.note).font(.footnote).foregroundStyle(.secondary) }

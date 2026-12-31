@@ -27,6 +27,7 @@ struct OCRDocument {
   let lines: [OCRLine]
   let text: String
   let confidence: Double
+  var symbols: [KXBox] = []
 }
 
 enum OCRService {
@@ -38,31 +39,16 @@ enum OCRService {
     return try await withCheckedThrowingContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
         do {
-          let request = VNRecognizeTextRequest()
-          request.recognitionLevel = .accurate
-          request.usesLanguageCorrection = correctLanguage
-          let supported = (try? request.supportedRecognitionLanguages()) ?? []
-          let languages = correctLanguage ? ["ru-RU", "uk-UA", "cs-CZ", "en-US"] : ["cs-CZ", "en-US", "ru-RU", "uk-UA"]
-          let preferred = languages.filter { supported.contains($0) }
-          if !preferred.isEmpty { request.recognitionLanguages = preferred }
-          request.minimumTextHeight = 0.007
-          try VNImageRequestHandler(cgImage: cgImage, orientation: orientation).perform([request])
-          let boxes = (request.results ?? []).compactMap { observation -> KXBox? in
-            guard let candidate = observation.topCandidates(1).first else { return nil }
-            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return nil }
-            let box = observation.boundingBox
-            return KXBox(text: text,
-                         rect: CGRect(x: box.minX, y: 1.0 - box.maxY, width: box.width, height: box.height),
-                         confidence: candidate.confidence)
-          }
+          let boxes = try KXVision.read(cgImage, orientation: orientation, correctLanguage: correctLanguage)
+          let symbols = boxes.filter { $0.symbol != nil }
+          let textBoxes = boxes.filter { $0.symbol == nil && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
           // Camera and gallery use exactly the same line ordering and geometry.
-          let lines = KXText.rows(boxes).flatMap { row in
+          let lines = KXText.rows(textBoxes).flatMap { row in
             row.map { OCRLine(text: $0.text, confidence: $0.confidence, rect: $0.rect) }
           }
           let text = lines.map(\.text).joined(separator: "\n")
           let confidence = lines.isEmpty ? 0 : Double(lines.map(\.confidence).reduce(0,+)) / Double(lines.count)
-          continuation.resume(returning: OCRDocument(lines: lines, text: text, confidence: confidence))
+          continuation.resume(returning: OCRDocument(lines: lines, text: text, confidence: confidence, symbols: symbols))
         } catch { continuation.resume(throwing: error) }
       }
     }

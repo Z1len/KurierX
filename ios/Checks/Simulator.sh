@@ -12,6 +12,10 @@ import Vision
 func emit(_ message: String) {
     FileHandle.standardOutput.write(Data((message + "\n").utf8))
 }
+func normalized(_ value: String) -> String {
+    value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
+        .filter { $0.isLetter || $0.isNumber }
+}
 let phase = CommandLine.arguments[2]
 do {
     let request = VNRecognizeTextRequest()
@@ -28,8 +32,7 @@ do {
     try VNImageRequestHandler(url: URL(fileURLWithPath: CommandLine.arguments[1])).perform([request])
     let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     emit(lines.joined(separator: "\n"))
-    let text = lines.joined(separator: " ").folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "ru_RU"))
-        .filter { $0.isLetter || $0.isNumber }
+    let text = normalized(lines.joined(separator: " "))
     let homeLabels = ["calendar", "photos", "camera", "settings", "fitness", "watch", "contacts", "files", "mail", "maps", "notes", "clock", "appstore"]
     let home = homeLabels.filter { text.contains($0) }.count >= 2
     if phase == "springboard" {
@@ -41,13 +44,13 @@ do {
     case "first-launch": expected = ["какпользоваться", "понятноначатьработу", "начнисмену"]
     case "shift": expected = ["fuelfinder", "смена", "трасса"]
     case "ux-scan-plan": expected = ["новаятрасса", "нормазадана18", "сканироватьсписок"]
-    case "ux-scan-review": expected = ["сверкаистории", "совпадения2", "сканироватьисторию"]
+    case "ux-scan-review": expected = ["сверкаистории", "совпадения2", "сканироватьисторию", "rohlikpoint"]
     case "ux-order-editor": expected = ["сверкадоставки", "сохранитьсверку", "удалитьзаказ"]
     case "ux-more": expected = ["еще", "мойпрогресс", "аккаунт"]
     case "ux-reports": expected = ["день", "месяц", "всевремя"]
     default: emit("Unknown verification screen: \(phase)"); exit(3)
     }
-    let found = expected.filter { text.contains($0) }
+    let found = expected.filter { text.contains(normalized($0)) }
     emit("UI \(phase): \(found.count)/\(expected.count) expected labels visible: \(found.joined(separator: ", "))")
     // Preserve the gates: tutorial on first launch, tab bar on control launch.
     let passed: Bool
@@ -199,8 +202,15 @@ def alive(pid):
 
 def capture(name, deadline, seconds=60):
     path = out / f"{name}.png"
-    result = run(["xcrun", "simctl", "io", device_id, "screenshot", str(path)], seconds, deadline=deadline)
-    return path if result.returncode == 0 and path.is_file() and path.stat().st_size > 64 else None
+    pending = out / f"{name}-pending.png"
+    pending.unlink(missing_ok=True)
+    result = run(["xcrun", "simctl", "io", device_id, "screenshot", str(pending)], seconds, deadline=deadline)
+    if result.returncode == 0 and pending.is_file() and pending.stat().st_size > 64:
+        pending.replace(path)
+        return path
+    # A final timed-out RPC must not truncate the preceding useful screenshot.
+    pending.unlink(missing_ok=True)
+    return None
 
 def visible(path, check_phase, deadline, seconds=35):
     return run([str(out / "simulator-visible-ui"), str(path), check_phase], seconds,

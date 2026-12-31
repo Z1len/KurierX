@@ -148,6 +148,7 @@ struct ClientsView: View {
           Spacer(minLength: 0)
           KXIconButton(title: "Изменить клиента", icon: "pencil") { selectedCustomer = customer }
         }
+        if customer.isRohlikPoint == true { KXRohlikPointBadge() }
         Button {
           navigationError = ""
           TripNavigator.open(customer.address, point: customer.tripCoordinate) { navigationError = $0 }
@@ -186,6 +187,7 @@ struct CustomerEditorSheet: View {
   @State private var cargo = ""
   @State private var window = ""
   @State private var floor = ""
+  @State private var rohlikPoint = false
   let customer: Customer?
   let preferredRouteID: UUID?
 
@@ -225,6 +227,8 @@ struct CustomerEditorSheet: View {
               KXInput(title: "Имя", text: $firstName)
               KXInput(title: "Фамилия", text: $lastName)
               KXInput(title: "Адрес", text: $address)
+              Toggle("Доставка в Rohlík Point", isOn: $rohlikPoint)
+              if rohlikPoint { KXRohlikPointBadge() }
 
               if searching {
                 HStack {
@@ -289,8 +293,9 @@ struct CustomerEditorSheet: View {
               KXInput(title: "Интервал доставки", text: $window)
               if let customer, customer.tripAddressKey != AddressMark.canonical(address) {
                 Toggle("Перенести мои личные метки", isOn: $moveMarks)
-              } else if customer != nil {
-                KXSecondaryButton(title: "Метки и точки адреса", icon: "mappin.and.ellipse") { tagging = true }
+              } else {
+                KXSecondaryButton(title: "Метки и заметка адреса", icon: "note.text",
+                                  disabled: AddressMark.canonical(address).isEmpty) { tagging = true }
               }
 
               if !availableRoutes.isEmpty {
@@ -349,6 +354,7 @@ struct CustomerEditorSheet: View {
         cargo = customer?.cargo ?? ""
         floor = customer?.deliveryFloor ?? ""
         window = customer?.deliveryWindow ?? ""
+        rohlikPoint = customer?.isRohlikPoint == true
       }
       .task(id: address) {
         if address != verifiedText { addressVerified = false; selectedMagicKey = nil }
@@ -440,6 +446,7 @@ struct CustomerEditorSheet: View {
       customer.addressVerified = storedAddressVerified
       customer.bags = bags
       customer.tipsHellers = tipHellers
+      customer.isRohlikPoint = rohlikPoint ? true : (customer.isRohlikPoint == true ? false : customer.isRohlikPoint)
       customer.routeID = route?.id
       if let route {
         customer.routeSequence = route.sequence
@@ -468,6 +475,7 @@ struct CustomerEditorSheet: View {
         source: .manual
       )
       newCustomer.cargo = cargo; newCustomer.deliveryWindow = window; newCustomer.deliveryFloor = floor
+      newCustomer.isRohlikPoint = rohlikPoint ? true : nil
       context.insert(newCustomer)
       audit(
         context, action: "create", entityType: "customer", entityID: newCustomer.id.uuidString,
@@ -475,6 +483,7 @@ struct CustomerEditorSheet: View {
     }
 
     do {
+      if rohlikPoint { try AddressMark.recordRohlikPoint(storedAddress, context: context) }
       try context.save()
       dismiss()
     } catch {

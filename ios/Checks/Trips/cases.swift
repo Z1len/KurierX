@@ -51,6 +51,15 @@ enum TripChecks {
     let note = AddressMark(key: AddressMark.keyFor(a.address), address: a.address)
     note.labels = ["NO_LIFT"]; note.note = "Test"
     context.insert(note)
+    b.isRohlikPoint = true
+    c.isRohlikPoint = false
+    try AddressMark.recordRohlikPoint(b.address, context: context)
+    try AddressMark.recordRohlikPoint(b.address, context: context)
+    precondition(note.isRohlikPoint && note.note == "Test\nRohlík Point")
+    precondition(note.labels.filter { $0 == AddressMark.rohlikPointTag }.count == 1,
+                 "Repeated scans must not duplicate the local Point tag or overwrite the courier's note")
+    precondition(KXFlag(rawValue: AddressMark.rohlikPointTag) == nil,
+                 "The automatically recognised Point tag must stay out of public shared-flag reports")
     context.insert(PortalReading(through: .now, values: ["value":"1000"], moneyConfirmed: true))
     try context.save()
 
@@ -74,7 +83,97 @@ enum TripChecks {
     precondition(loaded.count == 3 && loaded.contains(where: { $0.cargo == "X-06" && $0.routeID == route.id }))
     precondition(loaded.first(where: { $0.id == b.id })?.historyCheckedAt == b.historyCheckedAt,
                  "Backup must retain the history-review state")
+    precondition(loaded.first(where: { $0.id == b.id })?.isRohlikPoint == true &&
+                 loaded.first(where: { $0.id == a.id })?.isRohlikPoint == nil &&
+                 loaded.first(where: { $0.id == c.id })?.isRohlikPoint == false,
+                 "Backup must preserve true, false and unknown Point states")
     precondition(loadedNotes.first?.flags == [.noLift] && loadedPortal.first?.values["value"] == "1000")
+    precondition(loadedNotes.first?.isRohlikPoint == true && loadedNotes.first?.note == "Test\nRohlík Point")
+
+    // Older backups have no Point key. Decode the actual archive with only that optional field removed.
+    var legacyJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(stored)) as! [String: Any]
+    var legacyCustomers = legacyJSON["customers"] as! [[String: Any]]
+    for index in legacyCustomers.indices { legacyCustomers[index].removeValue(forKey: "isRohlikPoint") }
+    legacyJSON["customers"] = legacyCustomers
+    let legacyArchive = try JSONDecoder().decode(KXArchive.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+    let legacyContainer = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)])
+    _ = try legacyArchive.merge(legacyContainer.mainContext, commit: true)
+    let legacyRows = try legacyContainer.mainContext.fetch(FetchDescriptor<Customer>())
+    precondition(legacyRows.count == 3 && legacyRows.allSatisfy { $0.isRohlikPoint == nil },
+                 "An older archive must remain readable and must not invent Point classification")
+
+    // Distinct recipients at a shared locker remain separate; ordinary hard deduplication remains strict.
+    let pointA = KXOrderIdentity(address: "Testovací box 12, Praha", bags: 10, tips: 0,
+                                 name: "Álfa Test", isRohlikPoint: true)
+    let pointB = KXOrderIdentity(address: "Testovaci box 12, Praha", bags: 10, tips: 0,
+                                 name: "Beta Test", isRohlikPoint: true)
+    let pointAgain = KXOrderIdentity(address: "Testovaci box 12, Praha", bags: 10, tips: 0,
+                                     name: "TEST ALFA", isRohlikPoint: nil)
+    precondition(pointA.comparison(with: pointB) == .distinct)
+    precondition(pointA.comparison(with: pointAgain) == .duplicate,
+                 "Case, accents and name order do not make a new locker recipient")
+    let pointUnknown = KXOrderIdentity(address: "Testovaci box 12, Praha", bags: 10, tips: 0,
+                                      isRohlikPoint: true)
+    precondition(pointA.comparison(with: pointUnknown) == .unresolved)
+    let ordinaryA = KXOrderIdentity(address: "Testovací 12", bags: 10, tips: 0, name: "Alfa Test")
+    let ordinaryB = KXOrderIdentity(address: "Testovaci 12", bags: 10, tips: 0, name: "Beta Test")
+    precondition(ordinaryA.comparison(with: ordinaryB) == .duplicate,
+                 "Different names must not bypass ordinary address/bags/tips deduplication")
+    let cargoA = KXOrderIdentity(address: "Testovací box 12", bags: 10, tips: 0,
+                                 name: "Alfa Test", cargo: "TEST-101", isRohlikPoint: true)
+    let cargoB = KXOrderIdentity(address: "Testovací box 12", bags: 10, tips: 0,
+                                 name: "Alfa Test", cargo: "TEST-102", isRohlikPoint: true)
+    precondition(cargoA.comparison(with: cargoB) == .distinct)
+    precondition(cargoA.comparison(with: KXOrderIdentity(address: "Jiná 9", bags: 1, tips: 100,
+                                                       name: "Beta Test", cargo: "test101")) == .duplicate)
+
+    let pointShift = Shift(status: .active, startedAt: .now)
+    let pointRoute = Route(shiftID: pointShift.id, sequence: 3, type: .ot, factualOrders: 2, confirmed: false)
+    let pointFirst = Customer(routeID: pointRoute.id, position: 1, firstName: "Alfa", lastName: "Test",
+                              address: "Testovací box 12, Praha", bags: 10, tipsHellers: 0)
+    let pointSecond = Customer(routeID: pointRoute.id, position: 2, firstName: "Beta", lastName: "Test",
+                               address: "Testovací box 12, Praha", bags: 10, tipsHellers: 0)
+    pointFirst.isRohlikPoint = true; pointSecond.isRohlikPoint = true
+    context.insert(pointShift); context.insert(pointRoute); context.insert(pointFirst); context.insert(pointSecond)
+    try TripLedger.validateAddition(to: pointRoute, all: [pointFirst], address: pointSecond.address,
+                                   bags: 10, tips: 0, name: pointSecond.displayName, isRohlikPoint: true)
+    do {
+      try TripLedger.validateAddition(to: pointRoute, all: [pointFirst], address: pointFirst.address,
+                                     bags: 10, tips: 0, name: "Test Alfa", isRohlikPoint: true)
+      preconditionFailure("The same Point recipient must not be added twice")
+    } catch {}
+    do {
+      try TripLedger.validateAddition(to: pointRoute, all: [pointFirst], address: pointFirst.address,
+                                     bags: 10, tips: 0, isRohlikPoint: true)
+      preconditionFailure("A Point without recipient evidence must require review")
+    } catch {}
+    let pointRows = [pointFirst, pointSecond]
+    pointRoute.startedAt = .now
+    for row in pointRows { row.historyCheckedAt = .now }
+    let verifiedRecipient = pointFirst.tripIdentity
+    let verifiedTimestamp = pointFirst.historyCheckedAt
+    pointFirst.firstName = "TEST"; pointFirst.lastName = "ÁLFA"
+    TripLedger.updateHistoryCheck(pointFirst, reviewing: false,
+      factsChanged: pointFirst.tripIdentity.hasChangedPointRecipient(from: verifiedRecipient))
+    precondition(pointFirst.historyCheckedAt == verifiedTimestamp && verifiedTimestamp != nil,
+                 "Case, accents and name order must preserve a Point recipient's history check")
+    let sameRecipient = pointFirst.tripIdentity
+    pointFirst.firstName = "Gamma"; pointFirst.lastName = "Test"
+    TripLedger.updateHistoryCheck(pointFirst, reviewing: false,
+      factsChanged: pointFirst.tripIdentity.hasChangedPointRecipient(from: sameRecipient))
+    precondition(pointFirst.historyCheckedAt == nil,
+                 "Changing a Point recipient outside history review must invalidate the old check")
+    precondition((try? TripLedger.validate(pointRoute, shift: pointShift, all: pointRows, closing: true)) == nil,
+                 "The route must not close using the previous Point recipient's history check")
+    TripLedger.updateHistoryCheck(pointFirst, reviewing: true,
+      factsChanged: pointFirst.tripIdentity.hasChangedPointRecipient(from: sameRecipient))
+    precondition(pointFirst.historyCheckedAt != nil,
+                 "Explicit history review may verify the corrected Point recipient")
+    try TripLedger.removeOrder(pointSecond, from: pointRoute, all: pointRows, context: context)
+    try TripLedger.restoreOrder(pointSecond, to: pointRoute, all: pointRows, context: context)
+    try TripLedger.finish(pointRoute, shift: pointShift, all: pointRows, context: context)
+    precondition(pointRoute.confirmed && pointRoute.factualOrders == 2,
+                 "Both real Point recipients must survive restore and route closure")
 
     // A courier's explicit 18-order plan cannot grow through manual additions.
     let activeShift = Shift(status: .active, startedAt: .now)
@@ -143,6 +242,6 @@ enum TripChecks {
       if update.advance { advanced = true }
     }
     precondition(duration == 100 && advanced)
-    print("Trip checks passed: cargo, totals, trash, restore, encrypted archive, fuel search and GPS.")
+    print("Trip checks passed: cargo, Point recipients, local notes, legacy backups, totals, trash, restore, encrypted archive, fuel search and GPS.")
   }
 }

@@ -43,6 +43,12 @@ jobs:
       - name: Check scanner rejection and reconciliation
         id: scanner
         run: bash Checks/Capture/run.sh
+      - name: Check Rohlík Point symbol discrimination
+        id: point
+        run: bash Checks/Point/run.sh
+      - name: Check photographed order layout with native OCR
+        id: vision_layout
+        run: bash Checks/VisionLayout/run.sh
       - name: Check map caching and cancellation
         id: maps
         run: bash Checks/Maps/run.sh
@@ -52,6 +58,8 @@ jobs:
           test "${{ steps.exam.outcome }}" = success
           test "${{ steps.trips.outcome }}" = success
           test "${{ steps.scanner.outcome }}" = success
+          test "${{ steps.point.outcome }}" = success
+          test "${{ steps.vision_layout.outcome }}" = success
           test "${{ steps.maps.outcome }}" = success
       - uses: actions/cache@v4
         with:
@@ -90,6 +98,7 @@ jobs:
             ${{ runner.temp }}/first-launch*
             ${{ runner.temp }}/shift*
             ${{ runner.temp }}/ux-*
+            ${{ runner.temp }}/vision-layout-*
             ${{ runner.temp }}/simulator*
             ${{ runner.temp }}/KurierX.log
             ${{ runner.temp }}/KurierXPortal.log

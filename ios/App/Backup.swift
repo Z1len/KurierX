@@ -142,6 +142,7 @@ private struct BXRoute: KXStoredRow {
 
 private struct BXCustomer: KXStoredRow {
   let deliveredAt: Date?
+  let isRohlikPoint: Bool?
   let historyCheckedAt: Date?
   let cargo: String?
   let deliveryWindow: String?
@@ -171,6 +172,7 @@ private struct BXCustomer: KXStoredRow {
   static func identify(_ item: Customer) -> UUID { item.id }
   init(_ item: Customer) {
     deliveredAt = item.deliveredAt
+    isRohlikPoint = item.isRohlikPoint
     historyCheckedAt = item.historyCheckedAt
     cargo = item.cargo
     deliveryWindow = item.deliveryWindow
@@ -200,6 +202,7 @@ private struct BXCustomer: KXStoredRow {
   func instantiate() -> Customer {
     let item = Customer(id: id, firstName: firstName, address: address)
     item.deliveredAt = deliveredAt
+    item.isRohlikPoint = isRohlikPoint
     item.historyCheckedAt = historyCheckedAt
     item.cargo = cargo
     item.deliveryWindow = deliveryWindow
