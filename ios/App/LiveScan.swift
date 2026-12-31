@@ -219,18 +219,21 @@ private struct KXScanBatch {
         let lines = rows.map { row in
             row.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let text = KXText.clean(lines.joined(separator: " "))
-        let count = KXText.first(text, #"(?:zbyv(?:a|ajic[iy])?\.?\s*zakaz(?:ek|ky)|pocet objednavek|orders|заказов)\s*[:.]?\s*(\d{1,3})\b"#)
-            ?? KXText.first(text, #"\b(\d{1,3})\s*(?:zakazek|objednavek|orders|заказов)"#)
-        if let count, let value = Int(count), (1...250).contains(value) { orders = value }
-        if let km = KXText.first(text, #"(?:zbyvajici trasa|vzdalenost|trasa|маршрут)\s*[:.]?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*km"#)
-                        ?? KXText.first(text, #"\b(\d{1,4}(?:[.,]\d{1,2})?)\s*km\b"#),
-           let value = Double(km.replacingOccurrences(of: ",", with: ".")), (0.01...2000).contains(value) {
-            kilometers = value
-        }
-        if let n = Self.gridValue(textBoxes, caption: #"\b(?:zbyv(?:ajici)?\.?\s*zakaz(?:ek|ky)|pocet objednavek)\b"#, continuation: #"\bzakaz(?:ek|ky)\b"#, number: #"^(\d{1,3})$"#).flatMap(Int.init), (1...250).contains(n) { orders = n }
-        if let n = Self.gridValue(textBoxes, caption: #"\b(?:zbyvajici\s+trasa|vzdalenost|trasa)\b"#, continuation: #"\btrasa\b"#, number: #"^(\d{1,4}(?:[.,]\d{1,2})?)\s*km$"#),
-           let km = Double(n.replacingOccurrences(of: ",", with: ".")), (0.01...2000).contains(km) { kilometers = km }
+        // A counter may close the camera, so every value needs its dashboard
+        // caption. Flattening the whole screen can pair another column's number
+        // with a cropped label, or mistake history totals / navigation km for a plan.
+        let countCaption = #"(?:zbyv(?:a|ajic[iy])?\.?\s*zakaz(?:ek|ky)|pocet\s+objednavek|remaining\s+orders|осталось\s+заказов)"#
+        let distanceCaption = #"(?:zbyvajici\s+trasa|vzdalenost|trasa|маршрут)"#
+        let countValues = Self.inlineValues(textBoxes, pattern: #"\b"# + countCaption + #"\s*[:.]?\s*(\d{1,3})(?!\d|[.,]\d)\b"#)
+            + Self.gridValues(textBoxes, caption: "^" + countCaption + #"\s*[:.]?$"#,
+                              continuation: #"^zakaz(?:ek|ky)\s*[:.]?$"#, number: #"^(\d{1,3})$"#)
+        let counts = Set(countValues.compactMap(Int.init))
+        if counts.count == 1, let value = counts.first, (1...250).contains(value) { orders = value }
+        let distanceValues = Self.inlineValues(textBoxes, pattern: #"\b"# + distanceCaption + #"\s*[:.]?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*km\b"#)
+            + Self.gridValues(textBoxes, caption: "^" + distanceCaption + #"\s*[:.]?$"#,
+                              continuation: #"^trasa\s*[:.]?$"#, number: #"^(\d{1,4}(?:[.,]\d{1,2})?)\s*km$"#)
+        let distances = Set(distanceValues.compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) })
+        if distances.count == 1, let value = distances.first, value.isFinite, (0.01...2000).contains(value) { kilometers = value }
 
         var anchors: [(begin: Int, end: Int, address: String)] = []
         let banned = #"(?i)^(?:praha\s*\d|zakazk|odjet|odchylka|teplota|zbyv|sklad|planov|navigovat|liboc\b|objedn|doru|task|patro|cena|dysko|rampa|cargo|platba|poschod|vchod|zvonek|id\b|telefon|vaha|cislo|bali[ck]|kuryr|soucet|typ platby|placeno|historie|seznam|vyzved|trasa\b|poznam|naklad|celkem|zakaznik|spropitne|payment|total|price|tips?\b|истори|заказ|список|скан|сверк|начисл|чаев|кольц|маршрут|достав|очеред|сумма|закры|history|order\s*(?:history|list|count)|customer\s*list|remaining|delivery\s*history|prehled|zpet\b)"#
@@ -355,19 +358,45 @@ private struct KXScanBatch {
         }
     }
 
-    private static func gridValue(_ boxes: [KXBox], caption: String, continuation: String, number: String) -> String? {
+    private static func inlineValues(_ boxes: [KXBox], pattern: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+        return boxes.flatMap { box in
+            let text = KXText.clean(box.text)
+            return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+                Range(match.range(at: 1), in: text).map { String(text[$0]) }
+            }
+        }
+    }
+
+    private static func gridValues(_ boxes: [KXBox], caption: String, continuation: String, number: String) -> [String] {
         var labels = boxes.filter { KXText.clean($0.text).range(of: caption, options: .regularExpression) != nil }
         for box in boxes where KXText.clean(box.text).range(of: continuation, options: .regularExpression) != nil {
             if let above = boxes.first(where: { candidate in
                 let word = KXText.clean(candidate.text)
-                return word.range(of: #"^zbyv(?:ajici)?\.?$"#, options: .regularExpression) != nil &&
+                return word.range(of: #"^zbyv(?:a|ajic[iy])?\.?$"#, options: .regularExpression) != nil &&
                     candidate.rect.midY < box.rect.midY && box.rect.minY - candidate.rect.maxY < max(candidate.rect.height*2,0.035) &&
                     abs(candidate.rect.midX-box.rect.midX) < max(candidate.rect.width,box.rect.width)*0.55
             }) {
                 labels.append(KXBox(text: above.text+" "+box.text, rect: above.rect.union(box.rect)))
             }
         }
-        let readings = labels.compactMap { label -> String? in
+        return labels.flatMap { label -> [String] in
+            // Vision can split an inline caption and value into separate boxes.
+            // Keep a close right-hand neighbor, never concatenate other columns.
+            let sameRow = boxes.compactMap { value -> String? in
+                guard let amount = KXText.first(KXText.clean(value.text), number) else { return nil }
+                let height = max(label.rect.height, value.rect.height)
+                let gap = value.rect.minX-label.rect.maxX
+                guard abs(value.rect.midY-label.rect.midY) <= height*0.55,
+                      gap >= -0.008, gap <= max(height*4,0.08) else { return nil }
+                let obstructed = boxes.contains { other in
+                    other != label && other != value && other.text.contains(where: { $0.isLetter || $0.isNumber }) &&
+                        abs(other.rect.midY-label.rect.midY) <= max(height,other.rect.height)*0.55 &&
+                        other.rect.minX >= label.rect.maxX-0.004 && other.rect.maxX <= value.rect.minX+0.004
+                }
+                return obstructed ? nil : amount
+            }
+            if !sameRow.isEmpty { return sameRow }
             let candidates = boxes.compactMap { value -> (String,CGFloat)? in
                 guard let amount = KXText.first(KXText.clean(value.text),number) else { return nil }
                 let gap = value.rect.minY-label.rect.maxY
@@ -375,9 +404,11 @@ private struct KXScanBatch {
                       abs(value.rect.midX-label.rect.midX) <= max(label.rect.width*0.45,value.rect.width*0.6)+0.018 else { return nil }
                 return (amount,gap)
             }.sorted { $0.1 < $1.1 }
-            return candidates.first?.0
+            guard let first = candidates.first else { return [] }
+            // Two different values on the same baseline are ambiguous, even if
+            // an OCR implementation happens to return one of them first.
+            return candidates.filter { abs($0.1-first.1) <= 0.008 }.map { $0.0 }
         }
-        return Set(readings).count == 1 ? readings.first : nil
     }
 
     private static func deliveryHeader(_ boxes: [KXBox]) -> String {
@@ -465,7 +496,7 @@ private final class KXCamera: NSObject, ObservableObject, AVCaptureVideoDataOutp
             guard let self else { return }
             self.requested = on
             if !on {
-                self.session.stopRunning()
+                if self.session.isRunning { self.session.stopRunning() }
                 return
             }
             switch AVCaptureDevice.authorizationStatus(for: .video) {
@@ -1130,6 +1161,57 @@ private struct KXScanEvidence {
     }
 }
 
+private struct KXScanPlanReading: Equatable {
+    let orders: Int
+    let kilometers: Double?
+
+    func apply(to draft: inout KXScanDraft) {
+        draft.count = String(orders)
+        // An explicit skip clears an older draft's distance; it never reuses it.
+        draft.distance = kilometers.map { KXFormat.number($0) } ?? ""
+        draft.planConfirmed = false
+    }
+}
+
+private struct KXScanPlanEvidence {
+    private struct Frame {
+        let id: UUID
+        let orders: Int?
+        let kilometers: Double?
+    }
+    private var recent: [Frame] = []
+    private var previousCount: Int?
+
+    var orders: Int? { agreed(recent.map(\.orders)) }
+    var kilometers: Double? { agreed(recent.map(\.kilometers)) }
+
+    private func agreed<Value: Hashable>(_ observations: [Value?]) -> Value? {
+        let values = observations.compactMap { $0 }
+        return values.count >= 2 && Set(values).count == 1 ? values.first : nil
+    }
+
+    mutating func observe(_ batch: KXScanBatch) {
+        guard !recent.contains(where: { $0.id == batch.id }) else { return }
+        let count = batch.quality >= 0.48 ? batch.orders.flatMap { (1...250).contains($0) ? $0 : nil } : nil
+        let distance = batch.quality >= 0.48 ? batch.kilometers.flatMap { $0.isFinite && (0.01...2000).contains($0) ? $0 : nil } : nil
+        if let count {
+            // A changed norm must not inherit kilometers from the previous plan.
+            if let previousCount, previousCount != count { recent.removeAll() }
+            previousCount = count
+        }
+        recent.append(Frame(id: batch.id, orders: count, kilometers: distance))
+        if recent.count > 4 { recent.removeFirst() }
+    }
+
+    func reading(skippingKilometers: Bool = false) -> KXScanPlanReading? {
+        guard let orders else { return nil }
+        if skippingKilometers { return KXScanPlanReading(orders: orders, kilometers: nil) }
+        guard let kilometers, let current = recent.last,
+              current.orders == orders, current.kilometers == kilometers else { return nil }
+        return KXScanPlanReading(orders: orders, kilometers: kilometers)
+    }
+}
+
 private enum KXScanMode: String, Identifiable {
     case counter = "Заказы и километры"
     case orders = "Список клиентов"
@@ -1150,10 +1232,10 @@ private struct KXCaptureView: View {
     let earlier: [Customer]
     let knownPoints: Set<String>
     @State private var paused = false
+    @State private var finishing = false
     @State private var zoom: CGFloat = 1
     @State private var torch = false
-    @State private var countVote: Int?
-    @State private var distanceVote: Double?
+    @State private var counterEvidence = KXScanPlanEvidence()
     @State private var evidence = KXScanEvidence()
     @State private var point: CGPoint?
 
@@ -1161,7 +1243,9 @@ private struct KXCaptureView: View {
     private var total: Int { expected ?? 0 }
     private var status: String {
         if mode == .counter {
-            return "\(draft.count.isEmpty ? "?" : draft.count) зак. · \(draft.distance.isEmpty ? "?" : draft.distance) км"
+            let count = counterEvidence.orders.map(String.init) ?? "?"
+            let distance = counterEvidence.kilometers.map { KXFormat.number($0) } ?? "?"
+            return "\(count) зак. · \(distance) км"
         }
         return "\(progress) / \(total > 0 ? String(total) : "—")"
     }
@@ -1180,7 +1264,9 @@ private struct KXCaptureView: View {
             return "Клиент виден. Покажите строку Dýško с суммой чаевых."
         }
         switch mode {
-        case .counter: return "Покажите Zbýv. zakázek и Zbývající trasa вместе с числами."
+        case .counter:
+            if counterEvidence.orders != nil { return "Норма прочитана. Покажите обе строки вместе или выберите «Без километров»." }
+            return "Покажите Zbýv. zakázek и Zbývající trasa вместе с числами. Камера закроется после чтения."
         case .history: return "Держите в кадре карточку целиком: имя, адрес, ташки и Dýško."
         case .orders: return "Листайте плавно. Рамка должна охватывать всю карточку клиента."
         }
@@ -1189,7 +1275,7 @@ private struct KXCaptureView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                KXIconButton(title: "Назад к проверке", icon: "arrow.left") { dismiss() }
+                KXIconButton(title: "Назад к проверке", icon: "arrow.left") { closeCapture() }
                 Text(mode.rawValue).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
                 Spacer()
                 Text(status).foregroundStyle(Color.kxGreen).font(.subheadline.bold()).monospacedDigit()
@@ -1207,16 +1293,24 @@ private struct KXCaptureView: View {
         }
         .background(Color.kxBackground.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .onAppear { KXKeyboard.dismiss(); camera.run(phase == .active) }
+        .onAppear {
+            KXKeyboard.dismiss()
+            finishing = false; paused = false
+            counterEvidence = KXScanPlanEvidence()
+            camera.run(phase == .active)
+        }
         .onDisappear { camera.run(false) }
-        .onChange(of: phase) { _, value in camera.run(value == .active && !paused) }
+        .onChange(of: phase) { _, value in
+            if value != .active { counterEvidence = KXScanPlanEvidence(); evidence = KXScanEvidence() }
+            camera.run(value == .active && !paused && !finishing)
+        }
         .onReceive(camera.$batch) { shot in
-            guard !paused && phase == .active else { return }
+            guard !finishing && !paused && phase == .active else { return }
             if mode == .counter {
-                if let n = shot.orders, n == countVote { draft.count = String(n) }
-                if let d = shot.kilometers, d == distanceVote { draft.distance = KXFormat.number(d) }
-                countVote = shot.orders
-                distanceVote = shot.kilometers
+                counterEvidence.observe(shot)
+                if let n = counterEvidence.orders { draft.count = String(n) }
+                if let d = counterEvidence.kilometers { draft.distance = KXFormat.number(d) }
+                finishCounter()
             } else {
                 let previous = progress
                 var reading = shot
@@ -1231,6 +1325,20 @@ private struct KXCaptureView: View {
                 if progress > previous { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
             }
         }
+    }
+
+    private func closeCapture() {
+        guard !finishing else { return }
+        finishing = true; paused = true
+        camera.run(false)
+        dismiss()
+    }
+
+    private func finishCounter(skippingKilometers: Bool = false) {
+        guard !finishing, let reading = counterEvidence.reading(skippingKilometers: skippingKilometers) else { return }
+        reading.apply(to: &draft)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        closeCapture()
     }
 
     private var preview: some View {
@@ -1313,10 +1421,15 @@ private struct KXCaptureView: View {
                 KXSecondaryButton(title: paused ? "Продолжить" : "Пауза") {
                     paused.toggle()
                     evidence = KXScanEvidence()
-                    camera.run(!paused)
+                    counterEvidence = KXScanPlanEvidence()
+                    camera.run(!paused && phase == .active)
                     if !paused { camera.configure(zoom: zoom, light: torch) }
                 }
-                KXPrimaryButton(title: mode == .counter ? "Проверить норму" : "К проверке") { dismiss() }
+                KXPrimaryButton(title: mode == .counter ? "Проверить норму" : "К проверке") { closeCapture() }
+            }
+            if mode == .counter {
+                KXSecondaryButton(title: "Без километров") { finishCounter(skippingKilometers: true) }
+                    .disabled(counterEvidence.orders == nil || finishing)
             }
         }.padding(14)
     }
@@ -1450,10 +1563,15 @@ struct LiveScanView: View {
     private let route: Route?
     private let purpose: LiveScanPurpose
     private let onBack: (() -> Void)?
+    private let onStarted: (() -> Void)?
     @State private var draft = KXScanDraft()
+    @State private var preparedRoute: Route?
+    @State private var showingPlan = true
+    @State private var showDistance = false
     @State private var mode: KXScanMode?
     @State private var startShift = false
     @State private var edit: KXScanCard?
+    @State private var savedEdit: Customer?
     @State private var resolving: KXScanCard?
     @State private var pendingEdit: KXScanCard?
     @State private var photos: [PhotosPickerItem] = []
@@ -1463,16 +1581,19 @@ struct LiveScanView: View {
     @State private var opened = false
     @State private var confirmDiscard = false
     @State private var loadedURL: URL?
+    @State private var draftReadFailed = false
     @State private var saving = false
     @State private var unresolvedOnly = false
 #if DEBUG && targetEnvironment(simulator)
     @State private var verificationSeeded = false
 #endif
 
-    init(route: Route? = nil, purpose: LiveScanPurpose = .capture, onBack: (() -> Void)? = nil) {
+    init(route: Route? = nil, purpose: LiveScanPurpose = .capture, onBack: (() -> Void)? = nil,
+         onStarted: (() -> Void)? = nil) {
         self.route = route
         self.purpose = purpose
         self.onBack = onBack
+        self.onStarted = onStarted
     }
 
     private var reconciling: Bool { purpose == .reconciliation }
@@ -1484,7 +1605,10 @@ struct LiveScanView: View {
         }
     }
     private var target: Route? {
-        route ?? routes.first { $0.shiftID == shift?.id && $0.deletedAt == nil && !$0.confirmed }
+        if let route { return route }
+        if let preparedRoute, preparedRoute.shiftID == shift?.id,
+           preparedRoute.deletedAt == nil, !preparedRoute.confirmed { return preparedRoute }
+        return routes.first { $0.shiftID == shift?.id && $0.deletedAt == nil && !$0.confirmed }
     }
     private var simple: Bool { !reconciling && shift?.simple == true && target == nil }
     private var dayRoutes: [Route] { routes.filter { $0.deletedAt == nil && $0.shiftID == shift?.id } }
@@ -1514,29 +1638,56 @@ struct LiveScanView: View {
         guard reconciling, let shift else { return nil }
         return KXScanDraft.historyInterval(shiftDay: shift.date, startedAt: target?.startedAt, now: .now)
     }
-    private var mayScan: Bool { reconciling || simple || draft.planReady }
+    private var mayScan: Bool { !draftReadFailed && (reconciling || simple || draft.planReady) }
+    private var planning: Bool { !reconciling && !simple && showingPlan }
+    private var listCount: Int { existing.count + draft.newCount }
+    private var orphanUpdates: [KXScanCard] {
+        guard !reconciling && !simple else { return [] }
+        let currentIDs = Set(existing.map(\.id))
+        return draft.cards.filter { $0.updateID.map { !currentIDs.contains($0) } == true }
+    }
+    private var canStart: Bool {
+        !draftReadFailed && draft.planReady && listCount > 0 && listCount == draft.planned &&
+            draft.held.isEmpty && orphanUpdates.isEmpty &&
+            !draft.cards.contains { $0.conflicting || $0.key.isEmpty }
+    }
+    private var listCards: [KXScanCard] {
+        let saved = existing.map { item in
+            draft.cards.first { $0.updateID == item.id } ?? snapshot(item)
+        }
+        return saved + draft.cards.filter { $0.updateID == nil }
+    }
     private var title: String {
         if reconciling { return "Сверка истории" }
         if simple { return "История за день" }
-        return target.map { "Список трассы №\($0.sequence)" } ?? "Новая трасса"
+        if !showingPlan { return "Список клиентов" }
+        return target.map { "План трассы №\($0.sequence)" } ?? "Новая трасса"
     }
     private var file: URL? {
         guard let shift else { return nil }
         let suffix = reconciling ? "reconciliation" : "capture"
-        return URL.cachesDirectory.appendingPathComponent("kx-draft-\(shift.id.uuidString)-\(target?.id.uuidString ?? "new")-\(suffix).json")
+        return draftFile(shiftID: shift.id, routeID: target?.id, suffix: suffix)
     }
 
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let shift {
-                    KXHeader(title: title, subtitle: "\(KXFormat.shortDate(shift.date))  ·  \(shift.warehouse.rawValue)")
-                    if let target, route == nil, !reconciling {
+                    let warehouse = !reconciling && !simple ? draft.warehouse : (target?.warehouse ?? shift.warehouse)
+                    KXHeader(title: title, subtitle: "\(KXFormat.shortDate(shift.date))  ·  \(warehouse.rawValue)")
+                    if draftReadFailed {
+                        Text(message).font(.subheadline).foregroundStyle(.orange)
+                        KXSecondaryButton(title: "Прочитать черновик снова", icon: "arrow.clockwise") {
+                            let value = file; loadedURL = nil; load(value)
+                        }
+                        KXSecondaryButton(title: "Очистить черновик", icon: "trash", destructive: true) { confirmDiscard = true }
+                    } else if let target, target.startedAt != nil, !reconciling {
                         NavigationLink { LiveTripView(route: target) } label: {
                             KXSectionRow(title: "Открыть трассу №\(target.sequence)", subtitle: "Продолжить маршрут", icon: "map.fill")
                         }.buttonStyle(.plain)
-                    }
-                    if reconciling {
+                    } else if planning {
+                        plan
+                    } else if reconciling {
                         KXCard {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
@@ -1551,25 +1702,41 @@ struct LiveScanView: View {
                                     .font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
-                    } else if !simple { plan }
-                    importButtons
-                    review
-                    heldReview
-                    if simple { grouping }
-                    submission
+                        importButtons
+                        review
+                        heldReview
+                        submission
+                    } else if simple {
+                        importButtons
+                        review
+                        heldReview
+                        grouping
+                        submission
+                    } else {
+                        listSummary
+                        listImportButtons
+                        submission
+                        review
+                        heldReview
+                        orphanReview
+                    }
                 } else {
                     KXHeader(title: "Сканирование", subtitle: "Сначала откройте смену для сохранения трассы.")
                     KXPrimaryButton(title: "Начать смену", icon: "play.fill") { KXKeyboard.dismiss(); startShift = true }
                 }
             }.padding(16)
         }
+        .id(planning)
         .kxKeyboardDismissal()
-        .kxBackButton(action: onBack)
+        .kxBackButton(action: back)
         .kxPageBackground()
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(isPresented: $opened) { if let link { LiveTripView(route: link) } }
         .sheet(isPresented: $startShift) { StartShiftSheet() }
         .sheet(item: $edit) { item in KXScanEditor(card: item, reconciling: reconciling, historyWindow: historyWindow) { card in acceptEdited(card) } }
+        .sheet(item: $savedEdit) { item in
+            if let target { TripOrderEditor(route: target, customer: item) }
+        }
         .sheet(item: $resolving, onDismiss: {
             if let pendingEdit { self.pendingEdit = nil; edit = pendingEdit }
         }) { card in recovery(card) }
@@ -1584,6 +1751,8 @@ struct LiveScanView: View {
         }
         .onChange(of: draft.count) { _, _ in invalidatePlanIfChanged() }
         .onChange(of: draft.distance) { _, _ in invalidatePlanIfChanged() }
+        .onChange(of: draft.type) { _, _ in invalidatePlanIfChanged() }
+        .onChange(of: draft.warehouse) { _, _ in invalidatePlanIfChanged() }
         .onChange(of: file, initial: true) { _, value in load(value) }
         .onChange(of: draft) { _, _ in persist() }
         .onChange(of: scene) { _, state in if state != .active { persist() } }
@@ -1594,29 +1763,85 @@ struct LiveScanView: View {
     }
 
     private var plan: some View {
-        KXCard {
-            VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("ПОСЛЕ ЗАГРУЗКИ  ·  01 / 02")
+                .font(.caption.weight(.bold)).foregroundStyle(Color.kxGreen)
+            Text("До первой доставки покажите в одном кадре Zbýv. zakázek и оставшиеся километры в меню Rohlík.")
+                .font(.subheadline).foregroundStyle(.secondary)
+            KXPrimaryButton(title: "Считать заказы и километры", icon: "viewfinder", disabled: reading || saving) { openCamera(.counter) }
+                .accessibilityIdentifier("scan.plan.scan")
+            KXInput(title: "Заказов на трассе", text: $draft.count, keyboard: .numberPad, accessibilityID: "scan.plan.count")
+            if showDistance || !draft.distance.isEmpty {
+                HStack {
+                    KXInput(title: "Километраж трассы, км", text: $draft.distance, keyboard: .decimalPad, accessibilityID: "scan.plan.distance")
+                    KXIconButton(title: "Пропустить километраж", icon: "xmark") { draft.distance = ""; showDistance = false }
+                }
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Километраж трассы").font(.subheadline)
+                        Text("Можно пропустить").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    KXSecondaryButton(title: "Добавить км", icon: "plus", compact: true) { showDistance = true }
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Тип трассы").font(.headline)
                 Picker("Тип", selection: $draft.type) {
                     ForEach(RouteType.allCases) { type in Text(type.rawValue).tag(type) }
-                }.pickerStyle(.segmented).disabled(target != nil)
+                }.pickerStyle(.segmented)
                 HStack {
                     Text("Склад").font(.headline)
                     Spacer()
                     Picker("Склад", selection: $draft.warehouse) {
                         ForEach(Warehouse.allCases) { place in Text(place.rawValue).tag(place) }
-                    }.disabled(target != nil)
-                }
-                HStack {
-                    KXInput(title: "Заказов", text: $draft.count, keyboard: .numberPad)
-                    KXInput(title: "Км", text: $draft.distance, keyboard: .decimalPad)
-                }
-                KXPrimaryButton(title: draft.planReady ? "Норма задана: \(draft.planned) заказов" : "Задать норму", icon: "checkmark.circle") { confirmPlan() }
-                KXSecondaryButton(title: "Считать норму с экрана", icon: "viewfinder") { openCamera(.counter) }
-                if draft.planReady {
-                    Text("Добавлено \(existing.count + draft.newCount) из \(draft.planned). Изменение нормы нужно подтвердить этой кнопкой.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
             }
+            if !message.isEmpty { Text(message).font(.subheadline).foregroundStyle(.orange) }
+            KXPrimaryButton(title: "К списку клиентов", icon: "arrow.right",
+                            disabled: reading || saving || !(Int(draft.count).map { (1...250).contains($0) } ?? false)) { confirmPlan() }
+                .accessibilityIdentifier("scan.plan.continue")
+        }
+    }
+
+    private var listSummary: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(listCount) / \(draft.planned)").font(.largeTitle.bold()).monospacedDigit()
+                    .accessibilityIdentifier("scan.clients.count")
+                Spacer()
+                let bags = listCards.compactMap(\.bags).reduce(0, +)
+                Text("\(draft.type.rawValue)  ·  \(bags) пак.\(listCards.contains { $0.bags == nil } ? " + ?" : "")")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            ProgressView(value: Double(min(listCount, draft.planned)), total: Double(max(1, draft.planned)))
+                .tint(Color.kxGreen)
+            Text("План трассы" + (draft.acceptedDistance.map { " · \(KXFormat.number($0)) км" } ?? " · без километража"))
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private var listImportButtons: some View {
+        VStack(spacing: 10) {
+            KXPrimaryButton(title: "Сканировать список", icon: "viewfinder", disabled: reading || saving || !mayScan) { openCamera(.orders) }
+                .accessibilityIdentifier("scan.clients.scan")
+            HStack(spacing: 10) {
+                KXSecondaryButton(title: "Вручную", icon: "plus", disabled: reading || saving || !mayScan, compact: true) {
+                    KXKeyboard.dismiss(); edit = KXScanCard(manual: true)
+                }.accessibilityIdentifier("scan.clients.manual")
+                KXSecondaryButton(title: "Исправить план", icon: "pencil", disabled: reading || saving, compact: true) {
+                    KXKeyboard.dismiss(); message = ""; showingPlan = true
+                }.accessibilityIdentifier("scan.clients.editPlan")
+            }
+            PhotosPicker(selection: $photos, maxSelectionCount: 24, selectionBehavior: .ordered, matching: .images) {
+                Label("Список из галереи", systemImage: "photo.on.rectangle")
+                    .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+            }.buttonStyle(.plain).disabled(reading || saving || !mayScan)
+                .simultaneousGesture(TapGesture().onEnded { KXKeyboard.dismiss() })
+            if reading { ProgressView("Читаю снимки…") }
         }
     }
 
@@ -1636,30 +1861,74 @@ struct LiveScanView: View {
 
     private func needsReview(_ card: KXScanCard) -> Bool {
         if reconciling { return card.tip == nil || card.conflicting || card.updateID == nil }
-        return card.name.isEmpty || card.bags == nil || card.tip == nil || card.conflicting
+        return card.name.isEmpty || card.bags == nil || card.conflicting || (simple && card.tip == nil)
     }
 
     private var review: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let displayed = reconciling || simple ? draft.cards : listCards
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("\(reconciling ? "Совпадения" : "К проверке") · \(draft.cards.count)").font(.headline)
+                Text("\(reconciling ? "Совпадения" : simple ? "К проверке" : "Клиенты") · \(displayed.count)").font(.headline)
                 Spacer()
-                if !reconciling {
-                    KXIconButton(title: "Добавить вручную", icon: "plus", disabled: !simple && !draft.planReady) {
+                if simple {
+                    KXIconButton(title: "Добавить вручную", icon: "plus") {
                         KXKeyboard.dismiss(); edit = KXScanCard(manual: true)
                     }
                 }
             }
-            if !draft.cards.isEmpty {
-                Text("Ташки \(draft.cards.compactMap(\.bags).reduce(0,+))  ·  Чаевые \(KXFormat.money(draft.cards.compactMap(\.tip).reduce(0,+)))")
+            if !displayed.isEmpty {
+                Text(tipsDescription(displayed))
                     .foregroundStyle(Color.kxGreen).font(.subheadline)
                 if !reconciling && !simple {
-                    Text("Чаевые из списка предварительные. Итог проверяется по истории после трассы.").font(.caption).foregroundStyle(.secondary)
+                    Text("Непрочитанные чаевые остаются неизвестными и не мешают начать трассу. Итог сверяется по истории после доставки.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                Toggle("Только неполные", isOn: $unresolvedOnly).font(.subheadline)
+                Toggle(reconciling || simple ? "Только неполные" : "Нужны уточнения", isOn: $unresolvedOnly).font(.subheadline)
+                if !reconciling && !simple {
+                    ForEach(existing.sorted { $0.position < $1.position }) { item in
+                        if let index = draft.cards.firstIndex(where: { $0.updateID == item.id }) {
+                            let card = draft.cards[index]
+                            if !unresolvedOnly || needsReview(card) { row(index, card) }
+                        } else {
+                            let card = snapshot(item)
+                            if !unresolvedOnly || needsReview(card) { savedRow(item, card: card) }
+                        }
+                    }
+                }
                 ForEach(Array(draft.cards.enumerated()), id: \.element.id) { index, card in
-                    if !unresolvedOnly || needsReview(card) { row(index, card) }
+                    if (reconciling || simple || card.updateID == nil) && (!unresolvedOnly || needsReview(card)) { row(index, card) }
                 }
+            }
+        }
+    }
+
+    private func snapshot(_ item: Customer) -> KXScanCard {
+        KXScanCard(id: item.id, name: item.displayName, address: item.address,
+                   bags: item.bags >= 0 ? item.bags : nil, tip: item.tipsHellers,
+                   window: item.deliveryWindow ?? "", sourcePosition: item.position,
+                   isRohlikPoint: item.isRohlikPoint, floor: item.deliveryFloor ?? "",
+                   cargo: item.cargo ?? "", updateID: item.id)
+    }
+
+    private func tipsDescription(_ cards: [KXScanCard]) -> String {
+        let values = cards.compactMap(\.tip)
+        guard !values.isEmpty else { return "Чаевые пока не прочитаны" }
+        let amount = KXFormat.money(values.reduce(0, +))
+        if values.count == cards.count { return "Чаевые: \(amount)" }
+        return "Прочитанные чаевые: \(amount) · \(values.count) из \(cards.count) заказов"
+    }
+
+    private func savedRow(_ item: Customer, card: KXScanCard) -> some View {
+        KXCard {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("\(item.position). \(item.displayName.isEmpty ? "Без имени" : item.displayName)").font(.headline)
+                    Spacer()
+                    KXIconButton(title: "Изменить заказ", icon: "pencil") { KXKeyboard.dismiss(); savedEdit = item }
+                }
+                Text(item.address).font(.subheadline)
+                if item.isRohlikPoint == true { Label("Rohlík Point", systemImage: "shippingbox.fill").font(.caption.weight(.semibold)).foregroundStyle(Color.green) }
+                Text(card.summary).font(.footnote).foregroundStyle(needsReview(card) ? Color.orange : Color.kxGreen)
             }
         }
     }
@@ -1667,7 +1936,8 @@ struct LiveScanView: View {
     private func row(_ index: Int, _ card: KXScanCard) -> some View {
         let related = existing.first { $0.id == card.updateID }
         let name = card.name.isEmpty ? (related?.displayName ?? "Без имени") : card.name
-        let number = reconciling ? (related?.position ?? index+1) : index+1
+        let number = reconciling ? (related?.position ?? index+1) : simple ? index+1 :
+            (related?.position ?? existing.count + draft.cards.prefix(index).filter { $0.updateID == nil }.count + 1)
         return KXCard {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -1685,12 +1955,13 @@ struct LiveScanView: View {
                         .font(.subheadline.weight(.semibold)).foregroundStyle(needsReview(card) ? Color.orange : Color.kxGreen)
                 }
                 HStack(spacing: 10) {
-                    if !reconciling {
+                    if !reconciling && (simple || card.updateID == nil) {
                         KXIconButton(title: "Выше", icon: "arrow.up", disabled: index == 0) { move(card, by: -1) }
                         KXIconButton(title: "Ниже", icon: "arrow.down", disabled: index + 1 == draft.cards.count) { move(card, by: 1) }
                     }
                     Spacer()
-                    KXIconButton(title: reconciling ? "Убрать из сверки" : "Удалить", icon: "trash", destructive: true) { discard(card) }
+                    KXIconButton(title: reconciling ? "Убрать из сверки" : card.updateID == nil ? "Удалить" : "Отменить изменения",
+                                 icon: "trash", destructive: true) { discard(card) }
                 }
             }
         }
@@ -1703,6 +1974,26 @@ struct LiveScanView: View {
                 Text(reconciling ? "Только карточки с неоднозначными или разными данными. Остальные заказы сверяются автоматически." : "Проверьте возможные повторы и карточки сверх заданной нормы.")
                     .font(.footnote).foregroundStyle(.secondary)
                 ForEach(draft.held) { card in heldRow(card) }
+            }
+        }
+    }
+
+    @ViewBuilder private var orphanReview: some View {
+        if !orphanUpdates.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Устаревшие правки · \(orphanUpdates.count)").font(.headline).foregroundStyle(.orange)
+                Text("Эти заказы не найдены в текущем списке. Правки сохранены в черновике и не добавляют новых заказов.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                ForEach(orphanUpdates) { card in
+                    KXCard {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(card.name.isEmpty ? "Без имени" : card.name).font(.headline)
+                            Text(card.address).font(.subheadline)
+                            Text(card.summary).font(.footnote).foregroundStyle(.secondary)
+                            KXSecondaryButton(title: "Убрать устаревшую правку", icon: "trash", destructive: true) { discard(card) }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1794,14 +2085,38 @@ struct LiveScanView: View {
     private var submission: some View {
         VStack(alignment: .leading, spacing: 12) {
             if !message.isEmpty { Text(message).foregroundStyle(Color.orange).font(.subheadline) }
-            if !draft.cards.isEmpty {
-                KXPrimaryButton(title: reconciling ? "Подтвердить сверку" : (simple ? "Сохранить историю" : (target == nil ? "Открыть маршрут" : "Сохранить список")),
+            if !reconciling && !simple {
+                if !draft.planReady {
+                    Text("План изменён. Подтвердите его через «Исправить план».").font(.subheadline).foregroundStyle(.orange)
+                } else if !orphanUpdates.isEmpty {
+                    Text("Уберите устаревшие правки перед стартом. Остальной список сохранится.").font(.subheadline).foregroundStyle(.orange)
+                } else if listCount != draft.planned {
+                    Text("Проверьте список. Сейчас \(listCount) из \(draft.planned).").font(.subheadline).foregroundStyle(.orange)
+                } else if !draft.held.isEmpty || draft.cards.contains(where: { $0.conflicting || $0.key.isEmpty }) {
+                    Text("Перед стартом проверьте карточки с неоднозначными данными.").font(.subheadline).foregroundStyle(.orange)
+                }
+                KXPrimaryButton(title: "Начать трассу", icon: "play.fill", disabled: reading || saving || !canStart) { save() }
+                    .accessibilityIdentifier("scan.clients.start")
+            } else if !draft.cards.isEmpty {
+                KXPrimaryButton(title: reconciling ? "Подтвердить сверку" : "Сохранить историю",
                                 icon: "checkmark.circle", disabled: reading || saving) { save() }
             }
             if !draft.cards.isEmpty || !draft.held.isEmpty {
                 KXSecondaryButton(title: "Очистить список", icon: "trash", destructive: true) { KXKeyboard.dismiss(); confirmDiscard = true }
             }
         }
+    }
+
+    private func back() {
+        KXKeyboard.dismiss()
+        persist()
+        if !draftReadFailed, planning, target != nil { showingPlan = false }
+        else if let onBack { onBack() }
+        else { dismiss() }
+    }
+
+    private func draftFile(shiftID: UUID, routeID: UUID?, suffix: String) -> URL {
+        KXScanDraftFiles.url(shiftID: shiftID, routeID: routeID, suffix: suffix)
     }
 
     private func openCamera(_ setting: KXScanMode) {
@@ -1813,11 +2128,18 @@ struct LiveScanView: View {
     private func invalidatePlanIfChanged() {
         guard draft.planConfirmed == true else { return }
         let distance = Double(draft.distance.replacingOccurrences(of: ",", with: "."))
-        if Int(draft.count) != draft.acceptedCount || distance != draft.acceptedDistance { draft.planConfirmed = false }
+        if Int(draft.count) != draft.acceptedCount || distance != draft.acceptedDistance ||
+            target.map({ $0.type != draft.type || $0.warehouse != draft.warehouse }) == true { draft.planConfirmed = false }
     }
 
     private func confirmPlan() {
         KXKeyboard.dismiss()
+        guard !saving, !reading, !draftReadFailed, !reconciling, !simple,
+              let shift, shift.deletedAt == nil, shift.status == .active,
+              loadedURL == file, target?.deletedAt == nil,
+              target?.startedAt == nil, target?.confirmed != true else {
+            message = "Смена или трасса изменилась. Откройте план заново."; return
+        }
         guard let count = Int(draft.count), (1...250).contains(count) else { message = "Введите норму от 1 до 250 заказов."; return }
         let distance = Double(draft.distance.replacingOccurrences(of: ",", with: "."))
         guard draft.distance.isEmpty || (distance.map { $0.isFinite && (0...2000).contains($0) } ?? false) else {
@@ -1826,10 +2148,55 @@ struct LiveScanView: View {
         guard existing.count + draft.newCount <= count else {
             message = "Уже есть \(existing.count + draft.newCount) заказов. Проверьте список перед уменьшением нормы."; return
         }
-        draft.acceptedCount = count
-        draft.acceptedDistance = distance
-        draft.planConfirmed = true
-        message = "Норма сохранена: \(count) заказов" + (distance.map { ", \(KXFormat.number($0)) км." } ?? ".")
+        var confirmed = draft
+        confirmed.acceptedCount = count
+        confirmed.acceptedDistance = distance
+        confirmed.planConfirmed = true
+        let current = target
+        let trip = current ?? Route(shiftID: shift.id, date: shift.date,
+                                    sequence: (dayRoutes.map(\.sequence).max() ?? 0) + 1,
+                                    type: confirmed.type, warehouse: confirmed.warehouse,
+                                    factualOrders: count, distanceKm: distance, confirmed: false)
+        let previousURL = loadedURL
+        let nextURL = draftFile(shiftID: shift.id, routeID: trip.id, suffix: "capture")
+        var previousData: Data?
+        var wroteDraft = false
+        var changedStore = false
+        saving = true
+        defer { saving = false }
+        do {
+            if FileManager.default.fileExists(atPath: nextURL.path) { previousData = try Data(contentsOf: nextURL) }
+            // Write the route-specific draft before publishing a Route. MainShell
+            // may replace this view as soon as its query observes that Route.
+            try JSONEncoder().encode(confirmed).write(to: nextURL, options: [.atomic, .completeFileProtection])
+            wroteDraft = true
+            changedStore = true
+            if current == nil { context.insert(trip) }
+            trip.factualOrders = count
+            trip.distanceKm = distance
+            trip.type = confirmed.type
+            trip.warehouse = confirmed.warehouse
+            for item in existing { item.routeType = confirmed.type }
+            audit(context, action: "TRIP_PLAN", entityType: "Route", entityID: trip.id.uuidString,
+                  details: "Трасса №\(trip.sequence), норма \(count).")
+            try context.save()
+            draft = confirmed
+            preparedRoute = trip
+            loadedURL = nextURL
+            showingPlan = false
+            message = ""
+            if let previousURL, previousURL != nextURL { try? FileManager.default.removeItem(at: previousURL) }
+        } catch {
+            if changedStore { context.rollback() }
+            var failure = "План не сохранён. \(error.localizedDescription)"
+            if wroteDraft {
+                do {
+                    if let previousData { try previousData.write(to: nextURL, options: [.atomic, .completeFileProtection]) }
+                    else { try FileManager.default.removeItem(at: nextURL) }
+                } catch { failure += " Не удалось восстановить файл черновика. Повторите сохранение." }
+            }
+            message = failure
+        }
     }
 
     private func acceptEdited(_ input: KXScanCard) {
@@ -1866,28 +2233,43 @@ struct LiveScanView: View {
     private func load(_ value: URL?) {
         guard value != loadedURL else { return }
         loadedURL = value
-        var data = value.flatMap { try? Data(contentsOf: $0) }
-        var migratedURL: URL?
-        // Capture drafts from the earlier version are retained for review. History
-        // uses its own file and never adopts an old insertion draft.
-        if data == nil, !reconciling, let value {
-            let legacy = value.deletingLastPathComponent().appendingPathComponent(value.lastPathComponent.replacingOccurrences(of: "-capture.json", with: ".json"))
-            data = try? Data(contentsOf: legacy)
-            if data != nil { migratedURL = legacy }
-        }
-        if let data, let old = try? JSONDecoder().decode(KXScanDraft.self, from: data) {
-            draft = old
-            if reconciling { draft.revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
-            if let migratedURL, let value {
-                do {
-                    try data.write(to: value, options: [.atomic, .completeFileProtection])
-                    try? FileManager.default.removeItem(at: migratedURL)
-                } catch { message = "Черновик прочитан; перенос в новый формат пока не сохранён." }
+        draftReadFailed = false
+        do {
+            var data = try value.flatMap { try KXScanDraftFiles.read($0) }
+            var migratedURL: URL?
+            // History never adopts an insertion draft. A read/decoding error is
+            // not an empty draft and must not erase the file on the next save.
+            if data == nil, !reconciling, let value {
+                let legacy = value.deletingLastPathComponent().appendingPathComponent(value.lastPathComponent.replacingOccurrences(of: "-capture.json", with: ".json"))
+                data = try KXScanDraftFiles.read(legacy)
+                if data != nil { migratedURL = legacy }
             }
-        } else { empty() }
+            if let data {
+                let old = try JSONDecoder().decode(KXScanDraft.self, from: data)
+                draft = old
+                if !reconciling, !simple, let target, old.planReady,
+                   target.factualOrders != old.planned || target.distanceKm != old.acceptedDistance ||
+                    target.type != old.type || target.warehouse != old.warehouse {
+                    draft.planConfirmed = false
+                    message = "План трассы изменился. Проверьте и подтвердите параметры."
+                }
+                showingPlan = !reconciling && !simple && (target == nil || !draft.planReady)
+                showDistance = !old.distance.isEmpty
+                if reconciling { draft.revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
+                if let migratedURL, let value {
+                    do {
+                        try data.write(to: value, options: [.atomic, .completeFileProtection])
+                        try? FileManager.default.removeItem(at: migratedURL)
+                    } catch { message = "Черновик прочитан; перенос в новый формат пока не сохранён." }
+                }
+            } else { empty() }
 #if DEBUG && targetEnvironment(simulator)
-        seedVerification()
+            seedVerification()
 #endif
+        } catch {
+            draftReadFailed = true
+            message = "Не удалось прочитать черновик. Файл сохранён. \(error.localizedDescription)"
+        }
     }
 
 #if DEBUG && targetEnvironment(simulator)
@@ -1896,10 +2278,11 @@ struct LiveScanView: View {
               let index = ProcessInfo.processInfo.arguments.firstIndex(of: "-kxVerifyScreen"),
               ProcessInfo.processInfo.arguments.indices.contains(index+1) else { return }
         let screen = ProcessInfo.processInfo.arguments[index+1]
-        if screen == "scan-plan", !reconciling, shift != nil, target == nil {
+        if ["scan-plan", "scan-list"].contains(screen), !reconciling, shift != nil, target == nil {
             verificationSeeded = true
             draft.count = "18"; draft.distance = "25"
-            confirmPlan()
+            showingPlan = true
+            if screen == "scan-list" { confirmPlan() }
         } else if screen == "scan-review", reconciling, existing.count >= 2 {
             verificationSeeded = true
             // Fictional in-memory fixtures enter through the same parser,
@@ -1930,6 +2313,7 @@ struct LiveScanView: View {
 
     private func empty() {
         if let loadedURL { try? FileManager.default.removeItem(at: loadedURL) }
+        draftReadFailed = false
         var fresh = KXScanDraft()
         fresh.warehouse = target?.warehouse ?? shift?.warehouse ?? .liboc
         if let target {
@@ -1941,11 +2325,13 @@ struct LiveScanView: View {
             fresh.planConfirmed = target.factualOrders > 0
         }
         draft = fresh
+        showingPlan = !reconciling && !simple && (target == nil || !fresh.planReady)
+        showDistance = !fresh.distance.isEmpty
         message = ""
     }
 
     private func persist() {
-        guard !saving, let loadedURL, loadedURL == file else { return }
+        guard !saving, !draftReadFailed, let loadedURL, loadedURL == file else { return }
         do {
             try JSONEncoder().encode(draft).write(to: loadedURL, options: [.atomic, .completeFileProtection])
         } catch { message = "Черновик пока не сохранён. \(error.localizedDescription)" }
@@ -1978,7 +2364,7 @@ struct LiveScanView: View {
 
     private func save() {
         KXKeyboard.dismiss()
-        guard !saving, !reading, !draft.cards.isEmpty,
+        guard !saving, !reading, !draftReadFailed, (!draft.cards.isEmpty || (!reconciling && !simple && !existing.isEmpty)),
               let shift, shift.deletedAt == nil, shift.status == .active,
               loadedURL == file, target?.deletedAt == nil else {
             message = "Смена или трасса изменилась. Откройте сканер заново."
@@ -1988,7 +2374,7 @@ struct LiveScanView: View {
         guard draft.held.isEmpty else { message = "Откройте раздел «Проверить» и уточните оставшиеся карточки."; return }
         if target?.confirmed == true { message = "Трасса уже закрыта. Откройте её из истории."; return }
         if reconciling && (target == nil || target?.startedAt == nil) { message = "Откройте сверку из начатой трассы."; return }
-        if !reconciling && !simple && !draft.planReady { message = "Подтвердите норму кнопкой «Задать норму»."; return }
+        if !reconciling && !simple && !draft.planReady { message = "Подтвердите план через «Исправить план»."; return }
         let wasSimple = simple
         let current = target
         let old = existing
@@ -2045,8 +2431,8 @@ struct LiveScanView: View {
         let planned = draft.planned
         if !wasSimple && !reconciling {
             if current?.startedAt != nil { message = "Трасса уже начата. Используйте «Сверить» для проверки истории."; return }
-            guard (1...250).contains(planned), old.count + additions.count <= planned else {
-                message = "В списке больше заказов, чем заданная норма \(planned). Проверьте повторы или явно измените норму."; return
+            guard current != nil, (1...250).contains(planned), old.count + additions.count == planned else {
+                message = "В списке \(old.count + additions.count) из \(planned). Проверьте пропуски и повторы или исправьте план."; return
             }
         }
         let number = (dayRoutes.map(\.sequence).max() ?? 0) + 1
@@ -2077,13 +2463,17 @@ struct LiveScanView: View {
                     finished.append(trip)
                 }
             } else {
-                let trip = current ?? Route(shiftID: shift.id, date: shift.date, sequence: number, type: draft.type,
-                                            warehouse: draft.warehouse, factualOrders: planned, confirmed: false, source: source)
-                if current == nil { context.insert(trip) }
+                guard let trip = current else { throw TripIssue("Сначала сохраните план трассы.") }
                 let allRows = customers.filter { $0.routeID == trip.id && $0.deletedAt == nil }
                 trip.distanceKm = draft.acceptedDistance
                 trip.factualOrders = planned
-                append(additions, to: trip, after: allRows.map(\.position).max() ?? 0, checked: false)
+                if !draft.cards.isEmpty { trip.sourceRaw = source.rawValue }
+                let inserted = append(additions, to: trip, after: allRows.map(\.position).max() ?? 0, checked: false)
+                // @Query can refresh after this transaction. Include each newly
+                // inserted row explicitly, plus the same-day cargo outside this route.
+                let insertedIDs = Set(inserted.map(\.id))
+                let allForStart = customers.filter { !insertedIDs.contains($0.id) } + inserted
+                try TripLedger.start(trip, shift: shift, all: allForStart, context: context)
                 destination = trip
             }
             audit(context, action: reconciling ? "reconcile" : "import", entityType: "orders",
@@ -2097,17 +2487,23 @@ struct LiveScanView: View {
             KXReaction.closed(finished, context: context)
             if let oldURL { try? FileManager.default.removeItem(at: oldURL) }
             loadedURL = nil
-            load(file)
-            if reconciling || route != nil { dismiss() }
-            else if let destination { link = destination; opened = true }
-            else { message = "История сохранена. Новых трасс \(finished.count)." }
+            if !reconciling && !wasSimple, let destination {
+                if let onStarted { onStarted() }
+                else { link = destination; opened = true }
+            } else {
+                load(file)
+                if reconciling { dismiss() }
+                else { message = "История сохранена. Новых трасс \(finished.count)." }
+            }
         } catch {
             context.rollback()
             message = "Сохранить не удалось. \(error.localizedDescription)"
         }
     }
 
-    private func append(_ items: [KXScanCard], to trip: Route, after last: Int, checked: Bool) {
+    @discardableResult
+    private func append(_ items: [KXScanCard], to trip: Route, after last: Int, checked: Bool) -> [Customer] {
+        var inserted: [Customer] = []
         for (index, card) in items.enumerated() {
             let customer = Customer(routeID: trip.id, date: trip.date, routeSequence: trip.sequence, routeType: trip.type,
                                     position: last + index + 1, photoOrder: last + index + 1,
@@ -2118,7 +2514,9 @@ struct LiveScanView: View {
             customer.historyCheckedAt = checked && card.tip != nil ? .now : nil
             fill(customer, with: card, date: trip.date)
             context.insert(customer)
+            inserted.append(customer)
         }
+        return inserted
     }
 
     private func fill(_ customer: Customer, with card: KXScanCard, date: Date) {
@@ -2141,5 +2539,34 @@ struct LiveScanView: View {
         } else if let m = card.completedMinute {
             customer.deliveredAt = Calendar.current.date(bySettingHour: m / 60, minute: m % 60, second: 0, of: date)
         }
+    }
+}
+
+enum KXScanDraftFiles {
+    struct Summary: Equatable, Sendable {
+        let newCount: Int
+        let heldCount: Int
+    }
+
+    static func url(shiftID: UUID, routeID: UUID?, suffix: String) -> URL {
+        URL.cachesDirectory.appendingPathComponent("kx-draft-\(shiftID.uuidString)-\(routeID?.uuidString ?? "new")-\(suffix).json")
+    }
+
+    static func read(_ url: URL) throws -> Data? {
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    }
+
+    static func summary(shiftID: UUID, routeID: UUID) throws -> Summary {
+        let current = url(shiftID: shiftID, routeID: routeID, suffix: "capture")
+        let legacy = current.deletingLastPathComponent().appendingPathComponent(current.lastPathComponent.replacingOccurrences(of: "-capture.json", with: ".json"))
+        let data = try read(current) ?? read(legacy)
+        guard let data else { return Summary(newCount: 0, heldCount: 0) }
+        return try summarize(data)
+    }
+
+    static func summarize(_ data: Data) throws -> Summary {
+        let draft = try JSONDecoder().decode(KXScanDraft.self, from: data)
+        return Summary(newCount: draft.newCount, heldCount: draft.held.count)
     }
 }

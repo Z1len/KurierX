@@ -26,7 +26,10 @@ struct MainShell: View {
                 switch tab {
                 case 0: NavigationStack { ShiftHome(openTrip: { tab = 1 }, fuel: { tab = 2 }) }
                 case 1: NavigationStack {
-                    if let draft { LiveTripView(route: draft, onBack: { tab = 0 }).id(draft.id) }
+                    if let draft {
+                        if draft.startedAt == nil { LiveScanView(route: draft, onBack: { tab = 0 }).id(draft.id) }
+                        else { LiveTripView(route: draft, onBack: { tab = 0 }).id(draft.id) }
+                    }
                     else { LiveScanView(onBack: { tab = 0 }) }
                 }
                 case 2: NavigationStack { FuelFinderView() }
@@ -118,6 +121,9 @@ struct ShiftHome: View {
     @State private var edit = false
     @State private var confirmRemove = false
     @State private var error = ""
+    @State private var summaryRouteID: UUID?
+    @State private var captureSummary: KXScanDraftFiles.Summary?
+    @State private var captureSummaryFailed = false
     private var active: Shift? { shifts.first { $0.status == .active && $0.deletedAt == nil } }
     private var today: Shift? { active ?? shifts.first { $0.date.sameDay(as: .now) && $0.deletedAt == nil } }
     private var plan: [CalendarPlan] { plans.filter { $0.deletedAt == nil && $0.date.sameDay(as: .now) } }
@@ -132,7 +138,10 @@ struct ShiftHome: View {
         ScrollView {
             VStack(alignment:.leading,spacing:12) {
                 header
-                if let shift = active { stage(shift) } else {
+                if let shift = active {
+                    stage(shift)
+                    if let draft { routePlan(draft) }
+                } else {
                     KXPrimaryButton(title: simple ? "Начать упрощённую смену" : "Встать во фронту", icon:"play.fill") { start = true }
                     if let previous = shifts.first(where: { $0.status != .active && $0.endedAt != nil && $0.deletedAt == nil }) {
                         NavigationLink { ShiftsView() } label: {
@@ -179,6 +188,24 @@ struct ShiftHome: View {
                 }
             }
         }
+        .task(id: draft?.id) {
+            captureSummary = nil
+            captureSummaryFailed = false
+            summaryRouteID = draft?.id
+            guard let draft else { return }
+            let routeID = draft.id
+            let shiftID = draft.shiftID
+            do {
+                let summary = try await Task.detached(priority: .userInitiated) {
+                    try KXScanDraftFiles.summary(shiftID: shiftID, routeID: routeID)
+                }.value
+                guard !Task.isCancelled, self.draft?.id == routeID else { return }
+                captureSummary = summary
+            } catch {
+                guard !Task.isCancelled, self.draft?.id == routeID else { return }
+                captureSummaryFailed = true
+            }
+        }
         .task(id: active?.queuedAt) {
             guard let shift = active, let time = shift.queuedAt else { return }
             let delay = max(0,3600 + time.timeIntervalSinceNow)
@@ -221,24 +248,21 @@ struct ShiftHome: View {
         }
     }
     @ViewBuilder private func stage(_ shift: Shift) -> some View {
-        KXCard {
-            VStack(alignment:.leading,spacing:12) {
-                if let draft {
-                    Text(draft.startedAt == nil ? "Можно выезжать" : "Трасса в пути").font(.headline)
-                    KXPrimaryButton(title:"Вернуться к незаконченной трассе",action:openTrip)
-                    HStack(spacing: 10) {
-                        NavigationLink { LiveScanView(route:draft) } label: {
-                            Label("Клиенты", systemImage: "list.bullet")
-                        }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
-                        KXSecondaryButton(title: "Удалить трассу", icon: "trash", destructive: true, compact: true) { confirmRemove = true }
+        if shift.simple {
+            if draft == nil {
+                KXCard {
+                    VStack(alignment:.leading,spacing:12) {
+                        Text("Упрощённая смена").font(.headline)
+                        if closed.isEmpty { KXPrimaryButton(title:"Считать историю за день",action:openTrip) }
+                        else { NavigationLink { ClosedTripsView(shiftID: today?.id) } label: {
+                            KXSectionRow(title: "История подтверждена", subtitle: "Открыть закрытые трассы", icon: "checkmark.circle.fill")
+                        }.buttonStyle(.plain) }
                     }
-                } else if shift.simple {
-                    Text("Упрощённая смена").font(.headline)
-                    if closed.isEmpty { KXPrimaryButton(title:"Считать историю за день",action:openTrip) }
-                    else { NavigationLink { ClosedTripsView(shiftID: today?.id) } label: {
-                        KXSectionRow(title: "История подтверждена", subtitle: "Открыть закрытые трассы", icon: "checkmark.circle.fill")
-                    }.buttonStyle(.plain) }
-                } else {
+                }
+            }
+        } else if draft?.startedAt == nil {
+            KXCard {
+                VStack(alignment:.leading,spacing:12) {
                     if let date = shift.rampAt ?? shift.queuedAt {
                         HStack {
                             Text((shift.rampAt == nil ? "В очереди с " : "Погрузка с ") + KXFormat.time(date)).font(.headline)
@@ -250,6 +274,10 @@ struct ShiftHome: View {
                         KXPrimaryButton(title:"Встать во фронту") { shift.queuedAt = .now; save() }
                     } else if shift.rampAt == nil {
                         KXPrimaryButton(title:"Упала рампа") { shift.rampAt = .now; save() }
+                    } else if let draft {
+                        NavigationLink { LiveScanView(route:draft, onStarted:openTrip) } label: {
+                            Label("К списку заказов", systemImage: "list.bullet")
+                        }.buttonStyle(KXActionButtonStyle())
                     } else {
                         KXPrimaryButton(title:"Сканировать заказы",icon:"viewfinder", action:openTrip)
                     }
@@ -261,6 +289,37 @@ struct ShiftHome: View {
                             }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
                         }
                     }
+                }
+            }
+        }
+    }
+    private func routePlan(_ route: Route) -> some View {
+        let savedCount = customers.lazy.filter { $0.routeID == route.id && $0.deletedAt == nil }.count
+        let pending = summaryRouteID == route.id ? captureSummary?.newCount : nil
+        let count = route.startedAt != nil ? String(savedCount) : pending.map { String(savedCount + $0) } ?? "…"
+        let distance = route.distanceKm.map { KXFormat.number($0) + " км" } ?? "—"
+        return KXCard {
+            VStack(alignment:.leading,spacing:12) {
+                HStack {
+                    Text("План трассы").font(.headline)
+                    Spacer()
+                    Text("\(count) / \(route.factualOrders)")
+                        .font(.headline).monospacedDigit().foregroundStyle(Color.kxGreen)
+                }
+                Text("Километраж · " + distance).font(.subheadline).foregroundStyle(.secondary)
+                if route.startedAt == nil && captureSummaryFailed {
+                    Text("Не удалось прочитать черновик списка. Открой список клиентов для проверки.")
+                        .font(.footnote).foregroundStyle(.orange)
+                }
+                if route.startedAt != nil {
+                    Text("Трасса в пути").font(.subheadline).foregroundStyle(.secondary)
+                }
+                KXPrimaryButton(title:"Вернуться к незаконченной трассе",action:openTrip)
+                HStack(spacing: 10) {
+                    NavigationLink { LiveScanView(route:route, onStarted:openTrip) } label: {
+                        Label("К списку клиентов", systemImage: "list.bullet")
+                    }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
+                    KXSecondaryButton(title: "Удалить трассу", icon: "trash", destructive: true, compact: true) { confirmRemove = true }
                 }
             }
         }

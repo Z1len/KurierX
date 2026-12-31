@@ -8,6 +8,7 @@ enum TripChecks {
     let memory = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
     let container = try ModelContainer(for: schema, configurations: [memory])
     let context = container.mainContext
+    try checkStartFromClientList(schema: schema)
     let shift = Shift(status: .active, startedAt: .now)
     shift.queuedAt = Date(timeIntervalSinceNow: -800)
     shift.rampAt = Date(timeIntervalSinceNow: -500)
@@ -243,5 +244,118 @@ enum TripChecks {
     }
     precondition(duration == 100 && advanced)
     print("Trip checks passed: cargo, Point recipients, local notes, legacy backups, totals, trash, restore, encrypted archive, fuel search and GPS.")
+  }
+
+  @MainActor private static func checkStartFromClientList(schema: Schema) throws {
+    let container = try ModelContainer(for: schema, configurations: [
+      ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+    ])
+    let context = container.mainContext
+    var fixtureNumber = 0
+
+    @MainActor func fixture() -> (shift: Shift, route: Route, rows: [Customer]) {
+      fixtureNumber += 1
+      let shift = Shift(status: .active, startedAt: .now)
+      let route = Route(shiftID: shift.id, sequence: 1, type: .ot, factualOrders: 2,
+                        distanceKm: 25, confirmed: false)
+      route.selectedStop = 1
+      let rows = (1...2).map { number in
+        let row = Customer(routeID: route.id, position: number, photoOrder: number,
+                           firstName: "Start test \(number)",
+                           address: "Testovací \(fixtureNumber * 10 + number)/1, Praha", bags: 2)
+        row.tipsHellers = nil
+        row.historyCheckedAt = nil
+        return row
+      }
+      context.insert(shift); context.insert(route)
+      for row in rows { context.insert(row) }
+      return (shift, route, rows)
+    }
+
+    @MainActor func startEntries(_ route: Route) throws -> [AuditEntry] {
+      try context.fetch(FetchDescriptor<AuditEntry>()).filter {
+        $0.action == "TRIP_START" && $0.entityType == "Route" && $0.entityID == route.id.uuidString
+      }
+    }
+
+    @MainActor func expectRejected(_ route: Route, shift: Shift?, rows: [Customer], reason: String) throws {
+      let selectedStop = route.selectedStop
+      do {
+        try TripLedger.start(route, shift: shift, all: rows, context: context)
+        preconditionFailure("Start must reject \(reason)")
+      } catch is TripIssue {}
+      precondition(route.startedAt == nil && route.selectedStop == selectedStop && !route.confirmed,
+                   "Rejected start must not change the route: \(reason)")
+      precondition(rows.allSatisfy { $0.tipsHellers == nil && $0.historyCheckedAt == nil },
+                   "Rejected start must not invent history evidence: \(reason)")
+      try context.save()
+      let entries = try startEntries(route)
+      precondition(entries.isEmpty, "Rejected start must not add an audit entry: \(reason)")
+    }
+
+    // The wizard passes newly inserted customers before its transaction saves.
+    let complete = fixture()
+    try TripLedger.start(complete.route, shift: complete.shift, all: complete.rows, context: context)
+    let startedAt = complete.route.startedAt
+    precondition(startedAt != nil && complete.route.selectedStop == 0 && !complete.route.confirmed)
+    precondition(complete.route.factualOrders == 2 && complete.route.distanceKm == 25)
+    precondition(complete.rows.allSatisfy { $0.tipsHellers == nil && $0.historyCheckedAt == nil },
+                 "A complete client list may start without converting unknown tips or history to zero/verified")
+    try context.save()
+    let firstEntries = try startEntries(complete.route)
+    precondition(firstEntries.count == 1, "A successful start must create exactly one audit entry")
+
+    complete.route.selectedStop = 1
+    try TripLedger.start(complete.route, shift: complete.shift, all: complete.rows, context: context)
+    try context.save()
+    let repeatedEntries = try startEntries(complete.route)
+    precondition(complete.route.startedAt == startedAt && complete.route.selectedStop == 1,
+                 "A repeated start must preserve the original departure and selected customer")
+    precondition(repeatedEntries.count == 1 && repeatedEntries.first?.id == firstEntries.first?.id,
+                 "A double tap must not duplicate or replace the start audit entry")
+    precondition(complete.rows.allSatisfy { $0.tipsHellers == nil && $0.historyCheckedAt == nil })
+
+    do {
+      try TripLedger.finish(complete.route, shift: complete.shift, all: complete.rows, context: context)
+      preconditionFailure("Starting with unknown tips must not allow closing without history")
+    } catch is TripIssue {}
+    precondition(!complete.route.confirmed && complete.route.finishedAt == nil)
+    for row in complete.rows { row.tipsHellers = 0 }
+    do {
+      try TripLedger.finish(complete.route, shift: complete.shift, all: complete.rows, context: context)
+      preconditionFailure("Known zero tips alone must not replace explicit history review")
+    } catch is TripIssue {}
+    precondition(!complete.route.confirmed && complete.route.finishedAt == nil)
+    for row in complete.rows { TripLedger.updateHistoryCheck(row, reviewing: true, factsChanged: false) }
+    try TripLedger.finish(complete.route, shift: complete.shift, all: complete.rows, context: context)
+    precondition(complete.route.confirmed && complete.route.factualOrders == 2,
+                 "The same route may close after every order has explicit history review")
+
+    let incomplete = fixture()
+    incomplete.rows[1].deletedAt = .now
+    try expectRejected(incomplete.route, shift: incomplete.shift, rows: incomplete.rows,
+                       reason: "an incomplete plan; a deleted customer cannot fill the missing slot")
+
+    let duplicate = fixture()
+    duplicate.rows[0].cargo = "ST-42"
+    duplicate.rows[1].cargo = "st42"
+    try expectRejected(duplicate.route, shift: duplicate.shift, rows: duplicate.rows,
+                       reason: "duplicate cargo despite different addresses and unknown tips")
+
+    for invalid in ["missing", "mismatched", "closed", "deleted"] {
+      let item = fixture()
+      var suppliedShift: Shift? = item.shift
+      switch invalid {
+      case "missing": suppliedShift = nil
+      case "mismatched":
+        let other = Shift(status: .active, startedAt: .now)
+        context.insert(other)
+        suppliedShift = other
+      case "closed": item.shift.status = .complete
+      default: item.shift.deletedAt = .now
+      }
+      try expectRejected(item.route, shift: suppliedShift, rows: item.rows, reason: "a \(invalid) shift")
+    }
+    print("Trip start checks passed: pending client list, unknown tips/history, double tap, invalid starts and required closing review.")
   }
 }

@@ -182,6 +182,15 @@ enum TripLedger {
     return paid
   }
 
+  static func start(_ route: Route, shift: Shift?, all: [Customer], context: ModelContext) throws {
+    guard route.startedAt == nil else { return }
+    _ = try validate(route, shift: shift, all: all, closing: false)
+    route.startedAt = .now
+    route.selectedStop = 0
+    audit(context, action: "TRIP_START", entityType: "Route", entityID: route.id.uuidString,
+          details: "Трасса №\(route.sequence), заказов \(route.factualOrders)")
+  }
+
   static func finish(_ route: Route, shift: Shift, all: [Customer], context: ModelContext) throws {
     guard route.startedAt != nil else { throw TripIssue("Сначала начни трассу.") }
     let paid = try validate(route, shift: shift, all: all, closing: true)
@@ -368,7 +377,7 @@ struct LiveTripView: View {
       .fullScreenCover(isPresented: $scan) {
         NavigationStack {
           LiveScanView(route: route, purpose: panel == .review ? .reconciliation : .capture,
-                       onBack: { scan = false })
+                       onBack: { scan = false }, onStarted: { scan = false })
         }
       }
       .navigationDestination(isPresented: $fuel) {
@@ -814,11 +823,7 @@ struct LiveTripView: View {
   }
   private func depart() {
     transact {
-      guard route.startedAt == nil else { return }
-      _ = try TripLedger.validate(route, shift: shift, all: todaysCustomers(), closing: false)
-      route.startedAt = Date(); route.selectedStop = 0
-      audit(context, action: "TRIP_START", entityType: "Route", entityID: route.id.uuidString,
-            details: "Трасса №\(route.sequence), заказов \(route.factualOrders)")
+      try TripLedger.start(route, shift: shift, all: todaysCustomers(), context: context)
     }
   }
   private func returned(openReview: Bool = true) {

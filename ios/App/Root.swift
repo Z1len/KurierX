@@ -131,7 +131,7 @@ enum KXUIVerification {
     let args = ProcessInfo.processInfo.arguments
     guard let index = args.firstIndex(of: "-kxVerifyScreen"), args.indices.contains(index + 1) else { return nil }
     let value = args[index + 1]
-    return ["scan-plan", "scan-review", "order-editor", "more", "reports", "interaction"].contains(value) ? value : nil
+    return ["scan-plan", "scan-list", "scan-review", "order-editor", "more", "reports", "interaction"].contains(value) ? value : nil
   }
 
   static func seed(_ context: ModelContext) {
@@ -140,7 +140,7 @@ enum KXUIVerification {
     let shift = Shift(date: now.startOfDay, warehouse: .liboc, status: .active, plannedRings: 4,
                       startedAt: now.addingTimeInterval(-7200))
     context.insert(shift)
-    guard screen != "scan-plan" else { try! context.save(); return }
+    guard screen != "scan-plan", screen != "scan-list" else { try! context.save(); return }
     let route = Route(shiftID: shift.id, date: now.startOfDay, sequence: 1, type: .ot,
                       factualOrders: 18, distanceKm: 25, confirmed: false)
     route.startedAt = now.addingTimeInterval(-3600)
@@ -168,7 +168,7 @@ struct KXUIVerificationView: View {
   var body: some View {
     Group {
       switch screen {
-      case "scan-plan": NavigationStack { LiveScanView() }
+      case "scan-plan", "scan-list": NavigationStack { LiveScanView() }
       case "scan-review":
         if let route = routes.first { NavigationStack { LiveScanView(route: route, purpose: .reconciliation) } }
       case "order-editor":

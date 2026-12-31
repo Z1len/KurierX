@@ -14,6 +14,12 @@ private func observed(_ cards: [KXScanCard]) -> KXScanBatch {
     return batch
 }
 
+private func dashboard(_ orders: Int?, _ kilometers: Double?, quality: Float = 1) -> KXScanBatch {
+    var batch = KXScanBatch(boxes: [])
+    batch.orders = orders; batch.kilometers = kilometers; batch.quality = quality
+    return batch
+}
+
 // Fictional geometry equivalents of the courier screen. No real photos,
 // recipients or addresses are included in these public regression fixtures.
 private func courierCard(top: Double, name: String, address: String, clock: String,
@@ -126,6 +132,107 @@ private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: 
         ])
         check(counters.orders == 18 && counters.kilometers == 44 && counters.cards.isEmpty,
               "dashboard values are paired spatially with their captions across four columns")
+
+        let sameRowCounter = KXScanBatch(boxes: [
+            grid("Zbýv. zakázek",0.05,0.08,0.34),grid("18",0.42,0.08,0.08),
+            grid("Zbývající trasa",0.05,0.16,0.34),grid("44 km",0.42,0.16,0.15)
+        ])
+        check(sameRowCounter.orders == 18 && sameRowCounter.kilometers == 44,
+              "separate Vision boxes on one row retain a nearby caption-value pair")
+        let foreignColumn = KXScanBatch(boxes: [grid("Zbýv. zakázek",0.05,0.23),grid("18",0.75,0.28,0.06)])
+        check(foreignColumn.orders == nil, "a cropped counter cannot borrow another column's number")
+        let obstructedRow = KXScanBatch(boxes: [
+            grid("Zbýv. zakázek",0.05,0.08,0.34),grid("Teplota",0.40,0.08,0.06),grid("18",0.47,0.08,0.06)
+        ])
+        check(obstructedRow.orders == nil, "a different intervening caption prevents same-row counter borrowing")
+        let unrelatedCounters = photo(["Historie zakázek 43", "43 orders", "История заказов 43", "K další zakázce 7 km"])
+        check(unrelatedCounters.orders == nil && unrelatedCounters.kilometers == nil,
+              "history totals and a navigation distance are not the route norm")
+        let conflictingCounters = photo(["Zbýv. zakázek 18", "Zbýv. zakázek 19",
+                                         "Zbývající trasa 25 km", "Zbývající trasa 44 km"])
+        check(conflictingCounters.orders == nil && conflictingCounters.kilometers == nil,
+              "different explicitly labelled values remain unresolved rather than selecting the first")
+        check(photo(["Zbýv. zakázek 18,5"]).orders == nil, "a fractional OCR value cannot be truncated into a whole-order norm")
+
+        // The camera uses this production completion gate; a saved draft, one
+        // frame, or a duplicate publication of that frame cannot close it.
+        var oldPlan = plan(77); oldPlan.distance = "99"
+        var counterEvidence = KXScanPlanEvidence()
+        check(counterEvidence.reading() == nil && counterEvidence.reading(skippingKilometers: true) == nil,
+              "saved count and kilometers do not count as evidence in a new camera session")
+        let firstCounterFrame = dashboard(18,44)
+        counterEvidence.observe(firstCounterFrame)
+        counterEvidence.observe(firstCounterFrame)
+        check(counterEvidence.reading() == nil, "publishing one frame twice is still one observation")
+        counterEvidence.observe(dashboard(18,44))
+        check(counterEvidence.reading() == KXScanPlanReading(orders: 18, kilometers: 44),
+              "two independent matching dashboard frames complete the scan")
+        counterEvidence.reading()!.apply(to: &oldPlan)
+        check(oldPlan.count == "18" && Double(oldPlan.distance) == 44 && !oldPlan.planReady,
+              "the complete current reading replaces stale fields and returns to explicit plan review")
+
+        var countOnly = KXScanPlanEvidence()
+        countOnly.observe(dashboard(18,nil)); countOnly.observe(dashboard(18,nil))
+        check(countOnly.orders == 18 && countOnly.reading() == nil,
+              "confirmed count alone never auto-completes the kilometer step")
+        let skippedDistance = countOnly.reading(skippingKilometers: true)
+        check(skippedDistance == KXScanPlanReading(orders: 18, kilometers: nil),
+              "a deliberate kilometer skip still requires a freshly confirmed count")
+        oldPlan.distance = "99"
+        skippedDistance!.apply(to: &oldPlan)
+        check(oldPlan.distance.isEmpty && !oldPlan.planReady, "skip clears old kilometers without turning them into zero")
+        for _ in 0..<4 { countOnly.observe(dashboard(nil,nil)) }
+        check(countOnly.reading(skippingKilometers: true) == nil, "old observations expire when the dashboard leaves the camera")
+
+        var changedCounter = KXScanPlanEvidence()
+        changedCounter.observe(dashboard(18,25)); changedCounter.observe(dashboard(18,nil))
+        changedCounter.observe(dashboard(nil,25))
+        check(changedCounter.reading() == nil, "both fields must be visible in the completing frame")
+        changedCounter.observe(dashboard(20,nil)); changedCounter.observe(dashboard(20,nil))
+        check(changedCounter.orders == 20 && changedCounter.kilometers == nil && changedCounter.reading() == nil,
+              "a new norm discards kilometers observed for the previous norm")
+        changedCounter.observe(dashboard(20,80)); changedCounter.observe(dashboard(20,80))
+        check(changedCounter.reading() == KXScanPlanReading(orders: 20, kilometers: 80),
+              "the changed norm completes only after its own kilometers are confirmed")
+        var changingDistance = KXScanPlanEvidence()
+        changingDistance.observe(dashboard(18,25)); changingDistance.observe(dashboard(18,44))
+        changingDistance.observe(dashboard(18,44)); changingDistance.observe(dashboard(18,44))
+        check(changingDistance.reading() == nil, "a conflicting distance blocks completion while it remains recent")
+        changingDistance.observe(dashboard(18,44))
+        check(changingDistance.reading() == KXScanPlanReading(orders: 18, kilometers: 44),
+              "consistent fresh readings can replace an expired contradictory observation")
+        var lowQualityCounter = KXScanPlanEvidence()
+        lowQualityCounter.observe(dashboard(18,44,quality: 0.2)); lowQualityCounter.observe(dashboard(18,44,quality: 0.2))
+        check(lowQualityCounter.reading() == nil && lowQualityCounter.reading(skippingKilometers: true) == nil,
+              "low-confidence frames cannot finish or enable the counter skip")
+        var invalidCounter = KXScanPlanEvidence()
+        invalidCounter.observe(dashboard(251,44)); invalidCounter.observe(dashboard(251,44))
+        check(invalidCounter.reading() == nil, "out-of-range counts cannot complete the scan")
+
+        // Optional initial-list tips are retained as unknown, while history
+        // uses the same identities but requires an explicit confirmed amount.
+        var withoutTip = order(201); withoutTip.tip = nil
+        var withZeroTip = order(202); withZeroTip.tip = 0
+        var withPositiveTip = order(203); withPositiveTip.tip = 4_500
+        let mixedTipCards = [withoutTip,withZeroTip,withPositiveTip]
+        var initialList = plan(3), initialEvidence = KXScanEvidence()
+        camera(mixedTipCards, evidence: &initialEvidence, draft: &initialList)
+        camera(mixedTipCards, evidence: &initialEvidence, draft: &initialList)
+        camera(mixedTipCards, evidence: &initialEvidence, draft: &initialList)
+        check(initialList.cards.count == 3 && initialList.newCount == 3 && initialList.held.isEmpty,
+              "complete initial-list identities are admitted without requiring every tip")
+        check(initialList.cards.map(\.tip) == [nil,0,4_500], "unknown, explicit zero and positive initial tips remain distinct")
+        let mixedSaved = mixedTipCards.map { Customer(address: $0.address, name: $0.name, bags: $0.bags!, tip: 9_000) }
+        var mixedHistory = KXScanDraft(), mixedHistoryEvidence = KXScanEvidence()
+        camera(mixedTipCards, evidence: &mixedHistoryEvidence, draft: &mixedHistory, existing: mixedSaved, reconciling: true)
+        camera(mixedTipCards, evidence: &mixedHistoryEvidence, draft: &mixedHistory, existing: mixedSaved, reconciling: true)
+        check(mixedHistory.acceptedIndex(for: withoutTip, existing: mixedSaved, reconciling: true) == nil,
+              "a history card with unread tips is not marked reconciled")
+        check(mixedHistory.cards.contains(where: { $0.updateID == mixedSaved[0].id && $0.tip == nil }),
+              "history cannot inherit a stored amount or manufacture zero for unread tips")
+        check(mixedHistory.acceptedIndex(for: withZeroTip, existing: mixedSaved, reconciling: true) != nil &&
+              mixedHistory.acceptedIndex(for: withPositiveTip, existing: mixedSaved, reconciling: true) != nil,
+              "history still accepts two explicitly confirmed zero and positive amounts")
 
         let pointScreen = KXScanBatch(boxes:
             courierCard(top: 0.04, name: "Alice Testová", address: "Modelová 70, Testov 10000", clock: "17:42", tip: "0,00 Kč", bags: "A(7) - C(3) - F(0) - (10)", point: true) +
@@ -496,6 +603,28 @@ private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: 
         for key in ["acceptedCount","acceptedDistance","planConfirmed","heldCards","ignoredReadings","orderHints"] { json.removeValue(forKey: key) }
         let legacy = try JSONDecoder().decode(KXScanDraft.self, from: JSONSerialization.data(withJSONObject: json))
         check(legacy.count == "18" && !legacy.planReady, "legacy draft is retained and requires explicit norm confirmation")
-        print("Capture checks passed: Czech cards/geometry, norm18, deduplication, optional history fields, prior routes, late order anchors, money evidence and draft migration.")
+
+        // Home reads the same saved draft summary. Exercise decoding only; the
+        // checks never inspect or modify the user's actual caches directory.
+        var homeDraft = plan(2)
+        var existingUpdate = order(303); existingUpdate.updateID = UUID()
+        homeDraft.cards = [order(301),order(302),existingUpdate]
+        homeDraft.heldCards = [order(304)]
+        let homeData = try JSONEncoder().encode(homeDraft)
+        let homeSummary = try KXScanDraftFiles.summarize(homeData)
+        check(homeSummary == KXScanDraftFiles.Summary(newCount: 2, heldCount: 1),
+              "Home counts new accepted orders separately from existing updates and held cards")
+        var legacyHomeJSON = try JSONSerialization.jsonObject(with: homeData) as! [String:Any]
+        for key in ["acceptedCount","acceptedDistance","planConfirmed","heldCards","ignoredReadings","orderHints"] {
+            legacyHomeJSON.removeValue(forKey: key)
+        }
+        let legacyHome = try KXScanDraftFiles.summarize(JSONSerialization.data(withJSONObject: legacyHomeJSON))
+        check(legacyHome == KXScanDraftFiles.Summary(newCount: 2, heldCount: 0),
+              "legacy optional fields do not lose the saved new-order count")
+        do {
+            _ = try KXScanDraftFiles.summarize(Data("{ invalid draft }".utf8))
+            fatalError("Capture regression: a corrupt draft must report a decoding failure, not zero orders")
+        } catch is DecodingError { }
+        print("Capture checks passed: Czech cards/geometry, norm18, counter completion, deduplication, optional initial tips/history fields, prior routes, late order anchors, money evidence, Home draft summaries and migration.")
     }
 }

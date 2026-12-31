@@ -32,7 +32,8 @@ do {
     try VNImageRequestHandler(url: URL(fileURLWithPath: CommandLine.arguments[1])).perform([request])
     let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     emit(lines.joined(separator: "\n"))
-    let text = normalized(lines.joined(separator: " "))
+    let joined = lines.joined(separator: " ")
+    let text = normalized(joined)
     let homeLabels = ["calendar", "photos", "camera", "settings", "fitness", "watch", "contacts", "files", "mail", "maps", "notes", "clock", "appstore"]
     let home = homeLabels.filter { text.contains($0) }.count >= 2
     if phase == "springboard" {
@@ -40,10 +41,18 @@ do {
         exit(home ? 0 : 1)
     }
     let expected: [String]
+    var forbidden: [String] = []
+    var requiredValues: [String] = []
     switch phase {
     case "first-launch": expected = ["какпользоваться", "понятноначатьработу", "начнисмену"]
     case "shift": expected = ["fuelfinder", "смена", "трасса"]
-    case "ux-scan-plan": expected = ["новаятрасса", "нормазадана18", "сканироватьсписок"]
+    case "ux-scan-plan":
+        expected = ["новаятрасса", "считатьзаказыикилометры", "кспискуклиентов"]
+        requiredValues = ["18", "25"]
+        forbidden = ["сканироватьсписок", "истори"]
+    case "ux-scan-list":
+        expected = ["списокклиентов", "плантрассы", "сканироватьсписок", "исправитьплан"]
+        forbidden = ["считатьзаказыикилометры"]
     case "ux-scan-review": expected = ["сверкаистории", "совпадения2", "сканироватьисторию", "rohlikpoint"]
     case "ux-order-editor": expected = ["сверкадоставки", "сохранитьсверку", "удалитьзаказ"]
     case "ux-more": expected = ["еще", "мойпрогресс", "аккаунт"]
@@ -51,12 +60,28 @@ do {
     default: emit("Unknown verification screen: \(phase)"); exit(3)
     }
     let found = expected.filter { text.contains(normalized($0)) }
+    let unexpected = forbidden.filter { text.contains(normalized($0)) }
+    // Match input values as whole tokens so a status-bar time cannot satisfy 18/25.
+    let tokens = Set(lines.flatMap { $0.split(whereSeparator: { $0.isWhitespace }).map { String($0) } })
+    let missingValues = requiredValues.filter { !tokens.contains($0) }
+    // Keep the numeric meaning: 25.0/25,0 km is 25 km, but 250 km is not.
+    var listValuesPassed = true
+    if phase == "ux-scan-list" {
+        let count = joined.range(of: #"(?<!\d)0\s*/\s*18(?!\d)"#, options: .regularExpression) != nil
+        let distance = joined.range(of: #"(?i)план\s+трассы\s*[·•.:–-]?\s*25(?:[.,]0+)?\s*км(?!\p{L})"#,
+                                    options: .regularExpression) != nil
+        listValuesPassed = count && distance
+        emit("List values visible: 0/18=\(count), plan 25 km=\(distance)")
+    }
     emit("UI \(phase): \(found.count)/\(expected.count) expected labels visible: \(found.joined(separator: ", "))")
+    if !unexpected.isEmpty { emit("Unexpected controls on \(phase): \(unexpected.joined(separator: ", "))") }
+    if !missingValues.isEmpty { emit("Missing input values on \(phase): \(missingValues.joined(separator: ", "))") }
     // Preserve the gates: tutorial on first launch, tab bar on control launch.
-    let passed: Bool
-    if phase == "first-launch" { passed = found.contains("какпользоваться") && found.count >= 2 }
-    else if phase == "shift" { passed = found.contains("fuelfinder") && found.count >= 2 }
-    else { passed = found.count == expected.count }
+    let labelsPassed: Bool
+    if phase == "first-launch" { labelsPassed = found.contains("какпользоваться") && found.count >= 2 }
+    else if phase == "shift" { labelsPassed = found.contains("fuelfinder") && found.count >= 2 }
+    else { labelsPassed = found.count == expected.count }
+    let passed = labelsPassed && unexpected.isEmpty && missingValues.isEmpty && listValuesPassed
     if !passed { emit("Expected app UI not visible. SpringBoard visible: \(home)") }
     exit(passed ? 0 : home ? 4 : 1)
 } catch {
@@ -83,7 +108,7 @@ app = Path.home() / "kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app
 bundle = "cz.courierledger.ios"
 began = time.monotonic()
 started = time.time()
-# Seven screen checks and native touch tests share one bounded work budget.
+# Eight screen checks and native touch tests share one bounded work budget.
 # XCTest products are built before this script. The 28-minute workflow step
 # also leaves room for diagnostics and cleanup after the verification budget.
 work_deadline = began + 1500
@@ -363,6 +388,7 @@ try:
         # 45 seconds on the hosted Intel VM: a screenshot took 16s and OCR 10s.
         # Keep both positive frames, the same PID and the global work deadline.
         ("ux-scan-plan", ["-kxVerifyScreen", "scan-plan"], 90),
+        ("ux-scan-list", ["-kxVerifyScreen", "scan-list"], 90),
         ("ux-scan-review", ["-kxVerifyScreen", "scan-review"], 90),
         ("ux-order-editor", ["-kxVerifyScreen", "order-editor"], 90),
         ("ux-more", ["-kxVerifyScreen", "more"], 90),
@@ -428,7 +454,7 @@ try:
     if failed:
         note("Failed or skipped required checks: " + ", ".join(item[0] for item in phase_failures))
     else:
-        note("First launch, home, all five real-screen UI fixtures and native interaction verification passed on the runner simulator.")
+        note("First launch, home, all six real-screen UI fixtures and native interaction verification passed on the runner simulator.")
 except Exception as error:
     report_exception("FAILED", error)
 finally:

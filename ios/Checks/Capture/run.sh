@@ -20,6 +20,9 @@ parts.append(vision[vision.index('struct KXBox:'):vision.index('enum KXVision {'
 parts.append(vision[vision.index('enum KXText {'):])
 parts.append(scan[scan.index('private struct KXScanCard:'):scan.index('private final class KXCamera:')])
 parts.append(scan[scan.index('private struct KXDayRun:'):scan.index('private enum KXScanMode:')])
+summary_start = scan.index('enum KXScanDraftFiles {')
+summary_end = scan.index('\n}\n', summary_start) + 3
+parts.append(scan[summary_start:summary_end])
 parts.append(Path('Checks/Capture/cases.swift').read_text())
 Path(sys.argv[1], 'Checks.swift').write_text('\n'.join(parts))
 PY
