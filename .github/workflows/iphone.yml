@@ -18,9 +18,9 @@ jobs:
       - run: find ios/App ios/Shared ios/Broadcast -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse
       - run: bash ios/Checks/Domain/run.sh
   xcode:
-    # Standard Intel runner while GitHub's hosted ARM pool cannot assign this job.
+    # Standard ARM runner after repeated Intel CoreSimulator timeouts.
     # The same production checks, both builds and visible simulator gates remain required.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     defaults:
       run:
@@ -90,7 +90,7 @@ jobs:
             test -f "$app.app/ThirdPartyLicenses/MaterialIcons.txt"
           done
       - name: Launch on an iPhone simulator
-        timeout-minutes: 18
+        timeout-minutes: 19
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()

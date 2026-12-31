@@ -83,11 +83,11 @@ app = Path.home() / "kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app
 bundle = "cz.courierledger.ios"
 began = time.monotonic()
 started = time.time()
-# A cold Intel simulator needs more startup time than the ARM runner.
-# All required screens and live-process checks stay unchanged; the total work
-# plus bounded diagnostics/cleanup stays below the workflow's 18-minute step.
+# Preserve the work budget across runner architectures. The workflow's
+# 19-minute step leaves room for bounded diagnostics and cleanup afterwards.
 work_deadline = began + 1000
 phase = "simulator"
+last_attempted_phase = phase
 device_id = None
 booted_here = False
 app_pid = None
@@ -282,13 +282,26 @@ def check_launch(check_phase, arguments, wait_seconds):
 def diagnostics():
     deadline = time.monotonic() + 35
     note("Collecting bounded startup diagnostics.")
+    # Gather host evidence first: simulator RPCs may themselves be unresponsive.
+    # Reserve most of the existing 35-second budget for app/simulator evidence.
+    # comm records executable names without potentially sensitive arguments.
+    host_deadline = min(deadline, time.monotonic() + 8)
+    for command in (
+        ["uptime"],
+        ["vm_stat"],
+        ["df", "-h", str(out)],
+        ["ps", "-ax", "-o", "pid,ppid,%cpu,%mem,rss,etime,state,comm"],
+    ):
+        if time.monotonic() >= host_deadline:
+            break
+        run(command, 2, artifact=out / f"{phase}-host-runtime.log", append=True, deadline=host_deadline)
     frame = out / f"{phase}.png"
     if frame.exists():
         shutil.copy2(frame, out / f"{phase}-failure.png")
     elif device_id:
         capture(f"{phase}-failure", min(deadline, time.monotonic() + 6))
     if app_pid:
-        run(["ps", "-p", str(app_pid), "-o", "pid,ppid,%cpu,%mem,etime,state,command"], 3, deadline=deadline)
+        run(["ps", "-p", str(app_pid), "-o", "pid,ppid,%cpu,%mem,etime,state,comm"], 3, deadline=deadline)
         if alive(app_pid):
             run(["sample", str(app_pid), "2", "1", "-file", str(out / f"{phase}-sample-runtime.log")], 8, deadline=deadline)
     if device_id:
@@ -356,6 +369,7 @@ try:
             phase_failures.append((phase, "No remaining time for this independent launch check."))
             note(f"FAILED: {phase_failures[-1][1]}")
             continue
+        last_attempted_phase = phase
         try:
             check_launch(check_phase, arguments, wait_seconds)
         except Exception as error:
@@ -376,7 +390,10 @@ try:
 except Exception as error:
     report_exception("FAILED", error)
 finally:
-    if failed and phase not in diagnosed:
+    # Skipped phases do not change the app state after the last attempted check.
+    # Keep every skipped-phase failure, without collecting the same evidence twice.
+    if failed and last_attempted_phase not in diagnosed:
+        phase = last_attempted_phase
         try:
             diagnostics()
         except Exception as error:
