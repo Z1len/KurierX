@@ -1,4 +1,4 @@
-KurierX 4.1.3 на iPhone · сборка 13
+KurierX 4.1.4 на iPhone · сборка 14
 
 Обновление уже установленного приложения:
 1. В старом проекте посмотри TARGETS → KurierX → Signing & Capabilities. Запомни Team и итоговый Bundle Identifier.

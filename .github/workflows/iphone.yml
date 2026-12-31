@@ -54,6 +54,9 @@ jobs:
       - name: Check map caching and cancellation
         id: maps
         run: bash Checks/Maps/run.sh
+      - name: Check startup keychain result handling
+        id: keychain
+        run: bash Checks/Keychain/run.sh
       - name: Require domain checks
         if: always()
         run: |
@@ -63,6 +66,7 @@ jobs:
           test "${{ steps.point.outcome }}" = success
           test "${{ steps.vision_layout.outcome }}" = success
           test "${{ steps.maps.outcome }}" = success
+          test "${{ steps.keychain.outcome }}" = success
       - uses: actions/cache@v4
         with:
           path: |

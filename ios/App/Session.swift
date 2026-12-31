@@ -122,9 +122,9 @@ final class SessionStore: ObservableObject {
         KeychainStore.save(value, service: service, account: "stableID")
         return value
     }
-    init() {
+    init(initialBoundUID: String?) {
         if isLocal {
-            if bound == nil {
+            if initialBoundUID == nil {
                 state = .active
                 isTrainer = true // Local training records only, no Firestore access.
             } else { state = .needsFirebase }

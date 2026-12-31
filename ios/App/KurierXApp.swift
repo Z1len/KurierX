@@ -66,39 +66,71 @@ final class KXApplicationStartup: ObservableObject {
     #else
     let inMemory = false
     #endif
+    let trace = KXStartupTrace()
 
     // The initial view has no database, account or media dependency. Opening
-    // and migrating a store must not occupy the main actor before its first draw.
+    // a store and reading the device binding must not occupy the main actor.
     // Retain one operation across view reappearances, so two stores cannot race.
     startupTask = Task { [weak self] in
       guard let self else { return }
       do {
-        let opened = try await Task.detached(priority: .userInitiated) {
-          try PersistenceFactory.makeContainer(inMemory: inMemory)
+        let (opened, initialBoundUID) = try await Task.detached(priority: .userInitiated) {
+          let opened = try trace.measure("open-store") {
+            try PersistenceFactory.makeContainer(inMemory: inMemory)
+          }
+          let initialBoundUID = try trace.measure("binding-read") {
+            try KeychainStore.readChecked(service: "cz.courierledger.ios.device", account: "boundUID")
+          }
+          return (opened, initialBoundUID)
         }.value
 
         // ModelContainer is Sendable; its mainContext and all UI/session objects
         // remain on the main actor. No managed model crosses the task boundary.
-        #if DEBUG && targetEnvironment(simulator)
-        if inMemory { KXUIVerification.seed(opened.container.mainContext) }
-        #endif
+        trace.measure("main-context/seed") {
+          #if DEBUG && targetEnvironment(simulator)
+          if inMemory { KXUIVerification.seed(opened.container.mainContext) }
+          #endif
+        }
         if let file = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
           NSDictionary(contentsOfFile: file)?["BUNDLE_ID"] as? String == Bundle.main.bundleIdentifier,
           FirebaseApp.app() == nil
         {
           FirebaseApp.configure()
         }
+        let session = trace.measure("session-init") {
+          SessionStore(initialBoundUID: initialBoundUID)
+        }
         ready = Ready(
           modelContainer: opened.container,
           recoveryMessage: opened.recoveryMessage,
-          session: SessionStore(),
+          session: session,
           developerAccess: DeveloperAccess()
         )
+        trace.mark("ready.publish")
       } catch {
         self.error = error.localizedDescription
       }
       startupTask = nil
     }
+  }
+}
+
+private struct KXStartupTrace: Sendable {
+  #if DEBUG
+  private let startedAt = ProcessInfo.processInfo.systemUptime
+  #endif
+
+  func mark(_ stage: String) {
+    #if DEBUG
+    let milliseconds = (ProcessInfo.processInfo.systemUptime - startedAt) * 1000
+    print("[KXStartup] \(stage) ms=\(String(format: "%.1f", milliseconds)) main=\(Thread.isMainThread)")
+    #endif
+  }
+
+  func measure<Value>(_ stage: String, _ operation: () throws -> Value) rethrows -> Value {
+    mark(stage + ".begin")
+    defer { mark(stage + ".end") }
+    return try operation()
   }
 }
 

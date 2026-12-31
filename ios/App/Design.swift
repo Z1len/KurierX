@@ -423,6 +423,21 @@ extension View {
 // MARK: - Keychain and Developer Mode
 
 enum KeychainStore {
+  enum ReadError: Error, LocalizedError, Equatable {
+    case status(OSStatus)
+    case invalidResult
+    case invalidUTF8
+
+    var errorDescription: String? {
+      switch self {
+      case .status(let status):
+        return "Не удалось прочитать защищённые данные устройства (код \(status)). Повтори попытку."
+      case .invalidResult, .invalidUTF8:
+        return "Не удалось прочитать защищённые данные устройства: неверный формат записи."
+      }
+    }
+  }
+
   static func save(_ value: String, service: String, account: String) {
     let data = Data(value.utf8)
     let query: [String: Any] = [
@@ -449,6 +464,27 @@ enum KeychainStore {
       let data = result as? Data
     else { return nil }
     return String(data: data, encoding: .utf8)
+  }
+
+  static func readChecked(service: String, account: String) throws -> String? {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var result: AnyObject?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    return try decodeReadResult(status: status, result: result)
+  }
+
+  static func decodeReadResult(status: OSStatus, result: AnyObject?) throws -> String? {
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess else { throw ReadError.status(status) }
+    guard let data = result as? Data else { throw ReadError.invalidResult }
+    guard let value = String(data: data, encoding: .utf8) else { throw ReadError.invalidUTF8 }
+    return value
   }
 
   static func delete(service: String, account: String) {

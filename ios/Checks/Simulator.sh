@@ -399,11 +399,21 @@ try:
         note(reason)
     else:
         last_attempted_phase = phase
-        # XCTest owns its launches and may replace the app process. The previous
-        # UI fixture PID must not be sampled or treated as the tested app's PID.
-        app_pid = None
         interaction_status = {"status": "running"}
         try:
+            # Finish the reports launch before XCTest owns the next process.
+            # Keep its PID for diagnostics until termination is confirmed.
+            if app_pid is None:
+                raise CheckFailure("Cannot hand off to XCTest without the reports application PID.")
+            if not alive(app_pid):
+                raise CheckFailure(f"Reports application PID {app_pid} exited before the XCTest handoff.")
+            note(f"Stopping reports application PID {app_pid} before native interaction verification.")
+            require(run(["xcrun", "simctl", "terminate", device_id, bundle], 9,
+                        artifact=out / "interaction-handoff.log"), "Reports application termination before XCTest")
+            if alive(app_pid):
+                raise CheckFailure(f"Reports application PID {app_pid} is still alive after termination; XCTest was not started.")
+            note(f"Reports application PID {app_pid} exited; handing launch ownership to XCTest.")
+            app_pid = None
             require(run(["env", f"KX_SIMULATOR_UDID={device_id}", "bash", "Checks/Interaction/run.sh"], 480,
                         artifact=out / "interaction-launch.log"), "Native interaction verification")
             if not (out / "interaction-tests.xcresult").is_dir():
