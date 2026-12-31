@@ -342,11 +342,14 @@ try:
     for check_phase, arguments, wait_seconds in (
         ("first-launch", [], 150),
         ("shift", ["-kxGuideSeen", "YES", "-kxSplash", "NO"], 90),
-        ("ux-scan-plan", ["-kxVerifyScreen", "scan-plan"], 45),
-        ("ux-scan-review", ["-kxVerifyScreen", "scan-review"], 45),
-        ("ux-order-editor", ["-kxVerifyScreen", "order-editor"], 45),
-        ("ux-more", ["-kxVerifyScreen", "more"], 45),
-        ("ux-reports", ["-kxVerifyScreen", "reports"], 45),
+        # Two complete screenshots plus native Vision checks need more than
+        # 45 seconds on the hosted Intel VM: a screenshot took 16s and OCR 10s.
+        # Keep both positive frames, the same PID and the global work deadline.
+        ("ux-scan-plan", ["-kxVerifyScreen", "scan-plan"], 90),
+        ("ux-scan-review", ["-kxVerifyScreen", "scan-review"], 90),
+        ("ux-order-editor", ["-kxVerifyScreen", "order-editor"], 90),
+        ("ux-more", ["-kxVerifyScreen", "more"], 90),
+        ("ux-reports", ["-kxVerifyScreen", "reports"], 90),
     ):
         phase = check_phase
         if time.monotonic() >= work_deadline:
