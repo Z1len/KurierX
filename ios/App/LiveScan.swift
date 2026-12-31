@@ -580,10 +580,25 @@ private struct KXScanDraft: Codable, Equatable {
             compatibleCustomers(card,in: existing).count > 1
     }
 
-    private mutating func clearResolvedHistory(existing: [Customer], window: DateInterval?, earlier: [Customer]) {
+    mutating func revalidateHistory(existing: [Customer], window: DateInterval?, earlier: [Customer] = []) {
+        // A query may still be loading when a persisted draft is restored.
+        // An empty route is not sufficient evidence to discard old readings.
+        guard !existing.isEmpty else { return }
         let accepted = cards
         heldCards?.removeAll { held in
-            guard !held.manual, !held.edited, held.historyProblem(in: window) == nil,
+            guard !held.manual, !held.edited else { return false }
+            if held.updateID == nil {
+                let related = existing.contains { item in
+                    if KXScanCard.addressMatches(item.address,held.address) { return true }
+                    let old = KXScanCard(name: item.displayName, address: item.address)
+                    return held.couldBeRepeat(old)
+                }
+                // 4.1.1 held every unrelated history row. Apply today's same
+                // ignore rule to that automatic evidence when restoring it.
+                // Known-address conflicts and explicit/manual links stay put.
+                if !related { return true }
+            }
+            guard held.historyProblem(in: window) == nil,
                   Self.earlierHistoryProblem(held, earlier: earlier, window: window) == nil else { return false }
             if Self.provisionalHistory(held, existing: existing) { return true }
             let candidates = Self.compatibleCustomers(held,in: existing)
@@ -787,7 +802,7 @@ private struct KXScanDraft: Codable, Equatable {
         } else { cards.append(card) }
         recordRead(card.id)
         heldCards?.removeAll { $0.id == input.id }
-        if reconciling { clearResolvedHistory(existing: existing, window: historyWindow, earlier: earlier) }
+        if reconciling { revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
         return nil
     }
 
@@ -806,7 +821,7 @@ private struct KXScanDraft: Codable, Equatable {
         let incomplete = Set(cards.filter { $0.tip == nil }.map(\.id))
         defer {
             for card in cards where !previousIDs.contains(card.id) || (incomplete.contains(card.id) && card.tip != nil) { recordRead(card.id) }
-            if reconciling { clearResolvedHistory(existing: existing, window: historyWindow, earlier: earlier) }
+            if reconciling { revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
         }
         var matched = Set<UUID>()
         for original in batch.cards {
@@ -1678,6 +1693,7 @@ struct LiveScanView: View {
         }
         if let data, let old = try? JSONDecoder().decode(KXScanDraft.self, from: data) {
             draft = old
+            if reconciling { draft.revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
             if let migratedURL, let value {
                 do {
                     try data.write(to: value, options: [.atomic, .completeFileProtection])
@@ -1777,6 +1793,7 @@ struct LiveScanView: View {
             message = "Смена или трасса изменилась. Откройте сканер заново."
             return
         }
+        if reconciling { draft.revalidateHistory(existing: existing, window: historyWindow, earlier: earlier) }
         guard draft.held.isEmpty else { message = "Откройте раздел «Проверить» и уточните оставшиеся карточки."; return }
         if target?.confirmed == true { message = "Трасса уже закрыта. Откройте её из истории."; return }
         if reconciling && (target == nil || target?.startedAt == nil) { message = "Откройте сверку из начатой трассы."; return }

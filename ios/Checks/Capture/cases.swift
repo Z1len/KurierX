@@ -249,6 +249,38 @@ private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: 
                               reconciling: true, historyWindow: window)
         check(persistedCrop.cards.count == 2 && persistedCrop.held.isEmpty, "old cached anonymous evidence can also be resolved")
 
+        // 4.1.1 cached unrelated history in held. Reopening an already checked
+        // draft must revalidate that automatic evidence without another scan.
+        var oldUnrelated = order(99, name: "Tomáš Král"); oldUnrelated.completedDay = "2026-12-29"
+        var acceptedHistory = historyCard; acceptedHistory.updateID = saved.id
+        var legacyHistory = KXScanDraft()
+        legacyHistory.cards = [acceptedHistory]
+        legacyHistory.hold(oldUnrelated, reason: "Нет однозначного совпадения в этой трассе. Выберите заказ вручную.")
+        let persistedHistory = try JSONEncoder().encode(legacyHistory)
+        var migratedHistory = try JSONDecoder().decode(KXScanDraft.self, from: persistedHistory)
+        migratedHistory.revalidateHistory(existing: [saved], window: window)
+        check(migratedHistory.held.isEmpty && migratedHistory.cards == [acceptedHistory] && migratedHistory.newCount == 0,
+              "restored unrelated automatic history cannot block an already accepted reconciliation")
+        var waitingForQuery = try JSONDecoder().decode(KXScanDraft.self, from: persistedHistory)
+        waitingForQuery.revalidateHistory(existing: [], window: window)
+        check(waitingForQuery.held.count == 1, "an initially empty customer query does not erase persisted evidence")
+        waitingForQuery.receive(observed([historyCard]), existing: [saved], counters: false, orders: true,
+                                reconciling: true, historyWindow: window)
+        check(waitingForQuery.held.isEmpty && waitingForQuery.cards.count == 1,
+              "the next actual history reading revalidates the old unrelated evidence too")
+
+        var manualUnrelated = order(91); manualUnrelated.manual = true
+        var editedUnrelated = order(92); editedUnrelated.edited = true
+        var knownBagConflict = historyCard; knownBagConflict.bags = 99
+        var linkedUnrelated = order(93); linkedUnrelated.updateID = saved.id
+        var knownDateConflict = historyCard; knownDateConflict.completedDay = "2026-12-29"
+        var nearAddress = historyCard; nearAddress.address = "Evropksá 15, Praha 160 00"
+        let protectedEvidence = [manualUnrelated,editedUnrelated,knownBagConflict,linkedUnrelated,knownDateConflict,nearAddress]
+        var guardedMigration = KXScanDraft(); guardedMigration.heldCards = protectedEvidence
+        guardedMigration.revalidateHistory(existing: [saved], window: window)
+        check(guardedMigration.held == protectedEvidence,
+              "migration retains manual edits, explicit links, known-address conflicts and close OCR repeats")
+
         // Raw camera order survives delayed acceptance and loss of the visible anchor.
         let upper = order(51, name: "Adam Novák"), lower = order(52, name: "Eva Malá")
         var badUpper = upper; badUpper.bags = 8
