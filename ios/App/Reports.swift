@@ -87,21 +87,7 @@ struct StatisticsView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 16) {
-        KXHeader(
-          title: "Отчёты"
-        )
-        .padding(.top, 10)
-
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 8) {
-            ForEach(Period.allCases) { item in
-              KXChip(title: item.rawValue, selected: period == item) {
-                if item == .custom { showDateRange = true }
-                else { period = item }
-              }
-            }
-          }
-        }
+        periodHeader.padding(.top, 8)
 
         if period == .custom {
           Button {
@@ -111,9 +97,8 @@ struct StatisticsView: View {
               "\(KXFormat.shortDate(customStart)) — \(KXFormat.shortDate(customEnd))",
               systemImage: "calendar.badge.clock"
             )
-            .foregroundStyle(Color.kxGreen)
-            .frame(maxWidth: .infinity, alignment: .leading)
           }
+          .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
         }
 
         ReportHeader(payout: total, routes: filteredRoutes, customers: customers, period: period, customStart: customStart, customEnd: customEnd)
@@ -192,6 +177,59 @@ struct StatisticsView: View {
     .sheet(isPresented: $showDateRange) {
       CustomPeriodSheet(start: $customStart, end: $customEnd) { period = .custom }
         .presentationDetents([.large])
+    }
+  }
+
+  private var periodTitle: String {
+    switch period {
+    case .day: return "Сегодня"
+    case .week: return "Эта неделя"
+    case .month: return KXFormat.monthTitle(.now)
+    case .custom: return "Свой период"
+    case .all: return "Всё время"
+    }
+  }
+
+  // ReportsDashboard.ReportHeader: a calendar control above four underlined tabs.
+  // The range calendar remains transactional: cancel/back never changes the report.
+  private var periodHeader: some View {
+    VStack(spacing: 9) {
+      HStack(spacing: 12) {
+        Text("Отчёты").font(.system(size: 30, weight: .bold)).layoutPriority(1)
+        Spacer(minLength: 0)
+        Menu {
+          Button("Сегодня") { period = .day }
+          Button("Эта неделя") { period = .week }
+          Button("Текущий месяц") { period = .month }
+          Button("Выбрать период") { showDateRange = true }
+          Button("Всё время") { period = .all }
+        } label: {
+          HStack(spacing: 7) {
+            Image(systemName: "calendar").foregroundStyle(Color.kxGreen)
+            Text(periodTitle)
+            Image(systemName: "chevron.down").font(.caption2.weight(.bold)).foregroundStyle(Color.kxMuted)
+          }
+        }
+        .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
+        .accessibilityLabel("Период отчёта: " + periodTitle)
+      }
+      HStack(spacing: 0) {
+        ForEach([Period.day, .week, .month, .all]) { item in
+          Button { period = item } label: {
+            VStack(spacing: 0) {
+              Text(item == .all ? "Всё время" : item.rawValue)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(period == item ? Color.kxGreen : Color.kxMuted)
+                .frame(maxWidth: .infinity, minHeight: 46)
+              Capsule().fill(period == item ? Color.kxGreen : .clear).frame(height: 3).padding(.horizontal, 7)
+            }
+            .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain)
+          .accessibilityAddTraits(period == item ? .isSelected : [])
+        }
+      }
+      .overlay(alignment: .bottom) { Rectangle().fill(Color.kxOutline).frame(height: 1) }
     }
   }
 

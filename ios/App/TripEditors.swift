@@ -121,18 +121,13 @@ struct TripOrderEditor: View {
           KXInput(title: "Карго", text: $cargo)
           HStack {
             KXInput(title: "Чаевые, Kč", text: $tips, keyboard: .decimalPad)
-            Button("Без чаевых") { tips = "0"; cancelled = false }.buttonStyle(.bordered)
+            KXSecondaryButton(title: "Без чаевых", icon: "0.circle", compact: true) {
+              tips = "0"; cancelled = false
+            }
           }
           KXInput(title: "Заметка заказа", text: $note)
           if active { Toggle("Заказ отменён", isOn: $cancelled) }
           if !warning.isEmpty { Text(warning).foregroundStyle(.orange).font(.footnote) }
-          KXPrimaryButton(title: checkingHistory ? "Сохранить сверку" : "Сохранить") { save() }
-          if customer != nil {
-            KXSecondaryButton(title: "Удалить заказ", icon: "trash", destructive: true) {
-              KXKeyboard.dismiss()
-              remove = true
-            }
-          }
         }.padding(16)
       }
       .navigationTitle(checkingHistory ? "Сверка доставки" : "Детали заказа")
@@ -140,6 +135,20 @@ struct TripOrderEditor: View {
       .kxBackButton()
       .kxKeyboardDismissal()
       .background(Color.kxBackground)
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 10) {
+          KXPrimaryButton(title: checkingHistory ? "Сохранить сверку" : "Сохранить", icon: "checkmark") { save() }
+          if customer != nil {
+            KXSecondaryButton(title: "Удалить заказ", icon: "trash", destructive: true) {
+              KXKeyboard.dismiss()
+              remove = true
+            }
+          }
+        }
+        .padding(16)
+        .background(Color.kxBackground)
+        .overlay(alignment: .top) { Divider() }
+      }
       .onAppear { install() }
       .alert("Удалить ошибочный заказ из трассы?", isPresented: $remove) {
         Button("Удалить", role: .destructive) { deleteOrder() }
@@ -152,7 +161,8 @@ struct TripOrderEditor: View {
     if address == checked && !checked.isEmpty {
       Label("Адрес подтверждён RÚIAN", systemImage: "checkmark.circle.fill").font(.footnote).foregroundStyle(Color.kxGreen)
     } else {
-      Button("Уточнить через RÚIAN") {
+      KXSecondaryButton(title: "Уточнить через RÚIAN", icon: "mappin.and.ellipse",
+                        disabled: loading || address.count < 3, compact: true) {
         loading = true
         let query = address
         Task { @MainActor in
@@ -164,12 +174,12 @@ struct TripOrderEditor: View {
             warning = hits.isEmpty ? "Проверь улицу, дом и город." : ""
           } catch { warning = "Сервис RÚIAN временно недоступен." }
         }
-      }.disabled(loading || address.count < 3)
+      }
       if loading { ProgressView() }
       ForEach(suggestions) { suggestion in
         Button(suggestion.text) {
           address = suggestion.text; checked = address; suggestions = []
-        }.font(.subheadline)
+        }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
       }
     }
   }

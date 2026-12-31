@@ -225,7 +225,7 @@ struct LiveTripView: View {
     switch panel {
     case .overview: return String(format: "Трасса %02d", route.sequence)
     case .list: return "Адреса трассы"
-    case .review: return "Сверка доставок"
+    case .review: return "История заказов"
     }
   }
   private var monitor: Bool {
@@ -257,18 +257,17 @@ struct LiveTripView: View {
       .toolbar(.visible, for: .navigationBar)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
-          Button {
+          KXIconButton(title: "Назад", icon: "arrow.left") {
             if panel != .overview { panel = .overview }
             else if let onBack { onBack() }
             else { dismiss() }
-          } label: { Label("Назад", systemImage: "chevron.left") }
+          }
         }
         ToolbarItem(placement: .topBarTrailing) {
-          Button {
+          KXIconButton(title: panel == .overview ? "Адреса трассы" : "Обзор",
+                       icon: panel == .overview ? "list.bullet" : "map") {
             if panel == .overview { list(.all) } else { panel = .overview }
-          } label: {
-            Image(systemName: panel == .overview ? "list.bullet" : "map")
-          }.accessibilityLabel(panel == .overview ? "Адреса трассы" : "Обзор")
+          }
         }
       }
       .task(id: mapID) { await geocode() }
@@ -314,13 +313,17 @@ struct LiveTripView: View {
         }
       }
       .navigationDestination(isPresented: $fuel) {
-        FuelFinderView(stops: remaining, depot: route.warehouse.tripAddress, knownPoints: knownPoints)
+        FuelFinderView(stops: remaining, depot: route.warehouse.tripAddress, knownPoints: knownPoints,
+                       stopNumbers: rows.enumerated().dropFirst(started ? current : 0)
+                         .filter { !$0.element.cancelled }.map { $0.offset + 1 })
       }
       .fullScreenCover(isPresented: $expanded) {
         NavigationStack {
           mapView.navigationTitle("Карта трассы").navigationBarTitleDisplayMode(.inline)
             .kxBackButton()
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { expanded = false } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+              KXIconButton(title: "Закрыть карту", icon: "checkmark") { expanded = false }
+            } }
         }
       }
   }
@@ -340,7 +343,11 @@ struct LiveTripView: View {
             } else { Text(route.warehouse.rawValue) }
           }.font(.subheadline)
           if !issue.isEmpty {
-            Button { issue = "" } label: { Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.footnote) }
+            HStack(alignment: .top) {
+              Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange).font(.footnote)
+              Spacer(minLength: 4)
+              KXIconButton(title: "Скрыть сообщение", icon: "xmark") { issue = "" }
+            }
           }
           if panel == .overview { overview }
           else {
@@ -351,9 +358,12 @@ struct LiveTripView: View {
       }.padding(.horizontal, 16).padding(.vertical, 10)
     }
     .id(panel)
-    .background(Color.kxBackground)
+    .kxPageBackground()
     .safeAreaInset(edge: .bottom) {
-      if !route.confirmed && !committed && route.deletedAt == nil { actions.padding(14).background(.ultraThinMaterial) }
+      if !route.confirmed && !committed && route.deletedAt == nil {
+        actions.padding(14).background(Color.kxBackground)
+          .overlay(alignment: .top) { Rectangle().fill(Color.kxOutline).frame(height: 1) }
+      }
     }
   }
 
@@ -362,35 +372,41 @@ struct LiveTripView: View {
       mapView.aspectRatio(1.48, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 18))
         .overlay(alignment: .topTrailing) {
-          Button { expanded = true } label: {
-            Image(systemName: "arrow.up.left.and.arrow.down.right").padding(12).background(.ultraThinMaterial, in: Circle())
-          }.padding(9).accessibilityLabel("На весь экран")
+          KXIconButton(title: "Карта на весь экран", icon: "arrow.up.left.and.arrow.down.right") {
+            expanded = true
+          }.padding(9)
         }
       HStack {
         if finding { ProgressView().controlSize(.small) }
         Text(mapCaption).font(.caption).foregroundStyle(.secondary)
         Spacer()
-        Button("Обновить") { refresh += 1 }.font(.caption)
+        KXIconButton(title: "Обновить карту", icon: "arrow.clockwise") { refresh += 1 }
       }
     } else {
-      Button("Включить карту и расчёт дорог") { maps = true }
+      KXSecondaryButton(title: "Включить карту", icon: "map") { maps = true }
     }
     if started, let stop {
-      customerLine(stop, index: current)
+      KXCard { customerLine(stop, index: current) }
       if monitor && autoNext && manual == route.id.uuidString {
-        Button("Вернуть автопереход к следующему адресу") { manual = ""; motion = TripMotion() }.font(.caption)
+        KXSecondaryButton(title: "Включить автопереход", icon: "location.circle", compact: true) {
+          manual = ""; motion = TripMotion()
+        }
       }
       HStack {
-        Button { choose(current - 1) } label: { Image(systemName: "arrow.left").frame(width: 44, height: 44) }.disabled(current == 0)
+        KXIconButton(title: "Предыдущий адрес", icon: "arrow.left", disabled: current == 0) { choose(current - 1) }
         Spacer()
         Text("Точка \(current + 1) из \(rows.count)").font(.subheadline)
         Spacer()
-        Button("Далее →") { choose(current + 1) }.buttonStyle(.bordered).disabled(current + 1 >= rows.count)
+        Button { choose(current + 1) } label: { Label("Далее", systemImage: "arrow.right") }
+          .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
+          .disabled(current + 1 >= rows.count)
       }
     } else {
       HStack(spacing: 5) {
         metric("\(rows.count) / \(route.factualOrders)", "Заказов")
+        Rectangle().fill(Color.kxOutline).frame(width: 1, height: 36)
         metric(bags, "Пакетов")
+        Rectangle().fill(Color.kxOutline).frame(width: 1, height: 36)
         metric(distance, route.distanceKm == nil ? "По дорогам" : "План")
       }
     }
@@ -409,19 +425,17 @@ struct LiveTripView: View {
       if route.returnedAt == nil {
         KXSecondaryButton(title: "Я уже на складе", icon: "building.2") { returned(openReview: false) }
       } else { Text("Приезд отмечен. Можно сверить позже.").font(.footnote).foregroundStyle(.secondary) }
-      HStack {
-        Button("Сверить сейчас") { returned() }
-        Spacer()
-        Button("Отмена трассы", role: .destructive) { discard = true }.font(.footnote)
+      HStack(spacing: 10) {
+        KXSecondaryButton(title: "Сверить сейчас", icon: "checkmark.rectangle", compact: true) { returned() }
+        KXSecondaryButton(title: "Отмена трассы", icon: "trash", destructive: true, compact: true) { discard = true }
       }
     } else {
-      Button("Изменить план и склад") { plan = true }
-      HStack {
-        Button("Сканировать") { scan = true }
-        Spacer()
-        Button("+ Вручную") { newOrder = true }
+      KXSecondaryButton(title: "Изменить план и склад", icon: "slider.horizontal.3", compact: true) { plan = true }
+      HStack(spacing: 10) {
+        KXSecondaryButton(title: "Сканировать", icon: "viewfinder", compact: true) { scan = true }
+        KXSecondaryButton(title: "Вручную", icon: "plus", disabled: rows.count >= route.factualOrders, compact: true) { newOrder = true }
       }
-      Button("Удалить черновик", role: .destructive) { discard = true }.font(.footnote)
+      KXSecondaryButton(title: "Удалить черновик", icon: "trash", destructive: true, compact: true) { discard = true }
     }
     if maps { Text("Карты Apple обрабатывают адреса, OSRM получает координаты остановок.").font(.caption2).foregroundStyle(.secondary) }
   }
@@ -452,12 +466,12 @@ struct LiveTripView: View {
   private var actions: some View {
     HStack(spacing: 9) {
       if panel == .review {
-        KXSecondaryButton(title: "К трассе") { panel = .overview }
-        KXPrimaryButton(title: "Закрыть трассу", disabled: !pending.isEmpty || paid.isEmpty || rows.count != route.factualOrders) { finish = true }
+        KXSecondaryButton(title: "К трассе", icon: "arrow.left") { panel = .overview }
+        KXPrimaryButton(title: "Закрыть трассу", icon: "checkmark", disabled: !pending.isEmpty || paid.isEmpty || rows.count != route.factualOrders) { finish = true }
       } else if panel == .list {
         KXSecondaryButton(title: "Обзор", icon: "map") { panel = .overview }
-        if started { KXPrimaryButton(title: "Сверить") { returned() } }
-        else { KXPrimaryButton(title: "Вручную", icon: "plus") { newOrder = true } }
+        if started { KXPrimaryButton(title: "Сверить", icon: "checkmark.rectangle") { returned() } }
+        else { KXPrimaryButton(title: "Вручную", icon: "plus", disabled: rows.count >= route.factualOrders) { newOrder = true } }
       } else if started {
         KXSecondaryButton(title: "К складу", icon: "building.2") {
           TripNavigator.open(route.warehouse.tripAddress, point: depot) { issue = $0 }
@@ -468,18 +482,25 @@ struct LiveTripView: View {
         }
       } else {
         KXSecondaryButton(title: "Адреса", icon: "list.bullet") { list(.all) }
-        KXPrimaryButton(title: "Начать трассу", disabled: rows.isEmpty) { depart() }
+        KXPrimaryButton(title: "Начать трассу", icon: "play.fill", disabled: rows.isEmpty || rows.count != route.factualOrders) { depart() }
       }
-    }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)
+    }.font(.subheadline)
   }
 
   @ViewBuilder private var orderList: some View {
-    Picker("Заказы", selection: $filter) {
-      Text("Все \(rows.count)").tag(TripFilter.all)
-      if panel == .review { Text("Сверить \(pending.count)").tag(TripFilter.pending) }
-      else { Text("Сложные \(hard.count)").tag(TripFilter.hard) }
-      Text("Совпадения").tag(TripFilter.repeated)
-    }.pickerStyle(.segmented)
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 8) {
+        KXChip(title: "Все \(rows.count)", selected: filter == .all) { filter = .all }
+        if panel == .review {
+          KXChip(title: "Проверить \(pending.count)", selected: filter == .pending) { filter = .pending }
+        } else {
+          KXChip(title: "Сложные \(hard.count)", selected: filter == .hard) { filter = .hard }
+        }
+        if !duplicates.isEmpty || filter == .repeated {
+          KXChip(title: "Один адрес", selected: filter == .repeated) { filter = .repeated }
+        }
+      }
+    }
     let candidates = filteredRows
     if candidates.isEmpty { Text("Нет заказов по этому фильтру.").font(.footnote).foregroundStyle(.secondary) }
     ForEach(candidates) { row in
@@ -487,13 +508,15 @@ struct LiveTripView: View {
       HStack {
         customerLine(row, index: index)
         if !started && filter == .all && rows.count > 1 {
-          VStack {
-            Button { move(index, -1) } label: { Image(systemName: "chevron.up").frame(width: 40, height: 38) }.disabled(index == 0)
-            Button { move(index, 1) } label: { Image(systemName: "chevron.down").frame(width: 40, height: 38) }.disabled(index == rows.count - 1)
+          VStack(spacing: 6) {
+            KXIconButton(title: "Заказ \(index + 1) выше", icon: "chevron.up", disabled: index == 0) { move(index, -1) }
+            KXIconButton(title: "Заказ \(index + 1) ниже", icon: "chevron.down", disabled: index == rows.count - 1) { move(index, 1) }
           }
         }
       }
-      Divider()
+      .padding(14)
+      .background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 16))
+      .overlay { RoundedRectangle(cornerRadius: 16).stroke(Color.kxOutline, lineWidth: 1) }
     }
   }
   private var filteredRows: [Customer] {
@@ -512,6 +535,12 @@ struct LiveTripView: View {
           .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 10))
         VStack(alignment: .leading, spacing: 5) {
           TripOrderSummary(row: row)
+          if panel == .review {
+            Label(row.cancelled ? "Отменён" : row.historyCheckedAt == nil ? "Ожидает сверки" : "Сверен",
+                  systemImage: row.cancelled ? "xmark.circle" : row.historyCheckedAt == nil ? "clock" : "checkmark.circle.fill")
+              .font(.caption.weight(.semibold))
+              .foregroundStyle(row.cancelled ? Color.orange : row.historyCheckedAt == nil ? Color.kxMuted : Color.mint)
+          }
           if !tags.isEmpty { Text(KXFlag.caption(tags)).font(.caption).foregroundStyle(warning ? Color.orange : Color.secondary) }
           if let note = mark(row)?.note, !note.isEmpty { Text(note).lineLimit(2).font(.caption) }
           if repeated.contains(row.tripAddressKey) { Text("Повтор адреса · проверь пакеты и чаевые").font(.caption).foregroundStyle(.cyan) }
@@ -527,30 +556,49 @@ struct LiveTripView: View {
     let bill = EarningsCalculator.preview(date: route.date, type: route.type, orders: paid.count, tips: tips)
     return VStack(alignment: .leading, spacing: 12) {
       KXCard {
-        VStack(alignment: .leading, spacing: 7) {
-          Text("ИТОГ ТРАССЫ  ·  \(route.type.rings) К").font(.caption.bold()).foregroundStyle(Color.kxGreen)
-          Text(KXFormat.money(bill.gross)).font(.largeTitle.bold())
-          LabeledContent("Заказы \(paid.count) / \(route.factualOrders)", value: KXFormat.money(bill.base))
-          LabeledContent("Пакеты", value: bags)
-          LabeledContent("Километраж", value: distance)
-          if bill.regionBonus > 0 { LabeledContent("Region", value: KXFormat.money(bill.regionBonus)) }
-          LabeledContent("Чаевые", value: KXFormat.money(bill.tips))
-          if paid.count < rows.count { Text("Отменено · \(rows.count - paid.count)").foregroundStyle(.orange) }
+        VStack(alignment: .leading, spacing: 10) {
+          HStack(alignment: .firstTextBaseline) {
+            Text("\(rows.count - pending.count) / \(route.factualOrders)")
+              .font(.system(size: 32, weight: .bold)).monospacedDigit()
+            Spacer()
+            Text("Чаевые  " + KXFormat.money(tips)).font(.subheadline).foregroundStyle(Color.kxMuted)
+          }
+          ProgressView(value: Double(rows.count - pending.count), total: Double(max(1, route.factualOrders)))
+            .tint(.kxGreen)
+          Text("Сверено \(rows.count - pending.count) из \(route.factualOrders) · План \(distance)")
+            .font(.subheadline).foregroundStyle(Color.kxMuted)
         }
       }
       KXPrimaryButton(title: "Сканировать историю", icon: "viewfinder") {
         KXKeyboard.dismiss()
         scan = true
       }
-      Text("Сверено \(rows.count - pending.count) из \(route.factualOrders)")
-        .font(.subheadline.weight(.semibold)).foregroundStyle(Color.kxGreen)
+      if !pending.isEmpty {
+        KXSecondaryButton(title: "Показать пропуски · \(pending.count)", icon: "line.3.horizontal.decrease", compact: true) {
+          filter = .pending
+        }
+      }
+      Text("Открой заказ, чтобы проверить чаевые, карго или отмену.")
+        .font(.footnote).foregroundStyle(Color.kxMuted)
+      if pending.isEmpty {
+        KXCard {
+          VStack(alignment: .leading, spacing: 7) {
+            Text("ИТОГ ТРАССЫ  ·  \(route.type.rings) К").font(.caption.bold()).foregroundStyle(Color.kxGreen)
+            Text(KXFormat.money(bill.gross)).font(.largeTitle.bold())
+            LabeledContent("Заказы \(paid.count) / \(route.factualOrders)", value: KXFormat.money(bill.base))
+            LabeledContent("Пакеты", value: bags)
+            LabeledContent("Километраж", value: distance)
+            if bill.regionBonus > 0 { LabeledContent("Region", value: KXFormat.money(bill.regionBonus)) }
+            LabeledContent("Чаевые", value: KXFormat.money(bill.tips))
+            if paid.count < rows.count { Text("Отменено · \(rows.count - paid.count)").foregroundStyle(.orange) }
+          }
+        }
+      }
       if rows.count != route.factualOrders {
         Text("В списке \(rows.count) заказов при норме \(route.factualOrders). Проверь ошибочные строки и план.")
           .font(.footnote).foregroundStyle(.orange)
       }
-      Button("Изменить норму и километры") { plan = true }
-      Text("Открой заказ для сверки чаевых, карго или отмены. Если чаевых нет, укажи 0.").font(.footnote).foregroundStyle(.secondary)
-      if !pending.isEmpty { Button("Показать пропуски · \(pending.count)") { filter = .pending } }
+      KXSecondaryButton(title: "Изменить план", icon: "slider.horizontal.3", compact: true) { plan = true }
       if paid.isEmpty { Text("Все заказы отменены. Вернись к трассе и удали черновик.").foregroundStyle(.orange) }
     }
   }
@@ -804,6 +852,7 @@ struct ClosedTripsView: View {
     .background(Color.kxBackground)
     .navigationTitle("Закрытые трассы")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .searchable(text: $term, prompt: "Дата, клиент, адрес или карго")
     .sheet(item: $selected) { row in RouteDetailSheet(route: row) }
     .sheet(item: $mileage) { row in TripPlanEditor(route: row, count: row.factualOrders) }
@@ -835,6 +884,7 @@ struct ClosedTripsView: View {
         Button { mileage = row } label: {
           Label(row.distanceKm.map { KXFormat.number($0) + " км" } ?? "Добавить км", systemImage: "pencil")
         }
+        .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
       }
     }
   }

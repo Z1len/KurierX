@@ -19,6 +19,11 @@ extension Color {
   static let kxSurface3 = Color(red: 0.176471, green: 0.196078, blue: 0.235294)
   static let kxPurple = Color(red: 0.400000, green: 0.196078, blue: 0.117647)
   static let kxDanger = Color(red: 1.000000, green: 0.470588, blue: 0.509804)
+  // Shared with Android AppDarkColors (CourierApp.kt).
+  static let kxOnAccent = Color(red: 0.062745, green: 0.050980, blue: 0.047059)
+  static let kxText = Color(red: 0.964706, green: 0.968627, blue: 0.980392)
+  static let kxMuted = Color(red: 0.658824, green: 0.690196, blue: 0.741176)
+  static let kxOutline = Color(red: 0.180392, green: 0.200000, blue: 0.235294)
 }
 
 struct KXCard<Content: View>: View {
@@ -85,10 +90,10 @@ struct KXSectionRow: View {
         Circle()
           .fill(accent.opacity(0.12))
         Image(systemName: icon)
-          .font(.system(size: 23, weight: .semibold))
+          .font(.system(size: 26, weight: .semibold))
           .foregroundStyle(accent)
       }
-      .frame(width: 42, height: 42)
+      .frame(width: 48, height: 48)
 
       VStack(alignment: .leading, spacing: 3) {
         Text(title)
@@ -107,9 +112,9 @@ struct KXSectionRow: View {
         .foregroundStyle(.secondary)
     }
     .padding(.horizontal, 14)
-    .padding(.vertical, 11)
+    .padding(.vertical, 12)
     .background(
-      Color.kxSurface2,
+      Color.kxSurface2.opacity(0.72),
       in: RoundedRectangle(cornerRadius: 18, style: .continuous)
     )
     .overlay {
@@ -164,6 +169,91 @@ struct KXSecureInput: View {
   }
 }
 
+/// Explicit action styling, based on Android RouteBoard.Action: a 16 pt corner,
+/// a filled primary action, and a quiet surfaced/outlined secondary action.
+/// Navigation rows use their own card treatment instead of inheriting this.
+struct KXActionButtonStyle: ButtonStyle {
+  enum Tone: Equatable { case primary, secondary, destructive }
+  @Environment(\.isEnabled) private var isEnabled
+  let tone: Tone
+  let compact: Bool
+  let fullWidth: Bool
+
+  init(tone: Tone = .primary, compact: Bool = false, fullWidth: Bool = true) {
+    self.tone = tone; self.compact = compact; self.fullWidth = fullWidth
+  }
+
+  private var foreground: Color {
+    guard isEnabled else { return .kxMuted.opacity(0.55) }
+    switch tone {
+    case .primary: return .kxOnAccent
+    case .secondary: return .kxText
+    case .destructive: return .kxDanger
+    }
+  }
+  private var fill: Color {
+    guard isEnabled else { return .kxSurface2.opacity(0.65) }
+    switch tone {
+    case .primary: return .kxGreen
+    case .secondary: return .kxSurface2
+    case .destructive: return .kxDanger.opacity(0.10)
+    }
+  }
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.system(size: compact ? 14 : 16, weight: .semibold))
+      .multilineTextAlignment(.center)
+      .padding(.horizontal, compact ? 12 : 14)
+      .padding(.vertical, 10)
+      .frame(maxWidth: fullWidth ? .infinity : nil)
+      .frame(minHeight: compact ? 44 : (tone == .primary ? 54 : 50))
+      .foregroundStyle(foreground)
+      .background(fill, in: RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous)
+          .stroke(tone == .destructive ? Color.kxDanger.opacity(isEnabled ? 0.4 : 0.12) :
+                    (tone == .secondary ? Color.kxOutline : .clear), lineWidth: 1)
+      }
+      .contentShape(RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous))
+      .opacity(configuration.isPressed && isEnabled ? 0.72 : 1)
+      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+  }
+}
+
+struct KXIconButtonStyle: ButtonStyle {
+  @Environment(\.isEnabled) private var isEnabled
+  var destructive = false
+
+  init(destructive: Bool = false) { self.destructive = destructive }
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.system(size: 18, weight: .semibold))
+      .frame(width: 44, height: 44)
+      .foregroundStyle(isEnabled ? (destructive ? Color.kxDanger : Color.kxText) : Color.kxMuted.opacity(0.4))
+      .background(Color.kxSurface, in: Circle())
+      .overlay { Circle().stroke(Color.kxOutline, lineWidth: 1) }
+      .contentShape(Circle())
+      .opacity(configuration.isPressed && isEnabled ? 0.65 : 1)
+  }
+}
+
+struct KXIconButton: View {
+  let title: String
+  let icon: String
+  var destructive = false
+  var disabled = false
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) { Image(systemName: icon) }
+      .buttonStyle(KXIconButtonStyle(destructive: destructive))
+      .disabled(disabled)
+      .accessibilityLabel(title)
+  }
+}
+
 struct KXPrimaryButton: View {
   let title: String
   var icon: String? = nil
@@ -174,17 +264,10 @@ struct KXPrimaryButton: View {
     Button(action: action) {
       HStack(spacing: 8) {
         if let icon { Image(systemName: icon) }
-        Text(title).fontWeight(.semibold)
+        Text(title)
       }
-      .frame(maxWidth: .infinity)
-      .frame(height: 54)
     }
-    .buttonStyle(.plain)
-    .foregroundStyle(disabled ? Color.white.opacity(0.45) : Color.kxBackground)
-    .background(
-      disabled ? Color.white.opacity(0.14) : Color.kxGreen,
-      in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-    )
+    .buttonStyle(KXActionButtonStyle(tone: .primary))
     .disabled(disabled)
   }
 }
@@ -193,30 +276,19 @@ struct KXSecondaryButton: View {
   let title: String
   var icon: String? = nil
   var destructive = false
+  var disabled = false
+  var compact = false
   let action: () -> Void
 
   var body: some View {
-    Button(action: action) {
+    Button(role: destructive ? .destructive : nil, action: action) {
       HStack(spacing: 8) {
         if let icon { Image(systemName: icon) }
-        Text(title).fontWeight(.semibold)
+        Text(title)
       }
-      .frame(maxWidth: .infinity)
-      .frame(height: 50)
     }
-    .buttonStyle(.plain)
-    .foregroundStyle(destructive ? Color.red : Color.white)
-    .background(
-      destructive ? Color.red.opacity(0.12) : Color.kxSurface2,
-      in: RoundedRectangle(cornerRadius: 15, style: .continuous)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: 15, style: .continuous)
-        .stroke(
-          destructive ? Color.red.opacity(0.4) : Color.white.opacity(0.12),
-          lineWidth: 1
-        )
-    }
+    .buttonStyle(KXActionButtonStyle(tone: destructive ? .destructive : .secondary, compact: compact))
+    .disabled(disabled)
   }
 }
 
@@ -229,19 +301,32 @@ struct KXChip: View {
     Button(action: action) {
       Text(title)
         .font(.system(size: 15, weight: .semibold))
-        .padding(.horizontal, 16)
-        .frame(height: 42)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 44)
     }
-    .buttonStyle(.plain)
-    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.76))
-    .background(
-      selected ? Color.kxPurple : Color.kxSurface2,
-      in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-    )
-    .overlay {
-      RoundedRectangle(cornerRadius: 12, style: .continuous)
-        .stroke(Color.white.opacity(0.06), lineWidth: 1)
-    }
+    .buttonStyle(KXChipButtonStyle(selected: selected))
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+private struct KXChipButtonStyle: ButtonStyle {
+  let selected: Bool
+  @Environment(\.isEnabled) private var isEnabled
+
+  init(selected: Bool) { self.selected = selected }
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .foregroundStyle(selected ? Color.kxGreen : Color.kxMuted)
+      .background(selected ? Color.kxGreenDim : Color.kxSurface,
+                  in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .overlay {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+          .stroke(selected ? Color.kxGreen.opacity(0.6) : Color.kxOutline, lineWidth: 1)
+      }
+      .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.65 : 1)
   }
 }
 
@@ -262,9 +347,8 @@ struct KeyboardDoneToolbar: ToolbarContent {
   var body: some ToolbarContent {
     ToolbarItemGroup(placement: .keyboard) {
       Spacer()
-      Button("Готово") {
-        KXKeyboard.dismiss()
-      }
+      Button("Готово") { KXKeyboard.dismiss() }
+        .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
     }
   }
 }
@@ -287,13 +371,10 @@ private struct KXBackNavigation: ViewModifier {
       .toolbar(.visible, for: .navigationBar)
       .toolbar {
         ToolbarItem(placement: .topBarLeading) {
-          Button {
+          KXIconButton(title: "Назад", icon: "arrow.left") {
             KXKeyboard.dismiss()
             if let action { action() } else { dismiss() }
-          } label: {
-            Label("Назад", systemImage: "chevron.left")
           }
-          .accessibilityLabel("Назад")
         }
       }
   }

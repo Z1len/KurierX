@@ -10,11 +10,13 @@ struct CapacityView: View {
             else {
                 VStack(spacing:16) {
                     KXHeader(title:"Планирование",subtitle:session.isLocal ? "Для заявок и опубликованных смен подключи Firebase. Личный календарь работает без сети." : "Все склады и демо доступны в панели координатора.")
-                    Link("Открыть панель",destination:TeamCloud.calendarURL).buttonStyle(.borderedProminent)
+                    Link(destination:TeamCloud.calendarURL) {
+                        Label("Открыть панель",systemImage:"arrow.up.right.square")
+                    }.buttonStyle(KXActionButtonStyle(tone:.primary))
                     Spacer()
                 }.padding(18)
             }
-        }.navigationTitle("Запросить блоки").navigationBarTitleDisplayMode(.inline).kxPageBackground()
+        }.navigationTitle("Запросить блоки").navigationBarTitleDisplayMode(.inline).kxPageBackground().kxBackButton()
     }
 }
 
@@ -63,6 +65,7 @@ private struct CapacityMonth: View {
             }.padding(16).disabled(busy)
         }
         .scrollDismissesKeyboard(.interactively)
+        .toolbar { KeyboardDoneToolbar() }
         .onChange(of:month,initial:true) { _, value in
             selected.removeAll()
             outcome = ""
@@ -78,16 +81,20 @@ private struct CapacityMonth: View {
             HStack {
                 Text("Основной склад · " + (TeamCloud.warehouses[model.home]?.rawValue ?? model.home)).font(.headline)
                 Spacer()
-                Button { contacts = true } label: { Image(systemName:"person.crop.circle").font(.title2) }.accessibilityLabel("Контакты")
+                KXIconButton(title:"Контакты",icon:"person.crop.circle") { contacts = true }
             }
-            if missing { Button("Указать телефон и email") { contacts = true } }
-            if model.person["coordinator"] as? Bool == true { Button("Панель координатора") { coordinator = true } }
+            if missing {
+                KXSecondaryButton(title:"Указать телефон и email",icon:"person.crop.circle") { contacts = true }
+            }
+            if model.person["coordinator"] as? Bool == true {
+                KXSecondaryButton(title:"Панель координатора",icon:"rectangle.on.rectangle") { coordinator = true }
+            }
             HStack {
-                Button { move(-1) } label: { Image(systemName:"chevron.left").frame(width:44,height:44) }
+                KXIconButton(title:"Предыдущий месяц",icon:"chevron.left") { move(-1) }
                 Spacer()
                 Text(month).font(.title2.bold().monospacedDigit())
                 Spacer()
-                Button { move(1) } label: { Image(systemName:"chevron.right").frame(width:44,height:44) }
+                KXIconButton(title:"Следующий месяц",icon:"chevron.right") { move(1) }
             }
             Text(TeamDate.initial(month) ? "Пожелания на следующий месяц принимаются до конца 20-го по чешскому времени." : "Запрос на изменение. Решение принимает координатор.")
             Text("Заявка не бронирует место автоматически. Важный выходной имеет высокий приоритет, но не гарантирован.").font(.caption).foregroundStyle(.secondary)
@@ -160,9 +167,8 @@ private struct CapacityMonth: View {
                 Text(rows?.map(\.description).joined(separator:"\n") ?? "Не удалось прочитать предложение.").font(.caption)
                 Text("Исходный график сохранится до подтверждения.").foregroundStyle(.secondary)
                 HStack {
-                    Button("Подтвердить") { respond(offer,true) }.disabled(rows == nil)
-                    Spacer()
-                    Button("Отклонить",role:.destructive) { respond(offer,false) }
+                    KXPrimaryButton(title:"Подтвердить",icon:"checkmark",disabled:rows == nil) { respond(offer,true) }
+                    KXSecondaryButton(title:"Отклонить",icon:"xmark",destructive:true) { respond(offer,false) }
                 }
             }
         }
@@ -183,7 +189,7 @@ private struct CapacityMonth: View {
                 Text(days.joined(separator:"\n")).font(.subheadline)
                 if !item.string("comment").isEmpty { Text(item.string("comment")).foregroundStyle(.secondary) }
                 if status == "PENDING" {
-                    Button("Отозвать запрос",role:.destructive) {
+                    KXSecondaryButton(title:"Отозвать запрос",icon:"arrow.uturn.backward",destructive:true,compact:true) {
                         perform {
                             try TeamCloud.require(profile.uid)
                             try await TeamCloud.capacity.collection("requests").document(item.id).updateData(["status":"WITHDRAWN"])
@@ -204,7 +210,7 @@ private struct CapacityMonth: View {
                     if let day = TeamDate.parse(item.string("month") + "-01") { date = day }
                 }
             } label: { Label(item.string("title") + " · " + item.string("month"),systemImage:seen ? "envelope.open" : "envelope.badge.fill") }
-                .foregroundStyle(seen ? Color.secondary : Color.kxGreen)
+                .buttonStyle(KXActionButtonStyle(tone:.secondary,compact:true))
         }
     }
     private func move(_ step:Int) { date = TeamDate.prague.date(byAdding:.month,value:step,to:date) ?? date }
@@ -237,15 +243,15 @@ private struct TeamContacts:View {
                 TextField("Email",text:$mail).keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 if store.person.isEmpty { HomeWarehousePicker(home:$home) }
                 KXErrorText(text:message)
-                Button("Сохранить") {
+                KXPrimaryButton(title:busy ? "Сохраняю…" : "Сохранить",icon:"checkmark",disabled:busy) {
                     busy = true
                     Task {
                         defer { busy = false }
                         do { try await store.contact(profile,phone:phone,mail:mail,home:home); dismiss() }
                         catch { message = error.localizedDescription }
                     }
-                }.disabled(busy)
-            }.navigationTitle("Контакты").toolbar { Button("Закрыть") { dismiss() } }
+                }
+            }.navigationTitle("Контакты").navigationBarTitleDisplayMode(.inline).kxBackButton().kxKeyboardDismissal()
         }.onAppear {
             phone = store.person["phone"] as? String ?? ""
             mail = store.person["email"] as? String ?? ""
@@ -272,7 +278,8 @@ private struct CoordinatorEntry: View {
                     SecureField("Пароль от 6 символов",text:$password).textContentType(.newPassword)
                 }
                 KXErrorText(text:error)
-                Button(linked ? "Открыть панель" : "Создать вход") {
+                KXPrimaryButton(title:linked ? "Открыть панель" : "Создать вход",icon:linked ? "arrow.up.right.square" : "person.badge.key",
+                                disabled:busy || (!linked && password.count < 6)) {
                     busy = true
                     Task {
                         defer { busy = false }
@@ -285,8 +292,8 @@ private struct CoordinatorEntry: View {
                             openURL(TeamCloud.calendarURL); dismiss()
                         } catch { self.error = error.localizedDescription }
                     }
-                }.disabled(busy || (!linked && password.count < 6))
-            }.navigationTitle("Координатор").toolbar { Button("Закрыть") { dismiss() } }
+                }
+            }.navigationTitle("Координатор").navigationBarTitleDisplayMode(.inline).kxBackButton().kxKeyboardDismissal()
         }
     }
 }

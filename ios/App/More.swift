@@ -11,7 +11,8 @@ struct MoreView: View {
                 HStack {
                     Text("Ещё").font(.system(size:28,weight:.bold))
                     Spacer()
-                    NavigationLink { SettingsView() } label: { Image(systemName:"gearshape.fill").font(.title).frame(width:44,height:44) }.accessibilityLabel("Настройки")
+                    NavigationLink { SettingsView() } label: { Image(systemName:"gearshape.fill") }
+                        .buttonStyle(KXIconButtonStyle()).accessibilityLabel("Настройки")
                 }.id(0)
                 row(1,"Аккаунт","Профиль, лицензия и устройство","person.crop.circle.fill") { AccountView() }
                 row(2,"Мой прогресс","Горилла, звания, гардероб и мемы","gift.fill") { KXProgressView() }
@@ -84,7 +85,9 @@ struct ShiftOptions: View {
                     Toggle("Звук толпы при рекорде",isOn:$crowd)
                 }
                 Toggle("Заставка при запуске",isOn:$splash)
-                NavigationLink("Как пользоваться KurierX") { TutorialView() }
+                NavigationLink { TutorialView() } label: {
+                    KXSectionRow(title: "Как пользоваться", subtitle: "От начала смены до сверки", icon: "questionmark.circle")
+                }.buttonStyle(.plain)
             }
         }
     }

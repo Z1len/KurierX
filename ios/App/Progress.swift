@@ -63,12 +63,13 @@ struct KXProgressView: View {
         let base = Int(prefs.first { $0.key == "ordersBaseline" }?.value ?? "") ?? 0
         let state = KXProgress(shifts:shifts,routes:routes,customers:customers,marks:marks,baseline:base)
         VStack(spacing:0) {
-            Picker("Раздел прогресса",selection:$section) {
-                Text("Горилла").tag(0)
-                Text("Гардероб").tag(1)
-                Text("Звания").tag(2)
-                Text("Мемы").tag(3)
-            }.pickerStyle(.segmented).padding(.horizontal,16).padding(.vertical,12)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(Array(["Горилла", "Гардероб", "Звания", "Мемы"].enumerated()), id: \.offset) { index, title in
+                        KXChip(title: title, selected: section == index) { section = index }
+                    }
+                }.padding(.horizontal,16)
+            }.padding(.vertical,12)
 
             ScrollView {
                 LazyVStack(alignment:.leading,spacing:14) {
@@ -82,7 +83,8 @@ struct KXProgressView: View {
                         moments
                     default:
                         avatar(state)
-                        achievements(state)
+                        Button { section = 2 } label: { achievements(state) }.buttonStyle(.plain)
+                            .accessibilityHint("Открыть все звания")
                         Button { section = 1 } label: {
                             KXSectionRow(title:"Гардероб",subtitle:"Открыто \(unlocked.count) из \(KXCatalog.gifts.count) · надето \(worn.count)",icon:"tshirt.fill")
                         }
@@ -94,6 +96,12 @@ struct KXProgressView: View {
         .kxBackButton {
             if section == 0 { dismiss() }
             else { section = 0 }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                KXIconButton(title: sound ? "Выключить звук профиля" : "Включить звук профиля",
+                             icon: sound ? "speaker.wave.2.fill" : "speaker.slash.fill") { sound.toggle() }
+            }
         }
         .onChange(of:section) { _, value in
             action = false
@@ -185,7 +193,6 @@ struct KXProgressView: View {
                 Text("Форма \(form) / 22").font(.headline)
                 Spacer()
                 Text("\(state.monthly) в этом месяце").font(.caption.bold())
-                Button { sound.toggle() } label: { Image(systemName:sound ? "speaker.wave.2.fill" : "speaker.slash.fill") }
             }
             Text(action ? pose.1 : pose.0).font(.subheadline).foregroundStyle(.secondary)
         }.task(id:action) {
@@ -222,21 +229,23 @@ struct KXProgressView: View {
     private func garment(_ gift:KXGift,points:Int) -> some View {
         let available = unlocked.contains(gift.id)
         return KXCard {
-            HStack {
-                KXTile(index:gift.id).scaledToFit().frame(width:55,height:60)
-                VStack(alignment:.leading,spacing:4) {
-                    Text(gift.name).font(.subheadline.bold())
-                    Text(gift.title).font(.caption).foregroundStyle(Color.kxGreen)
-                    Text(gift.rule).font(.caption).foregroundStyle(.secondary)
-                    if !available { ProgressView(value:Double(max(0,min(gift.target,points))),total:Double(gift.target)) }
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 12) {
+                    KXTile(index:gift.id).scaledToFit().frame(width:55,height:60)
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(gift.name).font(.subheadline.bold())
+                        Text(gift.title).font(.caption).foregroundStyle(Color.kxGreen)
+                        Text(gift.rule).font(.caption).foregroundStyle(.secondary)
+                        if !available { ProgressView(value:Double(max(0,min(gift.target,points))),total:Double(gift.target)) }
+                    }
                 }
-                Spacer()
-                Button(available ? (worn.contains(gift.id) ? "Снять" : "Надеть") : (preview == gift.id ? "Убрать" : "Примерить")) {
+                KXSecondaryButton(title: available ? (worn.contains(gift.id) ? "Снять" : "Надеть") : (preview == gift.id ? "Убрать примерку" : "Примерить"),
+                                  icon: available && worn.contains(gift.id) ? "checkmark" : "tshirt", compact: true) {
                     if available {
                         worn = change(gift.id); preview = nil
                         UserDefaults.standard.set(Array(worn),forKey:storage)
                     } else { preview = preview == gift.id ? nil : gift.id }
-                }.font(.caption.weight(.bold))
+                }
             }
         }
     }

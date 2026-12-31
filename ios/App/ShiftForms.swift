@@ -10,6 +10,28 @@ import UIKit
 import UniformTypeIdentifiers
 import Vision
 
+/// Same explicit warehouse choice used by Android's calendar and shift forms.
+struct KXWarehouseChoices: View {
+  @Binding var selection: Warehouse
+  var title = "Склад"
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 9) {
+      Text(title).font(.headline)
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 7) {
+          ForEach(Warehouse.allCases) { warehouse in
+            KXChip(title: warehouse == .liboc ? "Liboc" : warehouse.shortCode,
+                   selected: selection == warehouse) { selection = warehouse }
+              .accessibilityLabel(warehouse.rawValue)
+          }
+        }
+      }
+      Text(selection.rawValue).font(.caption).foregroundStyle(.secondary)
+    }
+  }
+}
+
 struct GoalProgressCard: View {
   let completed: Int
   let target: Int
@@ -111,16 +133,7 @@ struct StartShiftSheet: View {
 
           KXCard {
             VStack(spacing: 16) {
-              HStack {
-                Text("Склад").font(.headline)
-                Spacer()
-                Picker("Склад", selection: $warehouse) {
-                  ForEach(Warehouse.allCases) { item in
-                    Text(item.rawValue).tag(item)
-                  }
-                }
-                .tint(Color.kxGreen)
-              }
+              KXWarehouseChoices(selection: $warehouse)
 
               Divider()
 
@@ -140,11 +153,6 @@ struct StartShiftSheet: View {
             }
           }
 
-          KXErrorText(text: errorMessage)
-          KXPrimaryButton(title: "Начать", icon: "play.fill") {
-            save()
-          }
-          KXSecondaryButton(title: "Отмена") { dismiss() }
         }
         .padding(18)
       }
@@ -154,6 +162,14 @@ struct StartShiftSheet: View {
       .toolbar { KeyboardDoneToolbar() }
       .navigationBarTitleDisplayMode(.inline)
       .kxBackButton()
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 10) {
+          KXErrorText(text: errorMessage)
+          KXPrimaryButton(title: "Начать смену", icon: "play.fill") { KXKeyboard.dismiss(); save() }
+        }
+        .padding(18)
+        .background(Color.kxBackground)
+      }
       .onAppear {
         let today = plans.filter { $0.deletedAt == nil && $0.date.sameDay(as: .now) }
         let stored = UserDefaults.standard.string(forKey: "kxDefaultWarehouse") ?? ""
@@ -249,11 +265,6 @@ struct CloseShiftSheet: View {
             }
           }
 
-          KXErrorText(text: errorMessage)
-          KXPrimaryButton(title: "Закрыть смену", icon: "stop.fill") {
-            closeShift()
-          }
-          KXSecondaryButton(title: "Отмена") { dismiss() }
         }
         .padding(18)
       }
@@ -263,6 +274,14 @@ struct CloseShiftSheet: View {
       .toolbar { KeyboardDoneToolbar() }
       .navigationBarTitleDisplayMode(.inline)
       .kxBackButton()
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        VStack(spacing: 10) {
+          KXErrorText(text: errorMessage)
+          KXPrimaryButton(title: "Закрыть смену", icon: "stop.fill") { KXKeyboard.dismiss(); closeShift() }
+        }
+        .padding(18)
+        .background(Color.kxBackground)
+      }
     }
   }
 
@@ -443,12 +462,9 @@ struct RouteDetailSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .toolbar {
-        KeyboardDoneToolbar()
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Закрыть") { dismiss() }
-        }
-      }
+      .toolbar { KeyboardDoneToolbar() }
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .onAppear {
         routeType = route.type
         factualOrders = String(route.factualOrders)

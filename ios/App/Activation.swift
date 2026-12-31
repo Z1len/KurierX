@@ -10,7 +10,9 @@ struct KXBlockedView: View {
             Text(title).font(.title.bold())
             Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
             Text("KX-" + SessionStore.deviceID().prefix(8).uppercased()).textSelection(.enabled)
-            if !session.isLocal { Button("Повторить") { session.refresh() } }
+            if !session.isLocal {
+                KXPrimaryButton(title:"Повторить",icon:"arrow.clockwise") { session.refresh() }
+            }
         }.padding(28)
     }
 }
@@ -46,7 +48,9 @@ struct ActivationView: View {
                                 SecureField("Пароль",text:$password).textContentType(.password).padding()
                                     .background(.black.opacity(0.5),in:RoundedRectangle(cornerRadius:12))
                                 KXPrimaryButton(title:"Войти",disabled:ownerEmail.isEmpty || password.isEmpty) { submit(true) }
-                                if !session.ownerOnly { Button("Назад") { owner = false; error = ""; password = "" } }
+                                if !session.ownerOnly {
+                                    KXSecondaryButton(title:"Назад",icon:"arrow.left") { owner = false; error = ""; password = "" }
+                                }
                             }
                         }
                     } else if session.mayActivate {
@@ -60,7 +64,7 @@ struct ActivationView: View {
                                     Toggle("Синхронизация рабочих данных",isOn:$workSync)
                                     Text("Владелец увидит блоки календаря и сводки закрытых трасс с этого телефона, включая время, число заказов и пакетов, чаевые. Имена, адреса и заметки клиентов остаются на iPhone. Настройку можно изменить в аккаунте.").font(.caption).foregroundStyle(.secondary)
                                     KXPrimaryButton(title:"Активировать KurierX",disabled:key.isEmpty) { submit(false) }
-                                    Button("Изменить данные") { next = false; error = "" }
+                                    KXSecondaryButton(title:"Изменить данные",icon:"pencil") { next = false; error = "" }
                                 } else {
                                     Text("Регистрация устройства").font(.title3.bold())
                                     KXInput(title:"Имя латиницей",text:$first,capitalization:.words)
@@ -73,16 +77,20 @@ struct ActivationView: View {
                                 }
                             }.autocorrectionDisabled()
                         }
-                        if session.ownerConfigured { Button("Вход владельца") { owner = true; error = "" } }
+                        if session.ownerConfigured {
+                            KXSecondaryButton(title:"Вход владельца",icon:"person.badge.key") { owner = true; error = "" }
+                        }
                     }
                     if !session.warning.isEmpty {
                         KXErrorText(text:session.warning)
                         Text("KX-" + SessionStore.deviceID().prefix(8).uppercased()).textSelection(.enabled)
-                        Button("Повторить") { session.refresh() }
+                        KXSecondaryButton(title:"Повторить",icon:"arrow.clockwise") { session.refresh() }
                     }
                     KXErrorText(text:error)
                     if busy { ProgressView() }
-                    Link("Планирование и демо",destination:TeamCloud.calendarURL)
+                    Link(destination:TeamCloud.calendarURL) {
+                        Label("Планирование и демо",systemImage:"arrow.up.right.square")
+                    }.buttonStyle(KXActionButtonStyle(tone:.secondary,compact:true))
                 }.padding(18).disabled(busy)
             }.kxPageBackground().scrollDismissesKeyboard(.interactively).toolbar { KeyboardDoneToolbar() }
         }

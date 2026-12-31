@@ -19,6 +19,18 @@ struct ClientsView: View {
   @State private var searchText = ""
   @State private var selectedCustomer: Customer?
   @State private var showAdd = false
+  @State private var navigationError = ""
+
+  private struct DaySection: Identifiable {
+    let id: Date
+    let routes: [RouteSection]
+  }
+
+  private struct RouteSection: Identifiable {
+    let id: String
+    let route: Route?
+    let customers: [Customer]
+  }
 
   private var visibleRouteIDs: Set<UUID> {
     let visibleShiftIDs = Set(shifts.filter { $0.deletedAt == nil }.map(\.id))
@@ -40,16 +52,41 @@ struct ClientsView: View {
     }
   }
 
+  private var sections: [DaySection] {
+    let routeIndex = Dictionary(uniqueKeysWithValues: routes.map { ($0.id, $0) })
+    let days = Dictionary(grouping: visibleCustomers) { customer in
+      (customer.routeID.flatMap { routeIndex[$0]?.date } ?? customer.date).startOfDay
+    }
+    return days.keys.sorted(by: >).map { day in
+      let groups = Dictionary(grouping: days[day] ?? []) { $0.routeID }
+      let routeSections = groups.map { routeID, rows in
+        RouteSection(
+          id: routeID?.uuidString ?? "manual",
+          route: routeID.flatMap { routeIndex[$0] },
+          customers: rows.sorted {
+            if $0.position != $1.position { return $0.position < $1.position }
+            return $0.id.uuidString < $1.id.uuidString
+          }
+        )
+      }.sorted {
+        let left = $0.route?.sequence ?? Int.max
+        let right = $1.route?.sequence ?? Int.max
+        return left == right ? $0.id < $1.id : left < right
+      }
+      return DaySection(id: day, routes: routeSections)
+    }
+  }
+
   var body: some View {
     ScrollView {
       LazyVStack(spacing: 12) {
         KXHeader(
           title: "Клиенты",
-          subtitle: "Адреса проверяются через RÚIAN"
+          subtitle: "История по дням и колечкам"
         )
         KXInput(title: "Поиск по имени или адресу", text: $searchText)
 
-        KXPrimaryButton(title: "Добавить клиента вручную", icon: "person.badge.plus") {
+        KXSecondaryButton(title: "Добавить клиента вручную", icon: "person.badge.plus") {
           showAdd = true
         }
 
@@ -61,34 +98,25 @@ struct ClientsView: View {
           }
         }
 
-        ForEach(filtered) { customer in
-          Button {
-            selectedCustomer = customer
-          } label: {
-            KXCard {
-              HStack(spacing: 12) {
-                ZStack {
-                  Circle().fill(Color.kxGreen.opacity(0.12))
-                  Image(systemName: "person.fill")
-                    .foregroundStyle(Color.kxGreen)
-                }
-                .frame(width: 46, height: 46)
-
-                VStack(alignment: .leading, spacing: 4) {
-                  Text(customer.displayName).font(.headline)
-                  Text(customer.address)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                  Text("Пакеты: \(customer.bags) · чаевые \(KXFormat.money(customer.tipValue))")
-                    .font(.caption)
-                    .foregroundStyle(Color.kxGreen)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+        KXErrorText(text: navigationError)
+        ForEach(sections) { day in
+          Text(KXFormat.date(day.id))
+            .font(.title2.bold())
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 8)
+          ForEach(day.routes) { group in
+            HStack {
+              Text(group.route.map { "\($0.sequence) kolo · \($0.type.rawValue)" } ?? "Добавлены вручную")
+                .font(.headline).foregroundStyle(Color.kxGreen)
+              Spacer()
+              if let route = group.route {
+                Text(route.warehouse.rawValue).font(.caption).foregroundStyle(.secondary)
               }
             }
+            ForEach(group.customers) { customer in
+              clientCard(customer)
+            }
           }
-          .buttonStyle(.plain)
         }
       }
       .padding(18)
@@ -97,12 +125,48 @@ struct ClientsView: View {
     .kxDismissKeyboardOnTap()
     .navigationTitle("Клиенты")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
+    .toolbar { KeyboardDoneToolbar() }
     .sheet(isPresented: $showAdd) {
       CustomerEditorSheet(customer: nil, preferredRouteID: nil)
     }
     .sheet(item: $selectedCustomer) { customer in
       CustomerEditorSheet(customer: customer, preferredRouteID: customer.routeID)
+    }
+  }
+
+  private func clientCard(_ customer: Customer) -> some View {
+    KXCard {
+      VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 10) {
+          Image(systemName: "person.fill")
+            .foregroundStyle(Color.kxGreen)
+            .frame(width: 36, height: 36)
+            .background(Color.kxGreen.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
+          Text(customer.displayName).font(.headline)
+          Spacer(minLength: 0)
+          KXIconButton(title: "Изменить клиента", icon: "pencil") { selectedCustomer = customer }
+        }
+        Button {
+          navigationError = ""
+          TripNavigator.open(customer.address, point: customer.tripCoordinate) { navigationError = $0 }
+        } label: {
+          HStack(spacing: 8) {
+            Image(systemName: "mappin.and.ellipse")
+            Text(customer.address).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "arrow.up.right").font(.caption.bold())
+          }
+        }
+        .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
+        HStack {
+          Label(customer.bags < 0 ? "Пакеты —" : "Пакеты \(customer.bags)", systemImage: "bag")
+          Spacer()
+          Text("Чаевые \(customer.tipsHellers.map(KXFormat.money) ?? "—")")
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
     }
   }
 }
@@ -226,7 +290,7 @@ struct CustomerEditorSheet: View {
               if let customer, customer.tripAddressKey != AddressMark.canonical(address) {
                 Toggle("Перенести мои личные метки", isOn: $moveMarks)
               } else if customer != nil {
-                Button("Метки и точки адреса") { tagging = true }
+                KXSecondaryButton(title: "Метки и точки адреса", icon: "mappin.and.ellipse") { tagging = true }
               }
 
               if !availableRoutes.isEmpty {
@@ -493,6 +557,7 @@ struct ShiftsView: View {
     }
     .navigationTitle("Смены")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(item: $selectedShift) { shift in
       ShiftDetailSheet(shift: shift)
@@ -544,14 +609,7 @@ struct ShiftDetailSheet: View {
                 DatePicker("Начало", selection: $begin, displayedComponents: [.date, .hourAndMinute])
                 DatePicker("Окончание", selection: $finish, displayedComponents: [.date, .hourAndMinute])
               }
-              HStack {
-                Text("Склад")
-                Spacer()
-                Picker("Склад", selection: $warehouse) {
-                  ForEach(Warehouse.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .disabled(!mayEdit)
-              }
+              KXWarehouseChoices(selection: $warehouse).disabled(!mayEdit)
               Stepper("План: \(plannedRings)K", value: $plannedRings, in: 1...20)
                 .disabled(!mayEdit)
               KXInput(title: "Комментарий", text: $note, disabled: !mayEdit)
@@ -604,12 +662,9 @@ struct ShiftDetailSheet: View {
       .scrollDismissesKeyboard(.interactively)
       .kxDismissKeyboardOnTap()
       .kxPageBackground()
-      .toolbar {
-        KeyboardDoneToolbar()
-        ToolbarItem(placement: .cancellationAction) {
-          Button("Закрыть") { dismiss() }
-        }
-      }
+      .toolbar { KeyboardDoneToolbar() }
+      .navigationBarTitleDisplayMode(.inline)
+      .kxBackButton()
       .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
       .onAppear {
         guard !initialized else { return }

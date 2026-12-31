@@ -27,6 +27,8 @@ struct CalendarViewKX: View {
 
   private let columns = Array(repeating: GridItem(.flexible(), spacing: 5), count: 7)
 
+  private var dayHeight: CGFloat { monthDays.count > 35 ? 62 : 70 }
+
   private var monthDays: [Date?] {
     let calendar = Calendar.current
     guard let interval = calendar.dateInterval(of: .month, for: visibleMonth) else { return [] }
@@ -46,6 +48,11 @@ struct CalendarViewKX: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 16) {
+        NavigationLink { CapacityView() } label: {
+          Label("Запросить блоки / изменить график", systemImage: "calendar.badge.plus")
+        }
+        .buttonStyle(KXActionButtonStyle(tone: .primary))
+
         HStack(alignment: .top) {
           KXHeader(title: "Календарь", subtitle: "План смен и колечек")
           Button("Сегодня") {
@@ -53,41 +60,28 @@ struct CalendarViewKX: View {
               Calendar.current.dateInterval(of: .month, for: Date.now)?.start ?? Date.now
             selectedDate = Date.now.startOfDay
           }
-          .foregroundStyle(Color.kxGreen)
-          .fontWeight(.semibold)
+          .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
         }
         .padding(.top, 10)
-        NavigationLink { CapacityView() } label: {
-          KXSectionRow(title: "Бронирование блоков", subtitle: "Пожелания на месяц и статус заявок", icon: "calendar.badge.plus")
-        }.buttonStyle(.plain)
-        NavigationLink { PortalImportView() } label: {
-          Label("Импорт из Moje bloky", systemImage: "rectangle.stack.badge.plus")
-        }
 
-        Group {
+        KXCard {
           VStack(spacing: 14) {
             HStack {
-              Button {
+              KXIconButton(title: "Предыдущий месяц", icon: "chevron.left") {
                 visibleMonth =
                   Calendar.current.date(byAdding: .month, value: -1, to: visibleMonth)
                   ?? visibleMonth
-              } label: {
-                Image(systemName: "chevron.left.circle.fill")
-                  .font(.system(size: 31))
               }
               Spacer()
               Text(KXFormat.monthTitle(visibleMonth))
-                .font(.system(size: 25, weight: .bold, design: .rounded))
+                .font(.system(size: 21, weight: .bold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
               Spacer()
-              Button {
+              KXIconButton(title: "Следующий месяц", icon: "chevron.right") {
                 visibleMonth =
                   Calendar.current.date(byAdding: .month, value: 1, to: visibleMonth)
                   ?? visibleMonth
-              } label: {
-                Image(systemName: "chevron.right.circle.fill")
-                  .font(.system(size: 31))
               }
             }
 
@@ -107,12 +101,13 @@ struct CalendarViewKX: View {
                     CalendarDayCell(
                       day: day,
                       plans: dayPlans,
-                      selected: day.sameDay(as: selectedDate)
+                      selected: day.sameDay(as: selectedDate),
+                      height: dayHeight
                     )
                   }
                   .buttonStyle(.plain)
                 } else {
-                  Color.clear.frame(height: 90)
+                  Color.clear.frame(height: dayHeight)
                 }
               }
             }
@@ -138,29 +133,21 @@ struct CalendarViewKX: View {
         )
 
         HStack(spacing: 12) {
-          Button {
+          KXSecondaryButton(title: "Камера", icon: "camera.fill", disabled: importBusy) {
             showCamera = true
-          } label: {
-            Label("Камера", systemImage: "camera.fill")
-              .frame(maxWidth: .infinity)
-              .frame(height: 52)
-          }
-          .buttonStyle(.plain)
-          .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 16))
-          .overlay {
-            RoundedRectangle(cornerRadius: 16)
-              .stroke(Color.white.opacity(0.14), lineWidth: 1)
           }
 
           PhotosPicker(selection: $photoItem, matching: .images) {
             Label("Импорт скриншота", systemImage: "photo.fill")
-              .fontWeight(.semibold)
-              .foregroundStyle(Color.kxBackground)
-              .frame(maxWidth: .infinity)
-              .frame(height: 52)
-              .background(Color.kxGreen, in: RoundedRectangle(cornerRadius: 16))
           }
+          .buttonStyle(KXActionButtonStyle(tone: .primary))
+          .disabled(importBusy)
         }
+
+        NavigationLink { PortalImportView() } label: {
+          KXSectionRow(title: "Импорт из Moje bloky", subtitle: "Перенести график из портала", icon: "rectangle.stack.badge.plus")
+        }
+        .buttonStyle(.plain)
 
         if importBusy {
           KXCard {
@@ -194,6 +181,7 @@ struct CalendarViewKX: View {
     }
     .kxPageBackground()
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .onChange(of: photoItem) { _, newItem in
       guard let newItem else { return }
       Task { await importPhotoItem(newItem) }
@@ -250,6 +238,7 @@ struct CalendarDayCell: View {
   let day: Date
   let plans: [CalendarPlan]
   let selected: Bool
+  var height: CGFloat = 70
 
   private var firstPlan: CalendarPlan? {
     plans.sorted { $0.startMinutes < $1.startMinutes }.first
@@ -269,34 +258,35 @@ struct CalendarDayCell: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 3) {
-      Text("\(Calendar.current.component(.day, from: day))")
-        .font(.system(size: 18, weight: .bold))
-        .foregroundStyle(.white)
+      HStack(spacing: 0) {
+        Text("\(Calendar.current.component(.day, from: day))")
+          .font(.system(size: 15, weight: .bold))
+          .foregroundStyle(.white)
+        Spacer(minLength: 0)
+        if plans.count > 1 {
+          Text("+\(plans.count - 1)").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+        }
+      }
 
       if let plan = firstPlan {
         Text(KXFormat.minutesToTime(plan.startMinutes))
-          .font(.system(size: 12, weight: .medium, design: .rounded))
+          .font(.system(size: 10, weight: .medium))
           .foregroundStyle(accent)
           .lineLimit(1)
 
           .minimumScaleFactor(0.72)
         Text("\(plans.reduce(0) { $0 + $1.plannedRings })K")
-          .font(.system(size: 13, weight: .bold, design: .rounded))
+          .font(.system(size: 11, weight: .bold))
           .foregroundStyle(.white)
           .lineLimit(1)
-        if plans.count > 1 {
-          Text("+\(plans.count - 1)")
-            .font(.caption2.bold())
-            .foregroundStyle(.secondary)
-        }
       }
       Spacer(minLength: 0)
     }
-    .padding(3)
-    .frame(maxWidth: .infinity, minHeight: 76, alignment: .topLeading)
-    .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 12))
+    .padding(5)
+    .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+    .background(firstPlan == nil ? Color.kxSurface2.opacity(0.65) : accent.opacity(0.18), in: RoundedRectangle(cornerRadius: 8))
     .overlay {
-      RoundedRectangle(cornerRadius: 12)
+      RoundedRectangle(cornerRadius: 8)
         .stroke(
           selected
             ? Color.kxGreen : (firstPlan == nil ? Color.white.opacity(0.055) : accent.opacity(0.8)),
@@ -323,11 +313,7 @@ struct SelectedCalendarDayCard: View {
               .foregroundStyle(.secondary)
           }
           Spacer()
-          Button(action: onAdd) {
-            Image(systemName: "plus.circle.fill")
-              .font(.title2)
-              .foregroundStyle(Color.kxGreen)
-          }
+          KXIconButton(title: "Добавить блок", icon: "plus", action: onAdd)
         }
 
         ForEach(plans) { plan in
@@ -341,16 +327,8 @@ struct SelectedCalendarDayCard: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
-              onEdit(plan)
-            } label: {
-              Image(systemName: "pencil")
-            }
-            Button(role: .destructive) {
-              onDelete(plan)
-            } label: {
-              Image(systemName: "trash")
-            }
+            KXIconButton(title: "Изменить блок", icon: "pencil") { onEdit(plan) }
+            KXIconButton(title: "Удалить блок", icon: "trash", destructive: true) { onDelete(plan) }
           }
           .padding(12)
           .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 13))
@@ -379,23 +357,17 @@ struct CalendarPlanEditorSheet: View {
         VStack(spacing: 18) {
           KXHeader(
             title: plan == nil ? "Добавить план" : "Изменить план",
-            subtitle: "Время вводится одним полем — без отдельного пункта «Минуты»"
+            subtitle: "Склад, начало и число колечек"
           )
           KXCard {
             VStack(spacing: 16) {
               DatePicker("День", selection: $selectedDate, displayedComponents: .date)
-                .datePickerStyle(.compact)
+                .datePickerStyle(.graphical)
+                .tint(Color.kxGreen)
+                .environment(\.locale, Locale(identifier: "ru_RU"))
               DatePicker("Время", selection: $time, displayedComponents: .hourAndMinute)
                 .datePickerStyle(.compact)
-              HStack {
-                Text("Склад")
-                Spacer()
-                Picker("Склад", selection: $warehouse) {
-                  ForEach(Warehouse.allCases) { item in
-                    Text(item.rawValue).tag(item)
-                  }
-                }
-              }
+              KXWarehouseChoices(selection: $warehouse)
               HStack {
                 Text("Колечек: \(rings)")
                 Spacer()
@@ -505,10 +477,9 @@ struct CalendarImportReviewSheet: View {
                   "Проверьте, что скриншот содержит название месяца, номера дней и блоки времени с количеством колечек."
                 )
                 .foregroundStyle(.secondary)
-                Button("Показать распознанный текст") {
+                KXSecondaryButton(title: showRawText ? "Скрыть распознанный текст" : "Показать распознанный текст", icon: "text.viewfinder") {
                   showRawText.toggle()
                 }
-                .foregroundStyle(Color.kxGreen)
               }
             }
           } else {
@@ -614,19 +585,13 @@ struct CalendarDraftCard: View {
       VStack(spacing: 12) {
         HStack {
           DatePicker("День", selection: $draft.date, displayedComponents: .date)
-          Button(role: .destructive, action: onDelete) {
-            Image(systemName: "trash")
-          }
+          KXIconButton(title: "Удалить блок", icon: "trash", destructive: true, action: onDelete)
         }
         DatePicker("Время", selection: timeBinding, displayedComponents: .hourAndMinute)
         HStack {
-          Picker("Склад", selection: $draft.warehouse) {
-            ForEach(Warehouse.allCases) { Text($0.rawValue).tag($0) }
-          }
-          Spacer()
           Stepper("\(draft.rings)K", value: $draft.rings, in: 1...20)
-            .fixedSize()
         }
+        KXWarehouseChoices(selection: $draft.warehouse)
         ProgressView(value: draft.confidence)
           .tint(draft.confidence >= 0.65 ? Color.kxGreen : .orange)
       }

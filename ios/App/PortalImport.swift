@@ -87,6 +87,8 @@ struct PortalImportView: View {
         .navigationBarTitleDisplayMode(.inline)
         .scrollDismissesKeyboard(.interactively)
         .kxPageBackground()
+        .kxBackButton()
+        .toolbar { KeyboardDoneToolbar() }
         .sheet(item: $calendar) { result in CalendarImportReviewSheet(result: result) }
         .onChange(of: photos) { _, selected in
             guard !selected.isEmpty else { return }
@@ -115,17 +117,13 @@ struct PortalImportView: View {
                 }
                 Text("Нажмите на значок, подтвердите трансляцию и откройте портал. Покажите сводку и «Moje bloky». Вернитесь и остановите трансляцию. До остановки iOS передаёт всё изображение экрана. Лимит сеанса 3 минуты.")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button("Проверить захват") { checkBroadcast(force: true) }
-                    .foregroundStyle(Color.kxGreen)
+                KXSecondaryButton(title: "Проверить захват", icon: "arrow.clockwise") { checkBroadcast(force: true) }
                 #endif
                 Text("Выберите снимки сводки или календаря. Распознавание выполняется на iPhone. Сверьте значения перед сохранением.")
                     .font(.subheadline).foregroundStyle(.secondary)
                 PhotosPicker(selection: $photos, maxSelectionCount: 12, selectionBehavior: .ordered, matching: .images) {
                     Label("Выбрать снимки", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity).frame(height: 52)
-                        .foregroundStyle(Color.kxBackground).fontWeight(.semibold)
-                        .background(Color.kxGreen, in: RoundedRectangle(cornerRadius: 16))
-                }.disabled(processing || recording)
+                }.buttonStyle(KXActionButtonStyle(tone: .primary)).disabled(processing || recording)
             }
         }
     }
@@ -145,7 +143,9 @@ struct PortalImportView: View {
                         fieldRow(field)
                     }
                 }
-                if !manual { Button("Все показатели") { manual = true }.foregroundStyle(Color.kxGreen) }
+                if !manual {
+                    KXSecondaryButton(title: "Все показатели", icon: "list.bullet", compact: true) { manual = true }
+                }
                 if KXPortalField.all.contains(where: { $0.money && !(fields[$0.id] ?? "").isEmpty }) {
                     Toggle("Суммы указаны с начала месяца", isOn: $confirmed)
                     Text("Только подтверждённые суммы участвуют в сверке. Начисления и штрафы автоматически не добавляются.")
@@ -169,8 +169,7 @@ struct PortalImportView: View {
             })).multilineTextAlignment(.trailing).textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 140).autocorrectionDisabled()
             if issues.contains(field.id) {
-                Button { issues.remove(field.id) } label: { Image(systemName: "checkmark.circle").foregroundStyle(.orange) }
-                    .accessibilityLabel("Оставить это значение")
+                KXIconButton(title: "Оставить это значение", icon: "checkmark") { issues.remove(field.id) }
             }
         }
     }

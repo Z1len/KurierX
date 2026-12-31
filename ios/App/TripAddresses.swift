@@ -212,7 +212,9 @@ struct AddressBookView: View {
         }
         KXInput(title: "Поиск или новый адрес", text: $search)
         if !AddressMark.canonical(search).isEmpty {
-          Button("Открыть адрес") { chosen = search.trimmingCharacters(in: .whitespacesAndNewlines) }
+          KXPrimaryButton(title: "Открыть адрес", icon: "mappin.and.ellipse") {
+            chosen = search.trimmingCharacters(in: .whitespacesAndNewlines)
+          }
         }
         Toggle("Только сложные", isOn: $onlyHard)
         if visible.isEmpty { Text("Нет меток. Введи адрес или открой карточку заказа.").foregroundStyle(.secondary) }
@@ -233,7 +235,9 @@ struct AddressBookView: View {
     }
     .navigationTitle("Метки адресов")
     .navigationBarTitleDisplayMode(.inline)
-    .background(Color.kxBackground)
+    .kxPageBackground()
+    .kxBackButton()
+    .kxKeyboardDismissal()
     .sheet(isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } })) {
       if let chosen { TripAddressEditor(address: chosen) }
     }
@@ -281,7 +285,7 @@ struct TripAddressEditor: View {
           if publicMode {
             Text("Курьеры увидят только опубликованные метки. В Firebase уйдут хеш адреса, ID автора и выбранные метки.").font(.footnote)
             if !common.others.isEmpty { Text("От других курьеров · " + KXFlag.caption(common.others)).font(.footnote) }
-            Button("Выбрать как в личных") { shared = personal }
+            KXSecondaryButton(title: "Выбрать как в личных", icon: "doc.on.doc", compact: true) { shared = personal }
           } else {
             TextField("Личная заметка", text: $note, axis: .vertical)
               .lineLimit(2...5).textFieldStyle(.roundedBorder)
@@ -294,10 +298,11 @@ struct TripAddressEditor: View {
           }
         }.padding(16).disabled(busy)
       }
-      .background(Color.kxBackground)
+      .kxPageBackground()
       .navigationTitle("Метки адреса")
       .navigationBarTitleDisplayMode(.inline)
-      .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } } }
+      .kxBackButton()
+      .kxKeyboardDismissal()
       .task {
         do {
           owner = AddressMark.scope
@@ -365,12 +370,13 @@ struct TripAddressEditor: View {
           Text("🅿️ Парковка").tag("PARKING")
         }.pickerStyle(.segmented)
         HStack {
-          Button("Сохранить у себя") {
+          KXSecondaryButton(title: "Сохранить у себя", icon: "bookmark") {
             privatePins.append(KXPin(kind: kind, point: point)); self.point = nil; save(close: false)
           }
           if AddressMark.uid != nil {
-            Spacer()
-            Button("Опубликовать") { publish(pin: KXPin(kind: kind, point: point, shared: true)) }
+            KXPrimaryButton(title: "Опубликовать", icon: "square.and.arrow.up") {
+              publish(pin: KXPin(kind: kind, point: point, shared: true))
+            }
           }
         }
         Text("При публикации курьеры увидят координаты, Firebase получит хеш адреса и ID автора.").font(.caption)
@@ -385,10 +391,10 @@ struct TripAddressEditor: View {
         Text(pin.label + (pin.shared ? " · общая" : " · моя")).font(.subheadline)
         Spacer()
         if pin.own {
-          Button { deletePin = pin } label: { Image(systemName: "trash").frame(width: 40, height: 40) }
+          KXIconButton(title: "Удалить точку", icon: "trash", destructive: true) { deletePin = pin }
         }
-        Button { TripNavigator.open(address, point: pin.point) { message = $0 } } label: {
-          Image(systemName: "location.fill").frame(width: 40, height: 40)
+        KXIconButton(title: "Открыть точку в навигаторе", icon: "location.fill") {
+          TripNavigator.open(address, point: pin.point) { message = $0 }
         }
       }
     }

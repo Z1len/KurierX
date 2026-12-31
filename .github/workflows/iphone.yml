@@ -89,6 +89,7 @@ jobs:
           path: |
             ${{ runner.temp }}/first-launch*
             ${{ runner.temp }}/shift*
+            ${{ runner.temp }}/ux-*
             ${{ runner.temp }}/simulator*
             ${{ runner.temp }}/KurierX.log
             ${{ runner.temp }}/KurierXPortal.log

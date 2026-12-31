@@ -36,11 +36,24 @@ do {
         emit("SpringBoard ready: \(home)")
         exit(home ? 0 : 1)
     }
-    let expected = phase == "first-launch" ? ["какпользоваться", "понятноначатьработу", "начнисмену"] : ["fuelfinder", "смена", "трасса"]
+    let expected: [String]
+    switch phase {
+    case "first-launch": expected = ["какпользоваться", "понятноначатьработу", "начнисмену"]
+    case "shift": expected = ["fuelfinder", "смена", "трасса"]
+    case "ux-scan-plan": expected = ["новаятрасса", "нормазадана18", "сканироватьсписок"]
+    case "ux-scan-review": expected = ["сверкаистории", "совпадения2", "сканироватьисторию"]
+    case "ux-order-editor": expected = ["сверкадоставки", "сохранитьсверку", "удалитьзаказ"]
+    case "ux-more": expected = ["еще", "мойпрогресс", "аккаунт"]
+    case "ux-reports": expected = ["день", "месяц", "всевремя"]
+    default: emit("Unknown verification screen: \(phase)"); exit(3)
+    }
     let found = expected.filter { text.contains($0) }
     emit("UI \(phase): \(found.count)/\(expected.count) expected labels visible: \(found.joined(separator: ", "))")
     // Preserve the gates: tutorial on first launch, tab bar on control launch.
-    let passed = phase == "first-launch" ? found.contains("какпользоваться") && found.count >= 2 : found.contains("fuelfinder") && found.count >= 2
+    let passed: Bool
+    if phase == "first-launch" { passed = found.contains("какпользоваться") && found.count >= 2 }
+    else if phase == "shift" { passed = found.contains("fuelfinder") && found.count >= 2 }
+    else { passed = found.count == expected.count }
     if !passed { emit("Expected app UI not visible. SpringBoard visible: \(home)") }
     exit(passed ? 0 : home ? 4 : 1)
 } catch {
@@ -210,9 +223,9 @@ def check_launch(check_phase, arguments, wait_seconds):
     previous_pid = app_pid
     # The control launch has its own process and argument-domain preferences,
     # even when the normal first launch has failed or stayed on SpringBoard.
-    app_pid = launch(arguments, control=check_phase == "shift")
-    if check_phase == "shift" and app_pid == previous_pid:
-        raise CheckFailure("The control launch reused the first-launch process.")
+    app_pid = launch(arguments, control=check_phase != "first-launch")
+    if check_phase != "first-launch" and app_pid == previous_pid:
+        raise CheckFailure("An independent verification launch reused the previous process.")
     note(f"Application PID {app_pid}; waiting for the required {phase} UI.")
     deadline = min(work_deadline, time.monotonic() + wait_seconds)
     attempt = 0
@@ -309,6 +322,11 @@ try:
     for check_phase, arguments, wait_seconds in (
         ("first-launch", [], 150),
         ("shift", ["-kxGuideSeen", "YES", "-kxSplash", "NO"], 90),
+        ("ux-scan-plan", ["-kxVerifyScreen", "scan-plan"], 45),
+        ("ux-scan-review", ["-kxVerifyScreen", "scan-review"], 45),
+        ("ux-order-editor", ["-kxVerifyScreen", "order-editor"], 45),
+        ("ux-more", ["-kxVerifyScreen", "more"], 45),
+        ("ux-reports", ["-kxVerifyScreen", "reports"], 45),
     ):
         phase = check_phase
         if time.monotonic() >= work_deadline:
@@ -331,7 +349,7 @@ try:
     if failed:
         note("Failed launch checks: " + ", ".join(item[0] for item in phase_failures))
     else:
-        note("Both required application screens passed on the runner simulator.")
+        note("First launch, home and all five real-screen UI fixtures passed on the runner simulator.")
 except Exception as error:
     report_exception("FAILED", error)
 finally:

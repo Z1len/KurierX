@@ -92,17 +92,10 @@ struct ScannerView: View {
         }
 
         HStack(spacing: 12) {
-          Button {
+          KXSecondaryButton(title: "Камера", icon: "camera.fill", disabled: busy) {
             KXKeyboard.dismiss()
             showCamera = true
-          } label: {
-            Label("Камера", systemImage: "camera.fill")
-              .frame(maxWidth: .infinity)
-              .frame(height: 52)
           }
-          .buttonStyle(.plain)
-          .background(Color.kxSurface2, in: RoundedRectangle(cornerRadius: 16))
-          .overlay { RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.13)) }
 
           PhotosPicker(
             selection: $selectedPhotos,
@@ -110,12 +103,9 @@ struct ScannerView: View {
             matching: .images
           ) {
             Label("Галерея", systemImage: "photo.on.rectangle.angled")
-              .fontWeight(.semibold)
-              .foregroundStyle(Color.kxBackground)
-              .frame(maxWidth: .infinity)
-              .frame(height: 52)
-              .background(Color.kxGreen, in: RoundedRectangle(cornerRadius: 16))
           }
+          .buttonStyle(KXActionButtonStyle(tone: .secondary))
+          .disabled(busy)
         }
 
         if busy {

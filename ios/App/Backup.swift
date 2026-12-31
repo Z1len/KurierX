@@ -871,8 +871,9 @@ struct BackupView: View {
     }
     .navigationTitle("Резервные копии")
     .navigationBarTitleDisplayMode(.inline)
-    .background(Color.kxBackground)
-    .scrollDismissesKeyboard(.interactively)
+    .kxPageBackground()
+    .kxBackButton()
+    .kxKeyboardDismissal()
     .onAppear { reload() }
     .fileExporter(isPresented: $exporting, document: document, contentType: .data, defaultFilename: filename) { result in
       document = nil
@@ -933,8 +934,9 @@ struct BackupView: View {
             do { open(url, password: try KXAutoBackup.password(create: false)) }
             catch { message = error.localizedDescription }
           } label: {
-            Label(url.deletingPathExtension().lastPathComponent, systemImage: "clock.arrow.circlepath").padding(.vertical, 6)
+            Label(url.deletingPathExtension().lastPathComponent, systemImage: "clock.arrow.circlepath")
           }
+          .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
         }
       }
     }
@@ -955,7 +957,7 @@ struct BackupView: View {
         LabeledContent("Уже есть", value: String(archive.count - previewCount))
         Toggle("Добавить отсутствующие настройки и ставки", isOn: $settings)
         KXPrimaryButton(title: "Восстановить", disabled: previewCount == 0 && !settings) { confirm = true }
-        Button("Отмена") { pending = nil; message = "" }
+        KXSecondaryButton(title: "Отмена", icon: "xmark") { pending = nil; message = "" }
       }
     }
   }

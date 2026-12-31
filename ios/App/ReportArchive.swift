@@ -191,7 +191,9 @@ private struct KXHistoryChart: View {
                         .font(.subheadline.monospacedDigit())
                 }
             }
-            if selected != nil { Button("Итоги периода") { selected = nil }.font(.caption) }
+            if selected != nil {
+                KXSecondaryButton(title: "Итоги периода", icon: "chart.bar", compact: true) { selected = nil }
+            }
         }.onChange(of: lanes.map(\.id)) { _, _ in selected = nil }
     }
 }
@@ -386,8 +388,9 @@ struct MonthlyArchiveView: View {
                         Button("По \(day)-е число") { full = false }
                         Button("Полные месяцы") { full = true }
                     } label: {
-                        Text(full ? "Полностью" : "По \(day)-е").font(.subheadline)
+                        Label(full ? "Полностью" : "По \(day)-е", systemImage: "chevron.down").font(.subheadline)
                     }
+                    .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
                 }
                 KXHistoryChart(lanes: laneData, metric: metric)
                 if pair == .pair && laneData.count == 2 {
@@ -614,9 +617,8 @@ private struct PhaseArchiveView: View {
                 }
                 Divider()
                 HStack {
-                    Button("Трасса") { details = row.trip }
-                    Spacer()
-                    Button("Изменить время") { edit = row.trip }
+                    KXSecondaryButton(title: "Трасса", icon: "point.topleft.down.to.point.bottomright.curvepath", compact: true) { details = row.trip }
+                    KXSecondaryButton(title: "Изменить время", icon: "clock", compact: true) { edit = row.trip }
                 }
             }
         }
@@ -658,7 +660,7 @@ struct RoutePhaseEditor: View {
             }
             .navigationTitle("Время трассы")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } } }
+            .kxBackButton()
         }
     }
 
@@ -936,7 +938,7 @@ private struct DistrictArchiveView: View {
         .task(id: taskID) { await reload() }
         .fullScreenCover(isPresented: $expanded) {
             NavigationStack {
-                map(visible).toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { expanded = false } } }
+                map(visible).kxBackButton { expanded = false }
             }
         }
     }

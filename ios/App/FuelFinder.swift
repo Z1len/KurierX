@@ -119,6 +119,7 @@ enum FuelRanking {
 struct FuelFinderView: View {
   private let depot: String?
   private let knownPoints: [String: KXPoint]
+  private let stopNumbers: [Int]
   private struct SearchInput: Sendable {
     let id: UUID
     let start: String
@@ -144,11 +145,14 @@ struct FuelFinderView: View {
   @State private var task: Task<Void, Never>?
   @State private var chosen: String?
   @State private var expanded = true
+  @State private var otherStations = false
+  @AppStorage("kxMapProvider") private var mapProvider = "Apple"
   @StateObject private var gps = TripGPS()
 
-  init(stops: [String] = [], depot: String? = nil, knownPoints: [String: KXPoint] = [:]) {
+  init(stops: [String] = [], depot: String? = nil, knownPoints: [String: KXPoint] = [:], stopNumbers: [Int] = []) {
     self.depot = depot
     self.knownPoints = knownPoints
+    self.stopNumbers = stopNumbers
     _stops = State(initialValue: stops)
     _mode = State(initialValue: stops.isEmpty ? 0 : 2)
   }
@@ -162,30 +166,76 @@ struct FuelFinderView: View {
   }
   var body: some View {
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 15) {
-        DisclosureGroup("Параметры поиска", isExpanded: $expanded) { controls }
+      LazyVStack(alignment: .leading, spacing: 14) {
+        HStack {
+          KXHeader(title: "FuelFinder")
+          KXIconButton(title: "Адреса и навигатор", icon: "slider.horizontal.3", disabled: busy) {
+            expanded.toggle()
+          }
+        }
+        HStack {
+          Text(stops.isEmpty ? "ПОИСК АЗС" : "ТРАССА / \(stops.count) ТОЧЕК")
+            .font(.caption.bold()).tracking(1).foregroundStyle(Color.kxGreen)
+          Spacer()
+          Text(stops.isEmpty ? "Отдельный поиск" : "В пути")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+        if stops.isEmpty || expanded {
+          Picker("Режим", selection: $mode) {
+            Text("Рядом").tag(0)
+            Text("По пути").tag(1)
+            if !stops.isEmpty { Text("Кольцо").tag(2) }
+          }
+          .pickerStyle(.segmented)
+          .disabled(busy)
+        }
+        brandFilters
+        if expanded || results.isEmpty { controls }
         if busy {
-          HStack { ProgressView(); Text(stage).font(.footnote); Spacer(); Button("Остановить") { stop() } }
+          KXCard {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack { ProgressView(); Text(stage).font(.subheadline.bold()) }
+              if !results.isEmpty && results.allSatisfy({ $0.travel == nil }) {
+                Text("Пока показаны ближайшие АЗС по прямой.").font(.caption).foregroundStyle(.secondary)
+              }
+              KXSecondaryButton(title: "Остановить поиск", icon: "stop.fill", compact: true) { stop() }
+            }
+          }
         }
         if !warning.isEmpty { Text(warning).font(.footnote).foregroundStyle(.orange) }
         if let hit = shown.first(where: { $0.id == chosen }) ?? shown.first {
           result(hit)
-          Text("Другие АЗС").font(.title3.bold())
-          ForEach(shown.filter { $0.id != hit.id }) { row in
-            Button { chosen = row.id } label: { summary(row) }.buttonStyle(.plain)
+          if otherStations {
+            Text("Другие АЗС").font(.title3.bold())
+            ForEach(shown.filter { $0.id != hit.id }) { row in
+              Button { chosen = row.id; otherStations = false } label: { summary(row) }.buttonStyle(.plain)
+            }
           }
         } else if !results.isEmpty {
-          Button("В пределах \(limit) км АЗС нет. Показать все") { limit = 0 }
+          KXCard {
+            VStack(alignment: .leading, spacing: 12) {
+              Text("В пределах \(limit) км среди найденных АЗС нет подходящих.").foregroundStyle(.secondary)
+              KXSecondaryButton(title: "Показать без ограничения", icon: "line.3.horizontal.decrease.circle") { limit = 0 }
+            }
+          }
         }
         Text("Каталог ČEPRO от 29.04.2026").font(.caption).foregroundStyle(.secondary)
-      }.padding(16)
+      }.padding(18)
     }
-    .background(Color.kxBackground)
-    .navigationTitle("FuelFinder")
+    .kxPageBackground()
     .navigationBarTitleDisplayMode(.inline)
-    .kxBackButton(enabled: !stops.isEmpty)
+    .kxBackButton(enabled: !stops.isEmpty || depot != nil)
+    .toolbar(stops.isEmpty && depot == nil ? .hidden : .visible, for: .navigationBar)
     .kxKeyboardDismissal()
     .onDisappear { stop() }
+    .onChange(of: mode) { _, _ in resetResults() }
+    .onChange(of: euro) { _, _ in resetResults() }
+    .onChange(of: robin) { _, _ in resetResults() }
+    .onChange(of: start) { _, _ in resetResults() }
+    .onChange(of: end) { _, _ in resetResults() }
+    .onChange(of: stops) { _, _ in resetResults() }
+    .onChange(of: includeDepot) { _, _ in resetResults() }
+    .onChange(of: limit) { _, _ in chosen = nil; otherStations = false }
     .onReceive(gps.$fix) { fix in
       guard busy, let input = waitingForGPS, generation == input.id, let c = fix?.coordinate else { return }
       waitingForGPS = nil; gps.stop()
@@ -196,36 +246,59 @@ struct FuelFinderView: View {
     }
   }
 
-  private var controls: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Picker("Режим", selection: $mode) {
-        Text("Рядом").tag(0)
-        Text("По пути").tag(1)
-        if !stops.isEmpty { Text("По трассе").tag(2) }
-      }.pickerStyle(.segmented)
-      HStack {
-        KXChip(title: "EuroOil", selected: euro) { euro.toggle() }
-        KXChip(title: "RobinOil", selected: robin) { robin.toggle() }
-        Spacer()
-        Picker("До АЗС", selection: $limit) {
-          ForEach([0,5,10,20,30,50,100], id: \.self) { Text($0 == 0 ? "∞ км" : "\($0) км") }
+  private var brandFilters: some View {
+    HStack(spacing: 7) {
+      KXChip(title: "EuroOil", selected: euro) { euro.toggle() }
+      KXChip(title: "RoBiN OIL", selected: robin) { robin.toggle() }
+      Spacer(minLength: 0)
+      Menu {
+        Picker("Максимум до АЗС", selection: $limit) {
+          ForEach([0,5,10,20,30,50,100], id: \.self) { value in
+            Text(value == 0 ? "Без ограничения" : "\(value) км").tag(value)
+          }
+        }
+      } label: {
+        HStack(spacing: 4) {
+          Image(systemName: "speedometer")
+          Text(limit == 0 ? "∞ км" : "\(limit) км")
+          Image(systemName: "chevron.down").font(.caption2.bold())
         }
       }
+      .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
+    }
+    .disabled(busy)
+  }
+
+  private var controls: some View {
+    VStack(alignment: .leading, spacing: 12) {
       KXInput(title: "Старт · пусто для GPS", text: $start)
       if mode == 1 { KXInput(title: "Куда едем", text: $end) }
       if mode == 2 {
-        DisclosureGroup("Проверить адреса · \(stops.count)") {
-          ForEach(stops.indices, id: \.self) { i in KXInput(title: "Точка \(i+1)", text: $stops[i]) }
-          Text("Правки действуют только для поиска АЗС.").font(.caption)
+        KXCard {
+          DisclosureGroup {
+            VStack(spacing: 10) {
+              ForEach(stops.indices, id: \.self) { i in KXInput(title: "Точка \(i+1)", text: $stops[i]) }
+              Text("Правки действуют только для поиска АЗС.").font(.caption).foregroundStyle(.secondary)
+            }.padding(.top, 10)
+          } label: {
+            Label("Проверить адреса · \(stops.count)", systemImage: "point.topleft.down.curvedto.point.bottomright.up")
+              .font(.subheadline.bold()).foregroundStyle(.white)
+          }
         }
         if depot != nil { Toggle("Учесть возврат на склад", isOn: $includeDepot) }
       }
-      TripNavigationPicker()
+      HStack {
+        Label("Навигатор", systemImage: "location.fill").font(.subheadline.bold())
+        Spacer()
+        TripNavigationPicker().labelsHidden()
+      }
+      .padding(12)
+      .background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 14))
       Text("Адреса обрабатывает Apple, координаты для расчёта дорог получает OSRM.").font(.caption).foregroundStyle(.secondary)
-      KXPrimaryButton(title: "Найти АЗС", icon: "fuelpump.fill", disabled: (!euro && !robin) || destinations.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+      KXPrimaryButton(title: busy ? "Ищу АЗС…" : (mode == 2 ? "Найти по кольцу" : mode == 1 ? "Найти по пути" : "Найти рядом"), icon: "fuelpump.fill", disabled: (!euro && !robin) || destinations.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
         stop()
         KXKeyboard.dismiss()
-        warning = ""; results = []; chosen = nil; path = []; busy = true
+        warning = ""; results = []; chosen = nil; otherStations = false; path = []; busy = true
         let input = SearchInput(id: UUID(), start: start.trimmingCharacters(in: .whitespacesAndNewlines),
                                 destinations: destinations, euro: euro, robin: robin)
         generation = input.id; waypoints = input.destinations
@@ -233,40 +306,113 @@ struct FuelFinderView: View {
           stage = "Определяю местоположение…"; waitingForGPS = input; gps.request()
         } else { search(from: nil, input: input) }
       }
-    }.padding(.top, 12).disabled(busy)
+      if !euro && !robin { Text("Выбери хотя бы одну сеть АЗС.").font(.caption).foregroundStyle(Color.kxGreen) }
+    }.disabled(busy)
   }
 
   private func result(_ hit: FuelResult) -> some View {
     VStack(alignment: .leading, spacing: 12) {
-      summary(hit)
+      FuelMap(hit: hit, path: path).frame(height: 226).clipShape(RoundedRectangle(cornerRadius: 16)).id(hit.id)
       if let leg = hit.leg, waypoints.indices.contains(leg) {
-        Text("Заезд перед точкой \(leg + 1) · \(waypoints[leg])").font(.subheadline)
-        Text("Дополнительно \(km(hit.extra ?? 0)) и \(minutes(hit.detour ?? 0)), включая 5 мин на заправку.").font(.footnote)
+        HStack {
+          Text(legTitle(leg)).font(.title3.bold())
+          Spacer(minLength: 0)
+          Label("По пути", systemImage: "checkmark")
+            .font(.caption.bold())
+            .foregroundStyle(Color(red: 83 / 255, green: 222 / 255, blue: 178 / 255))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Color(red: 17 / 255, green: 43 / 255, blue: 37 / 255), in: RoundedRectangle(cornerRadius: 8))
+        }
+        Text("Дальше · \(waypoints[leg])").font(.caption).foregroundStyle(.secondary)
+      } else {
+        HStack {
+          Text("Ближайшие АЗС").font(.title3.bold())
+          Spacer()
+          Text(hit.travel == nil ? "По прямой" : "По дороге").font(.caption).foregroundStyle(.secondary)
+        }
       }
-      FuelMap(hit: hit, path: path).frame(height: 224).clipShape(RoundedRectangle(cornerRadius: 16)).id(hit.id)
-      KXPrimaryButton(title: "В навигатор", icon: "location.fill") {
-        TripNavigator.open(hit.station.address, point: hit.station.point) { warning = $0 }
+      KXCard {
+        VStack(alignment: .leading, spacing: 12) {
+          stationLabel(hit, selected: true)
+          if let detour = hit.detour {
+            Divider()
+            HStack {
+              metric("+" + km(hit.extra ?? 0), title: "К маршруту")
+              Spacer()
+              metric("5 мин", title: "Заправка")
+              Spacer()
+              metric(km(hit.distance), title: "До АЗС")
+            }
+            Label("В \(minutes(detour)) включены заезд и заправка.", systemImage: "clock")
+              .font(.caption).foregroundStyle(.secondary)
+          }
+        }
       }
+      HStack(spacing: 9) {
+        if shown.count > 1 {
+          KXSecondaryButton(title: otherStations ? "Свернуть" : "Другие АЗС", icon: "list.bullet") { otherStations.toggle() }
+        }
+        KXPrimaryButton(title: "Открыть в \(mapProvider)", icon: "location.fill") {
+          TripNavigator.open(hit.station.address, point: hit.station.point) { warning = $0 }
+        }
+      }
+      Text("Навигатор откроет только АЗС. Сменить навигатор можно в фильтрах.")
+        .font(.caption).foregroundStyle(.secondary)
     }
   }
+
+  private func legTitle(_ leg: Int) -> String {
+    if mode == 1 { return "По пути к цели" }
+    if leg == 0 { return "Перед доставкой №\(stopNumbers.first ?? 1)" }
+    let number = stopNumbers.indices.contains(leg - 1) ? stopNumbers[leg - 1] : leg
+    return "После доставки №\(number)"
+  }
+
+  private func metric(_ value: String, title: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(value).font(.subheadline.bold())
+      Text(title).font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
   private func summary(_ row: FuelResult) -> some View {
-    HStack {
+    stationLabel(row, selected: false)
+      .padding(14).background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 14))
+      .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.kxOutline, lineWidth: 1))
+  }
+
+  private func stationLabel(_ row: FuelResult, selected: Bool) -> some View {
+    HStack(spacing: 10) {
+      Image(systemName: "fuelpump.fill")
+        .font(.system(size: 21))
+        .foregroundStyle(selected ? Color.kxGreen : .blue)
+        .frame(width: 42, height: 42)
+        .background((selected ? Color.kxGreen : .blue).opacity(0.11), in: RoundedRectangle(cornerRadius: 13))
       VStack(alignment: .leading, spacing: 4) {
-        Text("\(row.station.brand) · \(row.station.name)").font(.headline)
-        Text(row.station.address).font(.footnote).foregroundStyle(.secondary)
+        Text("\(row.station.brand == "RobinOil" ? "RoBiN OIL" : row.station.brand) · \(row.station.name)")
+          .font(.subheadline.bold()).lineLimit(2)
+        Text(row.station.address).font(.caption).foregroundStyle(.secondary).lineLimit(selected ? 3 : 2)
       }
-      Spacer()
+      Spacer(minLength: 0)
       VStack(alignment: .trailing, spacing: 4) {
-        if let delay = row.detour { Text("+\(minutes(delay))").foregroundStyle(Color.kxGreen).bold() }
+        if let delay = row.detour {
+          Text("+\(minutes(delay))")
+            .foregroundStyle(Color(red: 83 / 255, green: 222 / 255, blue: 178 / 255)).bold()
+        }
         Text(km(row.distance)).font(.subheadline.bold())
         Text(row.travel.map(minutes) ?? "по прямой").font(.caption)
       }.fixedSize()
-    }.padding(12).background(Color.kxSurface, in: RoundedRectangle(cornerRadius: 14))
+    }
   }
 
   private func stop() {
     generation = UUID(); waitingForGPS = nil
     task?.cancel(); task = nil; gps.stop(); busy = false; stage = ""
+  }
+  private func resetResults() {
+    stop()
+    results = []; chosen = nil; path = []; warning = ""
+    otherStations = false; expanded = true
   }
   private func km(_ meters: Double) -> String { KXFormat.number(meters / 1000) + " км" }
   private func minutes(_ seconds: Double) -> String { "\(Int(ceil(seconds / 60))) мин" }

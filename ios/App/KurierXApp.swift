@@ -28,13 +28,27 @@ struct KurierXApp: App {
 
     _session = StateObject(wrappedValue: SessionStore())
     _developerAccess = StateObject(wrappedValue: DeveloperAccess())
+    #if DEBUG && targetEnvironment(simulator)
+    modelContainer = PersistenceFactory.makeContainer(inMemory: KXUIVerification.screen != nil)
+    if KXUIVerification.screen != nil { KXUIVerification.seed(modelContainer.mainContext) }
+    #else
     modelContainer = PersistenceFactory.makeContainer()
+    #endif
   }
 
   var body: some Scene {
     WindowGroup {
-      RootView()
-        .modifier(KXMediaOverlay())
+      Group {
+        #if DEBUG && targetEnvironment(simulator)
+        if let screen = KXUIVerification.screen {
+          KXUIVerificationView(screen: screen)
+        } else {
+          RootView().modifier(KXMediaOverlay())
+        }
+        #else
+        RootView().modifier(KXMediaOverlay())
+        #endif
+      }
         .environmentObject(session)
         .environmentObject(developerAccess)
         .preferredColorScheme(.dark)
@@ -47,7 +61,7 @@ struct KurierXApp: App {
 enum PersistenceFactory {
   static var recoveryMessage: String?
 
-  static func makeContainer() -> ModelContainer {
+  static func makeContainer(inMemory: Bool = false) -> ModelContainer {
     let schema = Schema([
       Shift.self,
       Route.self,
@@ -62,6 +76,12 @@ enum PersistenceFactory {
       AuditEntry.self,
       AppPreference.self, AddressMark.self, PortalReading.self,
     ])
+
+    // Verification screens must never read or write an installed user's store.
+    if inMemory {
+      let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+      return try! ModelContainer(for: schema, configurations: [config])
+    }
 
     do {
       return try ModelContainer(for: schema)

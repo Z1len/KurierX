@@ -38,6 +38,7 @@ struct AuditLogView: View {
     }
     .navigationTitle("Журнал")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
   }
 }
@@ -73,7 +74,9 @@ struct TrashView: View {
       LazyVStack(alignment: .leading, spacing: 12) {
         Text("Удалённые записи не участвуют в расчётах. Восстановление смены вернёт и удалённые вместе с ней трассы.").font(.footnote).foregroundStyle(.secondary)
         if !problem.isEmpty { KXErrorText(text: problem) }
-        if !developerAccess.isUnlocked { Button("Включить расширенный режим") { unlock = true } }
+        if !developerAccess.isUnlocked {
+          KXSecondaryButton(title: "Включить расширенный режим", icon: "lock.open") { unlock = true }
+        }
         routesAndOrders
         money
         trash("Цели", goals.filter { $0.deletedAt != nil }) { item in
@@ -86,6 +89,7 @@ struct TrashView: View {
     }
     .navigationTitle("Корзина")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $unlock) { InlineDeveloperAccess() }
   }
@@ -141,10 +145,9 @@ struct TrashView: View {
   }
   private func restore(_ title: String, _ id: UUID, action: @escaping () throws -> Void) -> some View {
     KXCard {
-      HStack {
+      VStack(alignment: .leading, spacing: 10) {
         Text(title).font(.subheadline)
-        Spacer()
-        Button("Восстановить") {
+        KXSecondaryButton(title: "Восстановить", icon: "arrow.uturn.backward", compact: true) {
           guard developerAccess.isUnlocked else { unlock = true; return }
           do {
             try action()
@@ -152,7 +155,7 @@ struct TrashView: View {
             try context.save()
             problem = ""
           } catch { context.rollback(); problem = error.localizedDescription }
-        }.font(.subheadline)
+        }
       }
     }
   }
@@ -164,7 +167,6 @@ struct InlineDeveloperAccess: View {
   var body: some View {
     NavigationStack {
       DeveloperModeView()
-        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } } }
         .onChange(of: access.isUnlocked) { _, unlocked in if unlocked { dismiss() } }
     }.presentationDetents([.medium, .large])
   }
@@ -300,6 +302,7 @@ struct DeveloperModeView: View {
     .kxDismissKeyboardOnTap()
     .navigationTitle("Расширенный режим")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .toolbar { KeyboardDoneToolbar() }
     .onAppear {
@@ -399,6 +402,7 @@ struct KilometerOverviewView: View {
     }
     .navigationTitle("Километраж")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
   }
 }

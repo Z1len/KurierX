@@ -39,14 +39,20 @@ struct FinanceListView: View {
   var body: some View {
     ScrollView {
       VStack(spacing: 12) {
-        KXHeader(title: title, subtitle: "Добавление вручную, камерой или через OCR")
+        KXHeader(title: title)
 
-        HStack(spacing: 12) {
-          KXSecondaryButton(title: "Вручную", icon: "square.and.pencil") {
-            showManual = true
-          }
-          KXPrimaryButton(title: "По фото / OCR", icon: "camera.fill") {
-            showOCR = true
+        KXCard {
+          VStack(alignment: .leading, spacing: 12) {
+            Text(filter == .penalty ? "Всего удержаний" : "Всего").foregroundStyle(.secondary)
+            Text((filter == .penalty ? "− " : "") + KXFormat.money(visibleEntries.reduce(Int64(0)) { $0 + $1.amountHellers }))
+              .font(.system(size: 32, weight: .bold))
+              .foregroundStyle(filter == .penalty ? Color.kxDanger : Color.kxGreen)
+            KXPrimaryButton(title: "Добавить вручную", icon: "plus") { showManual = true }
+            KXSecondaryButton(title: "Импортировать фото", icon: "photo.on.rectangle") { showOCR = true }
+            if filter == .positive {
+              Text("Компенсации хранятся здесь вместе с бонусами. Напоминание о компенсации само по себе не начисляет деньги.")
+                .font(.caption).foregroundStyle(.secondary)
+            }
           }
         }
 
@@ -73,6 +79,7 @@ struct FinanceListView: View {
                 Text((entry.kind.positive ? "+ " : "− ") + KXFormat.money(entry.amountHellers))
                   .font(.headline)
                   .foregroundStyle(entry.kind.positive ? Color.kxGreen : .red)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
               }
             }
           }
@@ -83,6 +90,7 @@ struct FinanceListView: View {
     }
     .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $showManual) {
       FinancialEditorSheet(entry: nil, defaultKind: filter == .positive ? .bonus : .penalty)
@@ -223,15 +231,12 @@ struct FinanceOCRImportSheet: View {
           KXHeader(
             title: "Добавить по фото / OCR", subtitle: "Распознанные данные сначала проверяются")
           HStack(spacing: 12) {
-            KXSecondaryButton(title: "Камера", icon: "camera.fill") { showCamera = true }
+            KXSecondaryButton(title: "Камера", icon: "camera.fill", disabled: busy) { showCamera = true }
             PhotosPicker(selection: $photoItem, matching: .images) {
               Label("Галерея", systemImage: "photo.fill")
-                .fontWeight(.semibold)
-                .foregroundStyle(Color.kxBackground)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(Color.kxGreen, in: RoundedRectangle(cornerRadius: 15))
             }
+            .buttonStyle(KXActionButtonStyle(tone: .primary))
+            .disabled(busy)
           }
           if busy { ProgressView("Распознаю…") }
           KXCard {
@@ -398,6 +403,7 @@ struct AutoExpensesView: View {
     }
     .navigationTitle("Авторасходы")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $showAdd) {
       AutoExpenseEditorSheet(entry: nil)
@@ -558,13 +564,18 @@ struct AdvancesView: View {
       VStack(spacing: 12) {
         KXHeader(title: "Авансы", subtitle: "Полученные авансы и возвраты")
         KXCard {
-          LabeledContent(
-            "Всего авансов",
-            value: KXFormat.money(visible.reduce(Int64(0)) { $0 + $1.amountHellers })
-          )
-          .font(.headline)
+          VStack(alignment: .leading, spacing: 12) {
+            Text("Получено авансами").foregroundStyle(.secondary)
+            Text(KXFormat.money(visible.reduce(Int64(0)) { $0 + $1.amountHellers }))
+              .font(.system(size: 32, weight: .bold))
+            Text("Аванс уменьшает только сумму, которую ещё должны выплатить.")
+              .font(.caption).foregroundStyle(.secondary)
+            KXPrimaryButton(title: "Добавить аванс", icon: "plus") { showAdd = true }
+          }
         }
-        KXPrimaryButton(title: "Добавить аванс", icon: "plus.circle.fill") { showAdd = true }
+        if visible.isEmpty {
+          KXCard { Text("Авансов пока нет.").foregroundStyle(.secondary) }
+        }
         ForEach(visible) { entry in
           Button {
             selectedEntry = entry
@@ -577,6 +588,7 @@ struct AdvancesView: View {
                 }
                 Spacer()
                 Text(KXFormat.money(entry.amountHellers)).font(.headline)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
               }
             }
           }
@@ -587,6 +599,7 @@ struct AdvancesView: View {
     }
     .navigationTitle("Авансы")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $showAdd) { AdvanceEditorSheet(entry: nil) }
     .sheet(item: $selectedEntry) { AdvanceEditorSheet(entry: $0) }
@@ -752,6 +765,7 @@ struct SalaryView: View {
     }
     .navigationTitle("Зарплата")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $showAdd) { SalaryPaymentEditorSheet(payment: nil) }
     .sheet(item: $selectedPayment) { SalaryPaymentEditorSheet(payment: $0) }
@@ -896,6 +910,7 @@ struct GoalsView: View {
     }
     .navigationTitle("Цели")
     .navigationBarTitleDisplayMode(.inline)
+    .kxBackButton()
     .kxPageBackground()
     .sheet(isPresented: $showAdd) { GoalEditorSheet(goal: nil) }
     .sheet(item: $selectedGoal) { GoalEditorSheet(goal: $0) }

@@ -11,8 +11,10 @@ final class Customer {
     var bags: Int
     var tipsHellers: Int64?
     var cargo: String?
-    init(address: String, name: String, bags: Int = -1, tip: Int64? = nil, cargo: String? = nil) {
+    var deliveredAt: Date?
+    var position: Int = 0
+    init(address: String, name: String, bags: Int = -1, tip: Int64? = nil, cargo: String? = nil, deliveredAt: Date? = nil) {
         id = UUID(); self.address = address; displayName = name
-        self.bags = bags; tipsHellers = tip; self.cargo = cargo
+        self.bags = bags; tipsHellers = tip; self.cargo = cargo; self.deliveredAt = deliveredAt
     }
 }

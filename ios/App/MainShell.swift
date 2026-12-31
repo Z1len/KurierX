@@ -36,7 +36,7 @@ struct MainShell: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
             HStack(spacing: 0) {
                 ForEach(tabs.indices, id: \.self) { i in
-                    Button { tab = i } label: {
+                    Button { KXKeyboard.dismiss(); tab = i } label: {
                         VStack(spacing: 4) {
                             Capsule().frame(width: 32, height: 3).opacity(tab == i ? 1 : 0).padding(.bottom,5)
                             Image(systemName: tabs[i].1).font(.system(size: 21,weight:.semibold)).frame(height:25)
@@ -157,7 +157,8 @@ struct ShiftHome: View {
                             HStack {
                                 Text("Смена активна").font(.title3.bold())
                                 Spacer()
-                                Button("\(shift.plannedRings) кол.  ✎") { edit = true }
+                                Button { edit = true } label: { Label("\(shift.plannedRings) кол.", systemImage: "pencil") }
+                                    .buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
                             }
                             if draft != nil { Text("Сначала заверши открытую трассу.").foregroundStyle(.secondary) }
                             KXPrimaryButton(title: "Закрыть смену", icon: "stop.fill", disabled: draft != nil) { close = true }
@@ -194,14 +195,16 @@ struct ShiftHome: View {
                 Text(Date.now.formatted(.dateTime.weekday(.abbreviated).day().month(.wide).locale(Locale(identifier:"ru_RU"))))
                     .font(.subheadline).foregroundStyle(.secondary)
                 NavigationLink { CalendarViewKX() } label: {
-                    Image(systemName:"calendar").font(.title3.bold()).foregroundStyle(.white).frame(width:40,height:44)
-                }.accessibilityLabel("Календарь смен")
+                    Image(systemName:"calendar")
+                }.buttonStyle(KXIconButtonStyle()).accessibilityLabel("Календарь смен")
             }
             HStack {
                 Text(active == nil ? "Моя смена" : draft == nil ? "Смена идёт" : "Трасса открыта")
                     .font(.system(size:26,weight:.bold)).minimumScaleFactor(0.8).lineLimit(1)
                 Spacer()
-                NavigationLink("Сверка Rohlík") { PortalImportView() }.font(.subheadline.weight(.semibold))
+                NavigationLink { PortalImportView() } label: {
+                    Label("Сверка Rohlík", systemImage: "checkmark.rectangle")
+                }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true, fullWidth: false))
             }
             Color.kxBackground.aspectRatio(2.45,contentMode:.fit)
                 .overlay { KXArtwork(name:"kx_van").scaledToFill() }.clipped()
@@ -223,15 +226,18 @@ struct ShiftHome: View {
                 if let draft {
                     Text(draft.startedAt == nil ? "Можно выезжать" : "Трасса в пути").font(.headline)
                     KXPrimaryButton(title:"Вернуться к незаконченной трассе",action:openTrip)
-                    HStack {
-                        NavigationLink("Изменить клиентов") { LiveScanView(route:draft) }
-                        Spacer()
-                        Button("Удалить трассу",role:.destructive) { confirmRemove = true }
-                    }.font(.subheadline)
+                    HStack(spacing: 10) {
+                        NavigationLink { LiveScanView(route:draft) } label: {
+                            Label("Клиенты", systemImage: "list.bullet")
+                        }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
+                        KXSecondaryButton(title: "Удалить трассу", icon: "trash", destructive: true, compact: true) { confirmRemove = true }
+                    }
                 } else if shift.simple {
                     Text("Упрощённая смена").font(.headline)
                     if closed.isEmpty { KXPrimaryButton(title:"Считать историю за день",action:openTrip) }
-                    else { NavigationLink("История подтверждена · открыть") { ClosedTripsView(shiftID: today?.id) } }
+                    else { NavigationLink { ClosedTripsView(shiftID: today?.id) } label: {
+                        KXSectionRow(title: "История подтверждена", subtitle: "Открыть закрытые трассы", icon: "checkmark.circle.fill")
+                    }.buttonStyle(.plain) }
                 } else {
                     if let date = shift.rampAt ?? shift.queuedAt {
                         HStack {
@@ -247,11 +253,14 @@ struct ShiftHome: View {
                     } else {
                         KXPrimaryButton(title:"Сканировать заказы",icon:"viewfinder", action:openTrip)
                     }
-                    HStack {
-                        Button("Исправить время") { edit = true }
-                        Spacer()
-                        if !closed.isEmpty { NavigationLink("Прошлая трасса") { ClosedTripsView(shiftID: today?.id) } }
-                    }.font(.subheadline)
+                    HStack(spacing: 10) {
+                        KXSecondaryButton(title: "Исправить время", icon: "clock", compact: true) { edit = true }
+                        if !closed.isEmpty {
+                            NavigationLink { ClosedTripsView(shiftID: today?.id) } label: {
+                                Label("Прошлая трасса", systemImage: "clock.arrow.circlepath")
+                            }.buttonStyle(KXActionButtonStyle(tone: .secondary, compact: true))
+                        }
+                    }
                 }
             }
         }
@@ -311,22 +320,24 @@ struct StageEditor: View {
                 if shift.queuedAt != nil { DatePicker("Очередь",selection:$queue,displayedComponents:[.date,.hourAndMinute]) }
                 if shift.rampAt != nil { DatePicker("Рампа",selection:$ramp,displayedComponents:[.date,.hourAndMinute]) }
                 KXErrorText(text:notice)
-            }.navigationTitle("Этапы смены")
-                .toolbar {
-                    ToolbarItem(placement:.cancellationAction) { Button("Назад") { dismiss() } }
-                    ToolbarItem(placement:.confirmationAction) {
-                        Button("Сохранить") {
-                            if shift.queuedAt != nil && (queue < (shift.startedAt ?? shift.date).addingTimeInterval(-60) || queue > Date.now || (shift.rampAt != nil && (ramp < queue || ramp > Date.now))) {
-                                notice = "Проверь порядок отметок в пределах смены."; return
-                            }
-                            shift.plannedRings = plan
-                            if shift.queuedAt != nil { shift.queuedAt = queue }
-                            if shift.rampAt != nil { shift.rampAt = ramp }
-                            do { try context.save(); dismiss() } catch { notice = error.localizedDescription }
-                        }
-                    }
-                }.onAppear { plan = shift.plannedRings; queue = shift.queuedAt ?? .now; ramp = shift.rampAt ?? .now }
+            }.scrollContentBackground(.hidden).kxPageBackground()
+                .navigationTitle("Этапы смены").navigationBarTitleDisplayMode(.inline).kxBackButton()
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    KXPrimaryButton(title: "Сохранить", icon: "checkmark", action: saveStage)
+                        .padding(16).background(Color.kxBackground)
+                }
+                .onAppear { plan = shift.plannedRings; queue = shift.queuedAt ?? .now; ramp = shift.rampAt ?? .now }
         }.presentationDetents([.medium,.large])
+    }
+
+    private func saveStage() {
+        if shift.queuedAt != nil && (queue < (shift.startedAt ?? shift.date).addingTimeInterval(-60) || queue > Date.now || (shift.rampAt != nil && (ramp < queue || ramp > Date.now))) {
+            notice = "Проверь порядок отметок в пределах смены."; return
+        }
+        shift.plannedRings = plan
+        if shift.queuedAt != nil { shift.queuedAt = queue }
+        if shift.rampAt != nil { shift.rampAt = ramp }
+        do { try context.save(); dismiss() } catch { notice = error.localizedDescription }
     }
 }
 

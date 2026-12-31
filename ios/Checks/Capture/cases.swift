@@ -31,6 +31,18 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
     Calendar.current.date(bySettingHour: hour, minute: minute, second: 0, of: KXScanCard.day(day)!)!
 }
 
+// Drive the production camera pipeline, including raw ordering observations that
+// have not yet passed the multi-frame admission gate. No recognition logic here.
+private func camera(_ raw: [KXScanCard], evidence: inout KXScanEvidence, draft: inout KXScanDraft,
+                    existing: [Customer] = [], reconciling: Bool = false,
+                    window: DateInterval? = nil, earlier: [Customer] = []) {
+    let reading = raw.map { card -> KXScanCard in var copy = card; copy.id = UUID(); return copy }
+    var stable = observed(reading)
+    stable.cards = evidence.confirmed(reading)
+    draft.receive(stable, existing: existing, counters: false, orders: true,
+                  reconciling: reconciling, historyWindow: window, ordering: reading, earlier: earlier)
+}
+
 @main private struct CaptureChecks {
     static func main() throws {
         // Full cards, not just addresses; fields must not leak to the next client.
@@ -97,7 +109,7 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
         history.receive(observed([historyCard]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
         check(history.cards.count == 1 && history.cards[0].updateID == saved.id && history.newCount == 0, "history updates the preexisting zero-tip customer")
         history.receive(observed([order(99)]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
-        check(history.cards.count == 1 && history.held.count == 1 && history.newCount == 0, "unmatched history is held, never inserted")
+        check(history.cards.count == 1 && history.held.isEmpty && history.newCount == 0, "unrelated history is ignored and cannot add or block route orders")
         check(history.acceptReviewed(order(99), existing: [saved], reconciling: true, limit: 18) != nil, "manual history entry cannot insert a new route order")
         let sameHouse = Customer(address: saved.address, name: saved.displayName, bags: 3, tip: 900)
         var ambiguous = KXScanDraft()
@@ -123,10 +135,15 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
         var unchangedCollision = KXScanDraft(); unchangedCollision.cards = [firstUpdate]
         check(unchangedCollision.duplicateIssue(existing: [saved,neighbor]) != nil, "an update cannot collide with an untouched saved row")
 
-        // Old/future and undated history must not silently update a matching customer.
+        // Explicit contradictions stay blocked; an optional/cropped header is not a rejection.
         let dated = photo(["Doručeno v 30.12.2026 11:15", "Jiří Novák", "Evropská 15, Praha 160 00", "Tašky: 3", "Dýško: 70 Kč"])
         check(dated.cards.first?.completedDay == "2026-12-30" && dated.cards.first?.completedMinute == 675, "explicit delivery date is retained")
         check(dated.cards[0].explicitCompletion() == time("2026-12-30", 11, 15), "actual date and minute produce the timestamp")
+        let splitDate = photo(["Doručeno v", "30. 12. 2026", "11:15", "Jiří Novák",
+                               "Evropská 15, Praha 160 00", "Tašky: 3", "Dýško: 70 Kč"])
+        check(splitDate.cards.count == 1 && splitDate.cards[0].completedDay == "2026-12-30" &&
+              splitDate.cards[0].completedMinute == 675, "split Czech delivery header retains the full date and clock")
+        check(splitDate.frames[0].minY <= 0.04, "full-card rectangle includes all split header rows")
         var yesterday = historyCard; yesterday.completedDay = "2026-12-29"
         var oldHistory = KXScanDraft()
         oldHistory.receive(observed([yesterday]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
@@ -135,17 +152,23 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
         var future = historyCard; future.completedMinute = 960
         check(future.historyProblem(in: window) != nil, "delivery after the current time is not accepted")
         var early = historyCard; early.completedMinute = 590
-        check(early.historyProblem(in: window) != nil, "delivery before departure is not accepted")
+        check(early.historyProblem(in: window) != nil, "an explicit narrow interval still rejects earlier deliveries")
+        let shiftWindow = KXScanDraft.historyInterval(shiftDay: time("2026-12-30", 0, 0),
+                         startedAt: time("2026-12-30", 10, 0), now: time("2026-12-30", 15, 0))
+        check(shiftWindow?.start == time("2026-12-30", 0, 0) && early.historyProblem(in: shiftWindow) == nil,
+              "a late Start tap does not reject a real delivery earlier during the same shift day")
+        check(yesterday.historyProblem(in: shiftWindow) != nil && future.historyProblem(in: shiftWindow) != nil,
+              "shift window still rejects an explicit previous day and future time")
         var departureMinute = historyCard; departureMinute.completedMinute = 600
         let preciseWindow = DateInterval(start: window.start.addingTimeInterval(20), end: window.end)
         check(departureMinute.historyProblem(in: preciseWindow) == nil, "history has minute precision, so seconds within the departure minute are tolerated")
         var noDate = historyCard; noDate.completedDay = nil
         var undated = KXScanDraft()
         undated.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
-        check(undated.cards.isEmpty && undated.held.count == 1 && undated.held[0].updateID == saved.id, "cropped date retains suggested match for explicit review")
-        check(undated.acceptReviewed(undated.held[0], existing: [saved], reconciling: true, limit: 18, historyWindow: window) == nil, "user can explicitly confirm a plausible undated match")
+        check(undated.cards.count == 1 && undated.held.isEmpty && undated.cards[0].updateID == saved.id,
+              "a unique customer with a cropped date is accepted without manual matching")
         undated.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
-        check(undated.cards.count == 1 && undated.held.isEmpty, "confirmed cropped card does not reopen on every frame")
+        check(undated.cards.count == 1 && undated.held.isEmpty, "cropped date on repeated frames does not reopen manual review")
         var laterComplete = KXScanDraft()
         laterComplete.receive(observed([noDate]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
         laterComplete.receive(observed([historyCard]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
@@ -154,26 +177,151 @@ private func time(_ day: String, _ hour: Int, _ minute: Int) -> Date {
         var midnight = historyCard; midnight.completedDay = "2026-12-31"; midnight.completedMinute = 30
         check(midnight.historyProblem(in: overnight) == nil, "a route spanning midnight accepts next-day delivery")
         midnight.completedDay = nil
-        check(midnight.historyProblem(in: overnight) != nil, "missing date after midnight still requires confirmation")
-        check(midnight.historyProblem(in: overnight, requireDate: false) == nil, "confirmed cropped time can resolve across midnight")
+        check(midnight.historyProblem(in: overnight) == nil, "a compatible clock can resolve across midnight without a printed date")
         check(midnight.possibleCompletions(in: overnight) == [time("2026-12-31", 0, 30)], "inferred day uses the actual route interval, not shift midnight")
         midnight.completedDay = "2026-02-30"
         check(midnight.explicitCompletion() == nil && midnight.historyProblem(in: overnight) != nil, "invalid calendar dates never roll into another month")
         var missingStamp = historyCard; missingStamp.completedMinute = nil; missingStamp.completedDay = nil
         check(missingStamp.explicitCompletion() == nil && missingStamp.possibleCompletions(in: window).isEmpty, "unread time never invents deliveredAt")
+        var noHeader = KXScanDraft()
+        noHeader.receive(observed([missingStamp]), existing: [saved], counters: false, orders: true, reconciling: true, historyWindow: window)
+        check(noHeader.cards.count == 1 && noHeader.newCount == 0 && noHeader.held.isEmpty,
+              "name/address/bags identify history even when the complete delivery header is cropped")
+        let severalDays = DateInterval(start: time("2026-12-30", 0, 0), end: time("2026-12-31", 15, 0))
+        check(noDate.possibleCompletions(in: severalDays).count == 2 && noDate.explicitCompletion() == nil,
+              "multiple plausible days remain unresolved timestamps rather than fabricated dates")
+
+        // Missing optional fields are not contradictions; explicit contradictions are.
+        var cropped = historyCard
+        cropped.name = "Novak"; cropped.address = "Evropska 15"; cropped.cargo = ""
+        cropped.completedDay = nil; cropped.completedMinute = nil
+        check(KXScanDraft.matchingCustomer(cropped, in: [saved])?.id == saved.id,
+              "a unique surname with Czech diacritics omitted and a clipped town still identifies the saved order")
+        var noBags = historyCard; noBags.bags = nil; noBags.completedDay = nil; noBags.completedMinute = nil
+        check(KXScanDraft.matchingCustomer(noBags, in: [saved])?.id == saved.id,
+              "unknown bags do not force a known full-name/address customer into manual matching")
+        let cargoOrder = Customer(address: saved.address, name: saved.displayName, bags: 3, tip: 0, cargo: "AB-123")
+        var cargoCard = historyCard; cargoCard.cargo = "AB123"
+        check(KXScanDraft.matchingCustomer(cargoCard, in: [cargoOrder])?.id == cargoOrder.id, "normalised cargo corroborates identity")
+        cargoCard.bags = 8
+        check(KXScanDraft.matchingCustomer(cargoCard, in: [cargoOrder]) == nil, "matching cargo cannot override explicitly conflicting bags")
+        cargoCard.bags = 3; cargoCard.name = "Petr Svoboda"
+        check(KXScanDraft.matchingCustomer(cargoCard, in: [cargoOrder]) == nil, "matching cargo cannot override a different known recipient")
+        cargoCard.name = saved.displayName; cargoCard.cargo = "AB999"
+        check(KXScanDraft.matchingCustomer(cargoCard, in: [cargoOrder]) == nil, "conflicting known cargo rejects even an otherwise matching name/address")
+
+        // Repeat deliveries to the same person on another route need corroboration.
+        let previousVisit = Customer(address: saved.address, name: saved.displayName, bags: 3, tip: 0,
+                                     deliveredAt: time("2026-12-30", 9, 0))
+        var repeatVisit = KXScanDraft()
+        repeatVisit.receive(observed([missingStamp]), existing: [saved], counters: false, orders: true,
+                            reconciling: true, historyWindow: shiftWindow, earlier: [previousVisit])
+        check(repeatVisit.cards.isEmpty && repeatVisit.held.count == 1, "same client in an earlier route cannot be guessed from an undated crop")
+        check(repeatVisit.acceptReviewed(repeatVisit.held[0], existing: [saved], reconciling: true,
+                                        limit: 18, historyWindow: shiftWindow, earlier: [previousVisit]) == nil,
+              "explicit review can confirm an otherwise uncertain repeat visit")
+        repeatVisit.receive(observed([missingStamp]), existing: [saved], counters: false, orders: true,
+                            reconciling: true, historyWindow: shiftWindow, earlier: [previousVisit])
+        check(repeatVisit.cards.count == 1 && repeatVisit.held.isEmpty, "reviewed repeat crop does not reopen endlessly")
+        check(KXScanDraft.earlierHistoryProblem(historyCard, earlier: [previousVisit], window: shiftWindow) == nil,
+              "a later real delivery time disambiguates the next route")
+        var oldVisit = historyCard; oldVisit.completedMinute = 540
+        check(KXScanDraft.earlierHistoryProblem(oldVisit, earlier: [previousVisit], window: shiftWindow) != nil,
+              "an already used delivery minute cannot verify the next route")
+        check(KXScanDraft.earlierHistoryProblem(oldVisit, earlier: [previousVisit], window: shiftWindow, allowUncertain: true) != nil,
+              "manual uncertain confirmation cannot waive explicit previous-route time evidence")
+
+        // Re-reading complete customers must resolve provisional anonymous crops.
+        let jan = Customer(address: "Hlavní 20, Praha", name: "Jan Novák", bags: 3, tip: 0)
+        let petr = Customer(address: jan.address, name: "Petr Svoboda", bags: 4, tip: 0)
+        let anonymous = KXScanCard(address: jan.address, tip: 0)
+        let janCard = KXScanCard(name: jan.displayName, address: jan.address, bags: 3, tip: 0)
+        let petrCard = KXScanCard(name: petr.displayName, address: petr.address, bags: 4, tip: 0)
+        var recovered = KXScanDraft(), recoveredEvidence = KXScanEvidence()
+        for reading in [[anonymous], [anonymous], [janCard,petrCard], [janCard,petrCard]] {
+            camera(reading, evidence: &recoveredEvidence, draft: &recovered, existing: [jan,petr], reconciling: true, window: window)
+        }
+        check(recovered.cards.count == 2 && Set(recovered.cards.compactMap(\.updateID)) == Set([jan.id,petr.id]) && recovered.held.isEmpty,
+              "complete same-house history resolves the earlier anonymous crop without stale blocking held rows")
+        var persistedCrop = KXScanDraft()
+        persistedCrop.hold(anonymous, reason: "Older ambiguous reading")
+        persistedCrop.receive(observed([janCard,petrCard]), existing: [jan,petr], counters: false, orders: true,
+                              reconciling: true, historyWindow: window)
+        check(persistedCrop.cards.count == 2 && persistedCrop.held.isEmpty, "old cached anonymous evidence can also be resolved")
+
+        // Raw camera order survives delayed acceptance and loss of the visible anchor.
+        let upper = order(51, name: "Adam Novák"), lower = order(52, name: "Eva Malá")
+        var badUpper = upper; badUpper.bags = 8
+        var late = plan(18), lateEvidence = KXScanEvidence()
+        camera([upper,lower], evidence: &lateEvidence, draft: &late)
+        camera([badUpper,lower], evidence: &lateEvidence, draft: &late)
+        check(late.cards.map(\.key) == [lower.key], "only the stable lower client is accepted first")
+        let beforeAcceptance = try JSONEncoder().encode(late)
+        camera([upper], evidence: &lateEvidence, draft: &late)
+        camera([upper], evidence: &lateEvidence, draft: &late)
+        check(late.cards.map(\.key) == [upper.key,lower.key], "an upper client resolving after the lower anchor disappeared keeps original order")
+        var restoredLate = try JSONDecoder().decode(KXScanDraft.self, from: beforeAcceptance)
+        var restoredEvidence = KXScanEvidence()
+        camera([upper], evidence: &restoredEvidence, draft: &restoredLate)
+        camera([upper], evidence: &restoredEvidence, draft: &restoredLate)
+        check(restoredLate.cards.map(\.key) == [upper.key,lower.key], "restoring the draft preserves order hints for a still-unaccepted upper customer")
+
+        // The hints may insert a new row but never sort already accepted/manual rows.
+        let middle = order(53, name: "Petr Novotný")
+        var manualOrder = plan(18)
+        manualOrder.receive(observed([upper,lower]), existing: [], counters: false, orders: true)
+        manualOrder.cards.reverse()
+        manualOrder.receive(observed([middle]), existing: [], counters: false, orders: true, ordering: [upper,middle,lower])
+        check(manualOrder.cards.filter { $0.key != middle.key }.map(\.key) == [lower.key,upper.key],
+              "old visual order cannot undo a manual rearrangement of accepted stops")
+        manualOrder.receive(observed([upper,lower]), existing: [], counters: false, orders: true)
+        check(manualOrder.cards.filter { $0.key != middle.key }.map(\.key) == [lower.key,upper.key],
+              "rescanning accepted stops never reorders them")
+        var sameHouseOrder = plan(18)
+        sameHouseOrder.receive(observed([janCard,petrCard]), existing: [], counters: false, orders: true)
+        check(sameHouseOrder.cards.count == 2 && sameHouseOrder.cards.map(\.name) == [jan.displayName,petr.displayName],
+              "distinct named customers at one address remain separate order anchors")
+        sameHouseOrder.receive(observed([petrCard,janCard]), existing: [], counters: false, orders: true)
+        check(sameHouseOrder.cards.count == 2 && sameHouseOrder.cards.map(\.name) == [jan.displayName,petr.displayName],
+              "a later reversed frame cannot merge or swap two named same-house stops")
+        let numbered = photo(["1. Adam Novák", "Testovací 21, Praha", "Tašky: 3", "Dýško: 0 Kč",
+                              "[2] Eva Malá", "Ukázková 7, Praha", "Tašky: 4", "Dýško: 10 Kč"])
+        check(numbered.cards.count == 2 && numbered.cards.map(\.sourcePosition) == [1,2], "printed source numbers are read independently of address house numbers")
 
         var evidence = KXScanEvidence()
         check(evidence.confirmed([order(1)]).isEmpty, "single unstable camera reading waits for confirmation")
         check(evidence.confirmed([order(1)]).count == 1, "two consecutive matching readings are accepted")
-        _ = evidence.confirmed([])
+        for _ in 0..<4 { _ = evidence.confirmed([]) }
         check(evidence.confirmed([order(1)]).isEmpty, "disappearing evidence is reset")
+
+        // A cropped amount between matching reads must not starve a valid client.
+        var amount = historyCard; amount.tip = 4_000
+        var croppedAmount = amount; croppedAmount.tip = nil
+        var moneyEvidence = KXScanEvidence(), moneyDraft = KXScanDraft()
+        for reading in [amount,croppedAmount,amount,croppedAmount] {
+            camera([reading], evidence: &moneyEvidence, draft: &moneyDraft, existing: [saved], reconciling: true, window: window)
+        }
+        check(moneyDraft.cards.count == 1 && moneyDraft.cards[0].tip == 4_000 && moneyDraft.held.isEmpty,
+              "two explicit equal amounts separated by an unread amount still verify the same customer")
+        var conflictingAmount = amount; conflictingAmount.tip = 9_000
+        var disputed = KXScanEvidence()
+        _ = disputed.confirmed([amount])
+        _ = disputed.confirmed([conflictingAmount])
+        let unstableAmount = disputed.confirmed([amount])
+        check(unstableAmount.allSatisfy { $0.tip == nil }, "alternating explicitly different amounts are never silently confirmed")
+        var otherPerson = amount; otherPerson.name = "Anna Dvořáková"; otherPerson.bags = 5; otherPerson.tip = nil
+        var separateMoney = KXScanEvidence()
+        _ = separateMoney.confirmed([amount])
+        _ = separateMoney.confirmed([otherPerson])
+        let otherReading = separateMoney.confirmed([otherPerson])
+        check(otherReading.count == 1 && otherReading[0].tip == nil, "a different same-house client cannot inherit another client's money")
 
         // New optional state does not destroy an older cached capture draft.
         let encoded = try JSONEncoder().encode(plan(18))
         var json = try JSONSerialization.jsonObject(with: encoded) as! [String:Any]
-        for key in ["acceptedCount","acceptedDistance","planConfirmed","heldCards","ignoredReadings"] { json.removeValue(forKey: key) }
+        for key in ["acceptedCount","acceptedDistance","planConfirmed","heldCards","ignoredReadings","orderHints"] { json.removeValue(forKey: key) }
         let legacy = try JSONDecoder().decode(KXScanDraft.self, from: JSONSerialization.data(withJSONObject: json))
         check(legacy.count == "18" && !legacy.planReady, "legacy draft is retained and requires explicit norm confirmation")
-        print("Capture checks passed: cards, fields, geometry, 18-order cap, duplicates, history and draft migration.")
+        print("Capture checks passed: Czech cards/geometry, norm18, deduplication, optional history fields, prior routes, late order anchors, money evidence and draft migration.")
     }
 }
