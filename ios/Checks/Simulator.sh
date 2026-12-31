@@ -83,8 +83,10 @@ app = Path.home() / "kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app
 bundle = "cz.courierledger.ios"
 began = time.monotonic()
 started = time.time()
-# Total work plus diagnostics/cleanup stays below the workflow's 14-minute step.
-work_deadline = began + 750
+# A cold Intel simulator needs more startup time than the ARM runner.
+# All required screens and live-process checks stay unchanged; the total work
+# plus bounded diagnostics/cleanup stays below the workflow's 18-minute step.
+work_deadline = began + 1000
 phase = "simulator"
 device_id = None
 booted_here = False
