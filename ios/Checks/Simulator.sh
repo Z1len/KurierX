@@ -83,18 +83,20 @@ app = Path.home() / "kx-derived/Build/Products/Debug-iphonesimulator/KurierX.app
 bundle = "cz.courierledger.ios"
 began = time.monotonic()
 started = time.time()
-# Preserve the work budget across runner architectures. The workflow's
-# 19-minute step leaves room for bounded diagnostics and cleanup afterwards.
-work_deadline = began + 1000
+# Seven screen checks and native touch tests share one bounded work budget.
+# The 25-minute workflow step also leaves room for diagnostics and cleanup.
+work_deadline = began + 1300
 phase = "simulator"
 last_attempted_phase = phase
 device_id = None
 booted_here = False
+application_installed = False
 app_pid = None
 failed = True
 phase_failures = []
 diagnosed = set()
 command_sequence = 0
+interaction_status = {"status": "not-run", "reason": "Native interaction verification has not been reached."}
 
 class CheckFailure(RuntimeError):
     pass
@@ -352,6 +354,7 @@ try:
     # The required first-launch tutorial check also verifies the fresh app state.
     note("Installing the built application.")
     require(run(["xcrun", "simctl", "install", device_id, str(app)], 180), "Application installation")
+    application_installed = True
     for check_phase, arguments, wait_seconds in (
         ("first-launch", [], 150),
         ("shift", ["-kxGuideSeen", "YES", "-kxSplash", "NO"], 90),
@@ -382,14 +385,45 @@ try:
             except Exception as diagnostic_error:
                 report_exception("Diagnostics incomplete", diagnostic_error)
             diagnosed.add(phase)
+    phase = "interaction"
+    if phase_failures:
+        reason = "Skipped: required screen verification failed or was not completed."
+        interaction_status = {"status": "skipped", "reason": reason}
+        phase_failures.append((phase, reason))
+        note(reason)
+    elif time.monotonic() >= work_deadline:
+        reason = "Skipped: no remaining time for native interaction verification."
+        interaction_status = {"status": "skipped", "reason": reason}
+        phase_failures.append((phase, reason))
+        note(reason)
+    else:
+        last_attempted_phase = phase
+        # XCTest owns its launches and may replace the app process. The previous
+        # UI fixture PID must not be sampled or treated as the tested app's PID.
+        app_pid = None
+        interaction_status = {"status": "running"}
+        try:
+            require(run(["env", f"KX_SIMULATOR_UDID={device_id}", "bash", "Checks/Interaction/run.sh"], 330,
+                        artifact=out / "interaction-launch.log"), "Native interaction verification")
+            if not (out / "interaction-tests.xcresult").is_dir():
+                raise CheckFailure("Native interaction verification returned without its required XCTest result bundle.")
+            interaction_status = {"status": "passed", "result": "interaction-tests.xcresult"}
+            note("Native interaction verification passed on the same runner simulator.")
+        except Exception as error:
+            interaction_status = {"status": "failed", "reason": str(error)}
+            phase_failures.append((phase, str(error)))
+            report_exception("FAILED native interaction verification", error)
     failed = bool(phase_failures)
     if failed:
-        note("Failed launch checks: " + ", ".join(item[0] for item in phase_failures))
+        note("Failed or skipped required checks: " + ", ".join(item[0] for item in phase_failures))
     else:
-        note("First launch, home and all five real-screen UI fixtures passed on the runner simulator.")
+        note("First launch, home, all five real-screen UI fixtures and native interaction verification passed on the runner simulator.")
 except Exception as error:
     report_exception("FAILED", error)
 finally:
+    if interaction_status["status"] == "running":
+        interaction_status = {"status": "failed", "reason": "Native interaction verification was interrupted."}
+    (out / "interaction-status.json").write_text(json.dumps(interaction_status, indent=2) + "\n")
     # Skipped phases do not change the app state after the last attempted check.
     # Keep every skipped-phase failure, without collecting the same evidence twice.
     if failed and last_attempted_phase not in diagnosed:
@@ -401,7 +435,7 @@ finally:
     if device_id:
         cleanup_deadline = time.monotonic() + 20
         commands = []
-        if app_pid is not None:
+        if application_installed:
             commands.append(["xcrun", "simctl", "terminate", device_id, bundle])
         if booted_here:
             commands.append(["xcrun", "simctl", "shutdown", device_id])

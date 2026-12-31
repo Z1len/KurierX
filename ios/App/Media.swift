@@ -11,11 +11,72 @@ enum KXMedia {
         return UIImage(contentsOfFile:url.path)
     }
 }
+@MainActor
+private enum KXArtworkImages {
+    private static let images: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 32
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    private static var pending: [String: Task<UIImage?, Never>] = [:]
+    // Decode one bundled image at a time; a grid must not create a burst of
+    // competing decoder threads while the user is scrolling or tapping.
+    private static let decoder = DispatchQueue(label: "cz.courierledger.artwork", qos: .userInitiated)
+
+    static func cached(_ name: String) -> UIImage? {
+        images.object(forKey: name as NSString)
+    }
+
+    static func load(_ name: String) async -> UIImage? {
+        if let image = cached(name) { return image }
+        if let task = pending[name] { return await task.value }
+        guard let url = KXMedia.url(name, "webp") else { return nil }
+        let task = Task<UIImage?, Never> {
+            await withCheckedContinuation { continuation in
+                decoder.async {
+                    guard let image = UIImage(contentsOfFile: url.path) else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    // This synchronous UIKit decode runs on our serial queue,
+                    // never in a SwiftUI body or on the main actor.
+                    continuation.resume(returning: image.preparingForDisplay() ?? image)
+                }
+            }
+        }
+        pending[name] = task
+        let image = await task.value
+        pending[name] = nil
+        if let image {
+            let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+            images.setObject(image, forKey: name as NSString, cost: cost)
+        }
+        return image
+    }
+}
+
+@MainActor
 struct KXArtwork: View {
     let name:String
+    @State private var displayedName: String?
+    @State private var displayedImage: UIImage?
+
     var body: some View {
-        if let source = KXMedia.image(name) { Image(uiImage:source).resizable() }
-        else { Color.kxBackground }
+        Group {
+            if let source = displayedName == name ? displayedImage : KXArtworkImages.cached(name) {
+                Image(uiImage:source).resizable()
+            } else {
+                Color.kxBackground
+            }
+        }
+        .task(id: name) {
+            let requestedName = name
+            let image = await KXArtworkImages.load(requestedName)
+            guard !Task.isCancelled else { return }
+            displayedImage = image
+            displayedName = requestedName
+        }
     }
 }
 

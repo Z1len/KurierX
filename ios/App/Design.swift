@@ -44,6 +44,7 @@ struct KXCard<Content: View>: View {
       .overlay {
         RoundedRectangle(cornerRadius: 18, style: .continuous)
           .stroke(Color.white.opacity(0.055), lineWidth: 1)
+          .allowsHitTesting(false)
       }
   }
 }
@@ -120,7 +121,9 @@ struct KXSectionRow: View {
     .overlay {
       RoundedRectangle(cornerRadius: 18, style: .continuous)
         .stroke(Color.white.opacity(0.05), lineWidth: 1)
+        .allowsHitTesting(false)
     }
+    .contentShape(Rectangle())
   }
 }
 
@@ -130,9 +133,11 @@ struct KXInput: View {
   var keyboard: UIKeyboardType = .default
   var capitalization: TextInputAutocapitalization = .sentences
   var disabled = false
+  var accessibilityID = ""
 
   var body: some View {
     TextField(title, text: $text)
+      .accessibilityIdentifier(accessibilityID)
       .keyboardType(keyboard)
       .textInputAutocapitalization(capitalization)
       .disabled(disabled)
@@ -145,6 +150,7 @@ struct KXInput: View {
       .overlay {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
           .stroke(Color.white.opacity(disabled ? 0.04 : 0.08), lineWidth: 1)
+          .allowsHitTesting(false)
       }
   }
 }
@@ -165,6 +171,7 @@ struct KXSecureInput: View {
       .overlay {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
           .stroke(Color.white.opacity(0.08), lineWidth: 1)
+          .allowsHitTesting(false)
       }
   }
 }
@@ -214,10 +221,10 @@ struct KXActionButtonStyle: ButtonStyle {
         RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous)
           .stroke(tone == .destructive ? Color.kxDanger.opacity(isEnabled ? 0.4 : 0.12) :
                     (tone == .secondary ? Color.kxOutline : .clear), lineWidth: 1)
+          .allowsHitTesting(false)
       }
-      .contentShape(RoundedRectangle(cornerRadius: compact ? 12 : 16, style: .continuous))
+      .contentShape(Rectangle())
       .opacity(configuration.isPressed && isEnabled ? 0.72 : 1)
-      .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
   }
 }
 
@@ -233,8 +240,9 @@ struct KXIconButtonStyle: ButtonStyle {
       .frame(width: 44, height: 44)
       .foregroundStyle(isEnabled ? (destructive ? Color.kxDanger : Color.kxText) : Color.kxMuted.opacity(0.4))
       .background(Color.kxSurface, in: Circle())
-      .overlay { Circle().stroke(Color.kxOutline, lineWidth: 1) }
-      .contentShape(Circle())
+      .overlay { Circle().stroke(Color.kxOutline, lineWidth: 1).allowsHitTesting(false) }
+      // Keep the entire 44 pt control tappable, including the visual circle's corners.
+      .contentShape(Rectangle())
       .opacity(configuration.isPressed && isEnabled ? 0.65 : 1)
   }
 }
@@ -324,8 +332,9 @@ private struct KXChipButtonStyle: ButtonStyle {
       .overlay {
         RoundedRectangle(cornerRadius: 10, style: .continuous)
           .stroke(selected ? Color.kxGreen.opacity(0.6) : Color.kxOutline, lineWidth: 1)
+          .allowsHitTesting(false)
       }
-      .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+      .contentShape(Rectangle())
       .opacity(!isEnabled ? 0.45 : configuration.isPressed ? 0.65 : 1)
   }
 }
@@ -392,10 +401,15 @@ extension View {
   }
 
   func kxDismissKeyboardOnTap() -> some View {
-    contentShape(Rectangle())
-      .onTapGesture {
-        KXKeyboard.dismiss()
-      }
+    // A gesture on the whole ScrollView participates in every descendant's
+    // touch sequence, including buttons and text fields. Only empty background
+    // space should dismiss the keyboard; controls keep their native single tap.
+    background {
+      Color.clear
+        .contentShape(Rectangle())
+        .onTapGesture { KXKeyboard.dismiss() }
+        .accessibilityHidden(true)
+    }
   }
 
   func kxPageBackground() -> some View {

@@ -14,54 +14,101 @@ import Vision
 
 @main
 struct KurierXApp: App {
-  @StateObject private var session: SessionStore
-  @StateObject private var developerAccess: DeveloperAccess
-  private let modelContainer: ModelContainer
-
-  init() {
-    if let file = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
-      NSDictionary(contentsOfFile: file)?["BUNDLE_ID"] as? String == Bundle.main.bundleIdentifier,
-      FirebaseApp.app() == nil
-    {
-      FirebaseApp.configure()
-    }
-
-    _session = StateObject(wrappedValue: SessionStore())
-    _developerAccess = StateObject(wrappedValue: DeveloperAccess())
-    #if DEBUG && targetEnvironment(simulator)
-    modelContainer = PersistenceFactory.makeContainer(inMemory: KXUIVerification.screen != nil)
-    if KXUIVerification.screen != nil { KXUIVerification.seed(modelContainer.mainContext) }
-    #else
-    modelContainer = PersistenceFactory.makeContainer()
-    #endif
-  }
+  @StateObject private var startup = KXApplicationStartup()
 
   var body: some Scene {
     WindowGroup {
       Group {
-        #if DEBUG && targetEnvironment(simulator)
-        if let screen = KXUIVerification.screen {
-          KXUIVerificationView(screen: screen)
+        if let ready = startup.ready {
+          Group {
+            #if DEBUG && targetEnvironment(simulator)
+            if let screen = KXUIVerification.screen {
+              KXUIVerificationView(screen: screen)
+            } else {
+              RootView(recoveryMessage: ready.recoveryMessage).modifier(KXMediaOverlay())
+            }
+            #else
+            RootView(recoveryMessage: ready.recoveryMessage).modifier(KXMediaOverlay())
+            #endif
+          }
+            .environmentObject(ready.session)
+            .environmentObject(ready.developerAccess)
+            .modelContainer(ready.modelContainer)
         } else {
-          RootView().modifier(KXMediaOverlay())
+          KXStartupScreen(error: startup.error, retry: startup.start)
         }
-        #else
-        RootView().modifier(KXMediaOverlay())
-        #endif
       }
-        .environmentObject(session)
-        .environmentObject(developerAccess)
         .preferredColorScheme(.dark)
         .tint(.kxGreen)
+        .task { startup.start() }
     }
-    .modelContainer(modelContainer)
+  }
+}
+
+@MainActor
+final class KXApplicationStartup: ObservableObject {
+  struct Ready {
+    let modelContainer: ModelContainer
+    let recoveryMessage: String?
+    let session: SessionStore
+    let developerAccess: DeveloperAccess
+  }
+
+  @Published private(set) var ready: Ready?
+  @Published private(set) var error: String?
+  private var startupTask: Task<Void, Never>?
+
+  func start() {
+    guard ready == nil, startupTask == nil else { return }
+    error = nil
+    #if DEBUG && targetEnvironment(simulator)
+    let inMemory = KXUIVerification.screen != nil
+    #else
+    let inMemory = false
+    #endif
+
+    // The initial view has no database, account or media dependency. Opening
+    // and migrating a store must not occupy the main actor before its first draw.
+    // Retain one operation across view reappearances, so two stores cannot race.
+    startupTask = Task { [weak self] in
+      guard let self else { return }
+      do {
+        let opened = try await Task.detached(priority: .userInitiated) {
+          try PersistenceFactory.makeContainer(inMemory: inMemory)
+        }.value
+
+        // ModelContainer is Sendable; its mainContext and all UI/session objects
+        // remain on the main actor. No managed model crosses the task boundary.
+        #if DEBUG && targetEnvironment(simulator)
+        if inMemory { KXUIVerification.seed(opened.container.mainContext) }
+        #endif
+        if let file = Bundle.main.path(forResource: "GoogleService-Info", ofType: "plist"),
+          NSDictionary(contentsOfFile: file)?["BUNDLE_ID"] as? String == Bundle.main.bundleIdentifier,
+          FirebaseApp.app() == nil
+        {
+          FirebaseApp.configure()
+        }
+        ready = Ready(
+          modelContainer: opened.container,
+          recoveryMessage: opened.recoveryMessage,
+          session: SessionStore(),
+          developerAccess: DeveloperAccess()
+        )
+      } catch {
+        self.error = error.localizedDescription
+      }
+      startupTask = nil
+    }
   }
 }
 
 enum PersistenceFactory {
-  static var recoveryMessage: String?
+  struct OpenedStore: Sendable {
+    let container: ModelContainer
+    let recoveryMessage: String?
+  }
 
-  static func makeContainer(inMemory: Bool = false) -> ModelContainer {
+  static func makeContainer(inMemory: Bool = false) throws -> OpenedStore {
     let schema = Schema([
       Shift.self,
       Route.self,
@@ -80,33 +127,36 @@ enum PersistenceFactory {
     // Verification screens must never read or write an installed user's store.
     if inMemory {
       let config = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
-      return try! ModelContainer(for: schema, configurations: [config])
+      return OpenedStore(
+        container: try ModelContainer(for: schema, configurations: [config]),
+        recoveryMessage: nil
+      )
     }
 
     do {
-      return try ModelContainer(for: schema)
+      return OpenedStore(container: try ModelContainer(for: schema), recoveryMessage: nil)
     } catch {
       // Never terminate the app because an older test database cannot be migrated.
       // A separate recovery store is opened and the original store remains untouched.
-      recoveryMessage =
-        "Старая локальная база несовместима с новой схемой. KurierX открыл чистую восстановительную базу; старая база не удалена."
       let recoveryConfiguration = ModelConfiguration(
         "KurierX-Recovery-v1",
         schema: schema
       )
       do {
-        return try ModelContainer(
-          for: schema,
-          configurations: [recoveryConfiguration]
+        return OpenedStore(
+          container: try ModelContainer(for: schema, configurations: [recoveryConfiguration]),
+          recoveryMessage: "Старая локальная база несовместима с новой схемой. KurierX открыл чистую восстановительную базу; старая база не удалена."
         )
       } catch {
-        recoveryMessage = "Постоянное хранилище недоступно. Данные этой сессии временные."
         let memory = ModelConfiguration(
           "KurierX-Memory",
           schema: schema,
           isStoredInMemoryOnly: true
         )
-        return try! ModelContainer(for: schema, configurations: [memory])
+        return OpenedStore(
+          container: try ModelContainer(for: schema, configurations: [memory]),
+          recoveryMessage: "Постоянное хранилище недоступно. Данные этой сессии временные."
+        )
       }
     }
   }
@@ -818,7 +868,6 @@ enum DataIntegrityService {
   static func repairSoftDeleteCascades(in context: ModelContext) {
     let shifts = (try? context.fetch(FetchDescriptor<Shift>())) ?? []
     let routes = (try? context.fetch(FetchDescriptor<Route>())) ?? []
-    let customers = (try? context.fetch(FetchDescriptor<Customer>())) ?? []
     var changed = false
 
     let deletedShiftDates = Dictionary(
@@ -839,7 +888,9 @@ enum DataIntegrityService {
         route.deletedAt.map { (route.id, $0) }
       }
     )
+    guard !deletedRouteDates.isEmpty else { return }
 
+    let customers = (try? context.fetch(FetchDescriptor<Customer>())) ?? []
     for customer in customers {
       guard customer.deletedAt == nil,
         let routeID = customer.routeID,

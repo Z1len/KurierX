@@ -89,8 +89,8 @@ jobs:
             test -f "$app.app/stations.json"
             test -f "$app.app/ThirdPartyLicenses/MaterialIcons.txt"
           done
-      - name: Launch on an iPhone simulator
-        timeout-minutes: 19
+      - name: Check iPhone screens and native taps
+        timeout-minutes: 25
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()
@@ -102,6 +102,7 @@ jobs:
             ${{ runner.temp }}/ux-*
             ${{ runner.temp }}/vision-layout-*
             ${{ runner.temp }}/simulator*
+            ${{ runner.temp }}/interaction*
             ${{ runner.temp }}/KurierX.log
             ${{ runner.temp }}/KurierXPortal.log
           retention-days: 7

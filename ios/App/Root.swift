@@ -12,7 +12,38 @@ import Vision
 
 // MARK: - Root and activation
 
+struct KXStartupScreen: View {
+  let error: String?
+  let retry: () -> Void
+
+  var body: some View {
+    VStack(spacing: 20) {
+      KXBrand()
+      if let error {
+        Image(systemName: "exclamationmark.triangle")
+          .font(.largeTitle).foregroundStyle(.orange)
+        Text("Не удалось открыть данные")
+          .font(.headline)
+        Text(error).font(.footnote).foregroundStyle(.secondary)
+        Button("Повторить", action: retry)
+          .buttonStyle(.borderedProminent)
+      } else {
+        ProgressView().tint(.kxGreen)
+        Text("Открываем данные…")
+          .font(.headline)
+        Text("Подготавливаем смены и заказы")
+          .font(.subheadline).foregroundStyle(.secondary)
+      }
+    }
+    .multilineTextAlignment(.center)
+    .padding(28)
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Color.kxBackground.ignoresSafeArea())
+  }
+}
+
 struct RootView: View {
+  let recoveryMessage: String?
   @EnvironmentObject private var session: SessionStore
   @State private var showRecoveryNotice = true
 
@@ -56,7 +87,7 @@ struct RootView: View {
     .modifier(TeamBridge())
     .safeAreaInset(edge: .top, spacing: 0) {
       if showRecoveryNotice,
-        let message = PersistenceFactory.recoveryMessage,
+        let message = recoveryMessage,
         session.state != .loading
       {
         HStack(alignment: .top, spacing: 10) {
@@ -100,10 +131,11 @@ enum KXUIVerification {
     let args = ProcessInfo.processInfo.arguments
     guard let index = args.firstIndex(of: "-kxVerifyScreen"), args.indices.contains(index + 1) else { return nil }
     let value = args[index + 1]
-    return ["scan-plan", "scan-review", "order-editor", "more", "reports"].contains(value) ? value : nil
+    return ["scan-plan", "scan-review", "order-editor", "more", "reports", "interaction"].contains(value) ? value : nil
   }
 
   static func seed(_ context: ModelContext) {
+    if screen == "interaction" { return }
     let now = Date.now
     let shift = Shift(date: now.startOfDay, warehouse: .liboc, status: .active, plannedRings: 4,
                       startedAt: now.addingTimeInterval(-7200))
@@ -145,6 +177,7 @@ struct KXUIVerificationView: View {
         }
       case "more": NavigationStack { MoreView(isOwner: false, position: .constant(nil)) }
       case "reports": NavigationStack { StatisticsView() }
+      case "interaction": NavigationStack { KXInteractionVerificationView() }
       default: EmptyView()
       }
     }.background(Color.kxBackground.ignoresSafeArea())

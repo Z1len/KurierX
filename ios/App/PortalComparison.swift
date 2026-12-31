@@ -33,6 +33,7 @@ struct PortalComparisonCard: View {
     }
 
     private var results: [Result] {
+        guard !rows.isEmpty else { return [] }
         let keys = ["orders_month", "orders_total", "tips", "bonuses", "penalties", "earnings"]
         var series: [String: [Date: Point]] = [:]
         for row in rows where row.through <= upper {
@@ -51,6 +52,7 @@ struct PortalComparisonCard: View {
                 series[key, default: [:]][row.through] = Point(through: row.through, capturedAt: row.capturedAt, amount: amount)
             }
         }
+        guard !series.isEmpty else { return [] }
         let month = series["orders_month"]?.keys.max() ?? Date.distantPast
         let lifetime = series["orders_total"]?.keys.max() ?? Date.distantPast
         let preferred = lifetime > month ? "orders_total" : "orders_month"

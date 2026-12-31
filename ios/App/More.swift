@@ -13,6 +13,7 @@ struct MoreView: View {
                     Spacer()
                     NavigationLink { SettingsView() } label: { Image(systemName:"gearshape.fill") }
                         .buttonStyle(KXIconButtonStyle()).accessibilityLabel("Настройки")
+                        .accessibilityIdentifier("kx.more.settings")
                 }.id(0)
                 row(1,"Аккаунт","Профиль, лицензия и устройство","person.crop.circle.fill") { AccountView() }
                 row(2,"Мой прогресс","Горилла, звания, гардероб и мемы","gift.fill") { KXProgressView() }

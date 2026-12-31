@@ -266,8 +266,10 @@ struct ShiftHome: View {
         }
     }
     private var rings: some View {
-        let money = closed.map { EarningsCalculator.route($0,customers:customers) }
-        let km = closed.reduce(0.0) { $0 + ($1.distanceKm ?? 0) }
+        let closedRoutes = closed
+        let byRoute = closedRoutes.isEmpty ? [:] : Dictionary(grouping: customers, by: { $0.routeID })
+        let money = closedRoutes.map { EarningsCalculator.route($0,customers:byRoute[$0.id] ?? []) }
+        let km = closedRoutes.reduce(0.0) { $0 + ($1.distanceKm ?? 0) }
         return KXCard {
             VStack(spacing:13) {
                 HStack { Text("Кольца за смену"); Spacer(); Text("\(done) / \(total)") }.font(.headline)
@@ -278,7 +280,7 @@ struct ShiftHome: View {
                 }
                 HStack(spacing:6) {
                     metric(KXFormat.money(money.reduce(Int64(0)) { $0+$1.gross }),"Начислено")
-                    metric(String(closed.reduce(0) { $0+$1.factualOrders }),"Заказов")
+                    metric(String(closedRoutes.reduce(0) { $0+$1.factualOrders }),"Заказов")
                     metric(KXFormat.money(money.reduce(Int64(0)) { $0+$1.tips }),"Чаевые")
                     if km > 0 { metric(KXFormat.number(km),"км") }
                 }
