@@ -239,6 +239,7 @@ def check_launch(check_phase, arguments, wait_seconds):
     note(f"Application PID {app_pid}; waiting for the required {phase} UI.")
     deadline = min(work_deadline, time.monotonic() + wait_seconds)
     attempt = 0
+    visible_frames = 0
     foreground_requested = False
     while time.monotonic() < deadline:
         if not alive(app_pid):
@@ -253,8 +254,13 @@ def check_launch(check_phase, arguments, wait_seconds):
             if result.returncode == 0:
                 if not alive(app_pid):
                     raise CheckFailure("KurierX exited after its UI check.")
-                note(result.stdout.rstrip().splitlines()[-1])
-                return
+                visible_frames += 1
+                if visible_frames >= 2:
+                    note(result.stdout.rstrip().splitlines()[-1])
+                    return
+                note("Required labels detected; waiting for a second frame after the launch transition.")
+            else:
+                visible_frames = 0
             if result.returncode == 3:
                 raise CheckFailure("The runner's Vision checker failed while inspecting the app.")
             if result.returncode == 4 and not foreground_requested:
@@ -266,6 +272,8 @@ def check_launch(check_phase, arguments, wait_seconds):
                 if requested_pid != app_pid:
                     raise CheckFailure("The foreground request restarted KurierX with another PID.")
                 foreground_requested = True
+        else:
+            visible_frames = 0
         time.sleep(min(3, max(0, deadline - time.monotonic())))
     raise CheckFailure(f"Required {phase} UI did not appear within {wait_seconds}s (PID {app_pid}).")
 

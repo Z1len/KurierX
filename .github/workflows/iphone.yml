@@ -46,7 +46,7 @@ jobs:
       - name: Check Rohlík Point symbol discrimination
         id: point
         run: bash Checks/Point/run.sh
-      - name: Check photographed order layout with native OCR
+      - name: Check order layout with native OCR
         id: vision_layout
         run: bash Checks/VisionLayout/run.sh
       - name: Check map caching and cancellation
