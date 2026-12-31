@@ -18,9 +18,9 @@ jobs:
       - run: find ios/App ios/Shared ios/Broadcast -name '*.swift' -print0 | xargs -0 swiftc -frontend -parse
       - run: bash ios/Checks/Domain/run.sh
   xcode:
-    # Current standard ARM image; macOS 15 ARM remained without an assigned runner.
+    # Standard Intel image: recent macOS 15/26 ARM jobs remained unassigned.
     # The same production checks, both builds and visible simulator gates remain required.
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
       run:
