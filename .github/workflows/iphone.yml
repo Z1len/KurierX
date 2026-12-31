@@ -81,7 +81,8 @@ jobs:
             xcodebuild -quiet -project KurierX.xcodeproj -scheme "$scheme" \
               -configuration Debug -destination 'generic/platform=iOS Simulator' \
               -derivedDataPath "$HOME/kx-derived" ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" \
-              CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/$scheme.log"
+              CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+              COMPILER_INDEX_STORE_ENABLE=NO build 2>&1 | tee "$RUNNER_TEMP/$scheme.log"
           done
       - name: Check both bundles
         run: |
@@ -101,11 +102,14 @@ jobs:
             -configuration Debug -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath "$HOME/kx-derived" ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" \
             -resultBundlePath "$RUNNER_TEMP/interaction-build.xcresult" \
-            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
             build-for-testing 2>&1 | tee "$RUNNER_TEMP/interaction-build.log"
           test -f "$HOME/kx-derived/Build/Products/Debug-iphonesimulator/KXInteractionTests-Runner.app/KXInteractionTests-Runner"
           test -f "$HOME/kx-derived/Build/Products/Debug-iphonesimulator/KXInteractionTests-Runner.app/PlugIns/KXInteractionTests.xctest/KXInteractionTests"
           bash Checks/Interaction/run.sh --check-products
+      - name: Verify Simulator signing
+        timeout-minutes: 3
+        run: bash Checks/Signing/run.sh
       - name: Check iPhone screens and native taps
         timeout-minutes: 28
         run: bash Checks/Simulator.sh

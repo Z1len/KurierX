@@ -19,7 +19,7 @@ Build the test runner before booting the simulator. From the `ios` directory:
 xcodebuild -project KurierX.xcodeproj -scheme KurierXInteraction \
   -configuration Debug -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath "$HOME/kx-derived" ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" \
-  CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- COMPILER_INDEX_STORE_ENABLE=NO \
   -resultBundlePath "$RUNNER_TEMP/interaction-build.xcresult" build-for-testing
 ```
 
@@ -37,6 +37,21 @@ a UDID, invoke `simctl`, or run XCTest. A single manifest is copied to
 `interaction-built.xctestrun` before parsing so malformed or unsupported metadata
 can be inspected in the failure artifacts. Passing this preflight is not a test
 pass; the ordinary invocation below still runs the complete native suite.
+
+Before `Checks/Simulator.sh` or the native tests, run the required signing check:
+
+```bash
+bash Checks/Signing/run.sh
+```
+
+Like CI, build both `KurierX` and `KurierXPortal` app schemes with the same
+Simulator destination, DerivedData and signing flags before this check. It
+verifies those apps, the embedded Broadcast extension, the XCTest runner and
+the test bundle. Xcode's ad-hoc `Sign to Run Locally` signing needs no developer
+certificate. The check also validates the application identifiers in the
+Simulator entitlement sections linked into our app executables; a signature
+dump alone does not establish those entitlements. Missing or invalid signing
+fails before installation. Reports are saved as `simulator-signing*` artifacts.
 
 Keep exactly one current `KurierXInteraction*.xctestrun` manifest in its
 `Build/Products` directory; stale or ambiguous metadata is an error, not a reason
