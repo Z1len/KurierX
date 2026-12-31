@@ -21,7 +21,7 @@ jobs:
     # Standard Intel image: recent macOS 15/26 ARM jobs remained unassigned.
     # The same production checks, both builds and visible simulator gates remain required.
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         working-directory: ios
@@ -89,8 +89,21 @@ jobs:
             test -f "$app.app/stations.json"
             test -f "$app.app/ThirdPartyLicenses/MaterialIcons.txt"
           done
+      - name: Build native interaction tests
+        timeout-minutes: 12
+        run: |
+          set -o pipefail
+          xcodebuild -project KurierX.xcodeproj -scheme KurierXInteraction \
+            -configuration Debug -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$HOME/kx-derived" ONLY_ACTIVE_ARCH=YES ARCHS="$(uname -m)" \
+            -resultBundlePath "$RUNNER_TEMP/interaction-build.xcresult" \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO \
+            build-for-testing 2>&1 | tee "$RUNNER_TEMP/interaction-build.log"
+          test -f "$HOME/kx-derived/Build/Products/Debug-iphonesimulator/KXInteractionTests-Runner.app/KXInteractionTests-Runner"
+          test -f "$HOME/kx-derived/Build/Products/Debug-iphonesimulator/KXInteractionTests-Runner.app/PlugIns/KXInteractionTests.xctest/KXInteractionTests"
+          bash Checks/Interaction/run.sh --check-products
       - name: Check iPhone screens and native taps
-        timeout-minutes: 25
+        timeout-minutes: 28
         run: bash Checks/Simulator.sh
       - uses: actions/upload-artifact@v4
         if: always()

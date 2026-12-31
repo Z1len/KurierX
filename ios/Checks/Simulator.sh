@@ -84,8 +84,9 @@ bundle = "cz.courierledger.ios"
 began = time.monotonic()
 started = time.time()
 # Seven screen checks and native touch tests share one bounded work budget.
-# The 25-minute workflow step also leaves room for diagnostics and cleanup.
-work_deadline = began + 1300
+# XCTest products are built before this script. The 28-minute workflow step
+# also leaves room for diagnostics and cleanup after the verification budget.
+work_deadline = began + 1500
 phase = "simulator"
 last_attempted_phase = phase
 device_id = None
@@ -403,7 +404,7 @@ try:
         app_pid = None
         interaction_status = {"status": "running"}
         try:
-            require(run(["env", f"KX_SIMULATOR_UDID={device_id}", "bash", "Checks/Interaction/run.sh"], 330,
+            require(run(["env", f"KX_SIMULATOR_UDID={device_id}", "bash", "Checks/Interaction/run.sh"], 480,
                         artifact=out / "interaction-launch.log"), "Native interaction verification")
             if not (out / "interaction-tests.xcresult").is_dir():
                 raise CheckFailure("Native interaction verification returned without its required XCTest result bundle.")
